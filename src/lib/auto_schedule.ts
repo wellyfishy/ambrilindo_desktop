@@ -156,6 +156,12 @@ export function computeColumnTimes(rows: EnrichedTimetableRow[], tatamiId: numbe
 // Athlete clashes
 // ---------------------------------------------------------------------------
 
+function isDisjointSplitPair(a: EnrichedTimetableCell, b: EnrichedTimetableCell): boolean {
+  if (a.nomor_tanding_id !== b.nomor_tanding_id) return false;
+  // Only top + bottom halves are truly disjoint; final overlaps with top/bottom, and two whole cells are duplicates.
+  return (a.part === "top" && b.part === "bottom") || (a.part === "bottom" && b.part === "top");
+}
+
 /** Clashes between cells of one session (same row, different tatami). */
 export function rowConflicts(cells: EnrichedTimetableCell[], ntAthletes: Record<number, string[]>): AthleteConflictDetail[] {
   const out: AthleteConflictDetail[] = [];
@@ -164,7 +170,7 @@ export function rowConflicts(cells: EnrichedTimetableCell[], ntAthletes: Record<
       const a = cells[i];
       const b = cells[j];
       if (a.tatami_id === b.tatami_id || !a.nomor_tanding_id || !b.nomor_tanding_id) continue;
-      if (a.nomor_tanding_id === b.nomor_tanding_id) continue; // pool atas + pool bawah of one category
+      if (isDisjointSplitPair(a, b)) continue; // pool atas + pool bawah of one category
       const setB = new Set(ntAthletes[b.nomor_tanding_id] || []);
       for (const ath of ntAthletes[a.nomor_tanding_id] || []) {
         if (setB.has(ath)) {
@@ -211,7 +217,7 @@ export function findTimeClashes(
       const x = items[i];
       const y = items[j];
       if (x.cell.tatami_id === y.cell.tatami_id || !(x.start < y.end && y.start < x.end)) continue;
-      if (x.cell.nomor_tanding_id === y.cell.nomor_tanding_id) continue; // split category: different halves
+      if (isDisjointSplitPair(x.cell, y.cell)) continue; // split category: disjoint top vs bottom halves
       const setY = new Set(ntAthletes[y.cell.nomor_tanding_id!] || []);
       for (const ath of ntAthletes[x.cell.nomor_tanding_id!] || []) {
         if (!setY.has(ath)) continue;
@@ -444,6 +450,17 @@ export function runAutoSchedule(input: AutoScheduleInput, opt: AutoScheduleOptio
 
   // Per-tatami state; new cells are appended below the kept rows.
   const ids = tatamis.map((t) => t.id);
+  if (ids.length === 0) {
+    return {
+      rows: kept,
+      scheduled: 0,
+      festivalSessionAdded: false,
+      skippedEmpty,
+      forced: 0,
+      clashes: [],
+      perTatami: [],
+    };
+  }
   const columns: Record<number, EnrichedTimetableCell[]> = {};
   const clock: Record<number, number> = {};
   const matches: Record<number, number> = {};

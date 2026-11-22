@@ -22,6 +22,31 @@ fn shared_http_client() -> &'static reqwest::Client {
     })
 }
 
+fn shared_loopback_http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .pool_idle_timeout(std::time::Duration::from_secs(60))
+            .pool_max_idle_per_host(2)
+            .build()
+            .unwrap_or_default()
+    })
+}
+
+fn client_for_url(url: &str) -> &'static reqwest::Client {
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with("http://127.0.0.1")
+        || lower.starts_with("http://localhost")
+        || lower.starts_with("http://[::1]")
+    {
+        shared_loopback_http_client()
+    } else {
+        shared_http_client()
+    }
+}
+
 /// The shared client with a per-request timeout (same call shape as `reqwest::Client`).
 #[derive(Clone, Copy)]
 pub struct TimedClient {
@@ -33,10 +58,10 @@ impl TimedClient {
         Self { timeout }
     }
     pub fn get(&self, url: &str) -> reqwest::RequestBuilder {
-        shared_http_client().get(url).timeout(self.timeout)
+        client_for_url(url).get(url).timeout(self.timeout)
     }
     pub fn post(&self, url: &str) -> reqwest::RequestBuilder {
-        shared_http_client().post(url).timeout(self.timeout)
+        client_for_url(url).post(url).timeout(self.timeout)
     }
 }
 

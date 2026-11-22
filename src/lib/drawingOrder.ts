@@ -23,16 +23,18 @@ export const DRAWING_GROUP_LABEL = ["KATA PERORANGAN", "KATA BEREGU", "KUMITE PE
 
 function ageRank(name: string): number {
   const up = name.toUpperCase();
-  let best = -1;
-  AGE_ORDER.forEach((a, i) => {
-    if (up.includes(a)) best = i;
-  });
-  return best === -1 ? AGE_ORDER.length : best;
+  for (let i = 0; i < AGE_ORDER.length; i++) {
+    if (up.includes(AGE_ORDER[i])) return i;
+  }
+  return AGE_ORDER.length;
 }
 
 function weightRank(name: string): number {
-  const m = name.toUpperCase().match(/([-+])\s*(\d+(?:[.,]\d+)?)\s*KG/);
-  if (!m) return 0;
+  const up = name.toUpperCase();
+  const m = up.match(/([-+])\s*(\d+(?:[.,]\d+)?)\s*KG/);
+  if (!m) {
+    return /\bOPEN\b|\bBEBAS\b/.test(up) ? 9999 : 9998;
+  }
   const w = parseFloat(m[2].replace(",", "."));
   return m[1] === "+" ? w + 0.5 : w;
 }
@@ -64,7 +66,15 @@ export interface LiveDrawingProgress {
   at: number;
 }
 
-const progressKey = (eventId: number) => `ambrilindo.liveDrawing.progress.${eventId}`;
+function activeDbScope(): string {
+  try {
+    return sessionStorage.getItem("ambrilindo_db_scope") || "default";
+  } catch {
+    return "default";
+  }
+}
+
+const progressKey = (eventId: number) => `ambrilindo.liveDrawing.progress.${activeDbScope()}.${eventId}`;
 
 export function saveLiveProgress(eventId: number, cats: { id: number }[], next: number) {
   try {

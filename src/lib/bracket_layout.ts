@@ -23,31 +23,49 @@ export interface BracketMeta {
   poolCount: number;
   isFinalBagan: boolean;
   isRepechageBagan: boolean;
+  isRoundRobinBagan?: boolean;
   baganName: string;
 }
 
-export function deriveBracketMeta(baganName: string, pool: number | null | undefined): BracketMeta {
+export function deriveBracketMeta(
+  baganName: string,
+  pool: number | null | undefined,
+  baganKind?: string | null,
+  roundRobin?: boolean
+): BracketMeta {
   const upper = (baganName || "").toUpperCase();
   const lower = (baganName || "").toLowerCase();
+  const kind = (baganKind || "").toLowerCase();
+  const isRoundRobinBagan = !!roundRobin || kind === "round_robin" || upper.includes("ROUND-ROBIN");
+  const isRepechageBagan = kind === "repechage" || (!kind && (upper.includes("REFERCHANGE") || upper.includes("REPECHAGE")));
   let poolCount = 1;
-  if (pool === 2 || pool === 4) {
-    poolCount = pool;
-  } else if (
-    lower.includes("pool a") ||
-    lower.includes("pool b") ||
-    lower.includes("pool 1") ||
-    lower.includes("pool 2") ||
-    lower.includes("2 pool")
-  ) {
-    poolCount = 2;
-  } else if (lower.includes("pool c") || lower.includes("pool d") || lower.includes("4 pool")) {
-    poolCount = 4;
+  if (kind === "pool") {
+    poolCount = pool === 4 || lower.includes("pool c") || lower.includes("pool d") || lower.includes("4 pool") ? 4 : 2;
+  } else if (!kind && !isRoundRobinBagan && !isRepechageBagan) {
+    if (pool === 2 || pool === 4) {
+      poolCount = pool;
+    } else if (lower.includes("pool c") || lower.includes("pool d") || lower.includes("4 pool")) {
+      poolCount = 4;
+    } else if (
+      lower.includes("pool a") ||
+      lower.includes("pool b") ||
+      lower.includes("pool 1") ||
+      lower.includes("pool 2") ||
+      lower.includes("2 pool")
+    ) {
+      poolCount = 2;
+    }
   }
   const trimmed = upper.trim();
+  const isFinalBagan =
+    !isRoundRobinBagan &&
+    !isRepechageBagan &&
+    (kind === "final" || (!kind && (pool === 0 || trimmed.endsWith("- FINAL") || trimmed.endsWith("FINAL"))));
   return {
     poolCount,
-    isFinalBagan: pool === 0 || trimmed.endsWith("- FINAL") || trimmed.endsWith("FINAL"),
-    isRepechageBagan: upper.includes("REFERCHANGE") || upper.includes("REPECHAGE"),
+    isFinalBagan,
+    isRepechageBagan,
+    isRoundRobinBagan,
     baganName: baganName || "",
   };
 }
@@ -150,7 +168,11 @@ export function getSlotHeightClass(roundNum: number): string {
 }
 
 export function getMatchForSlot(roundMatches: DetailBaganItem[], slotNum: number): DetailBaganItem | undefined {
-  return roundMatches.find((m) => (m.urutan || 0) === slotNum) || roundMatches[slotNum - 1];
+  const exact = roundMatches.find((m) => (m.urutan || 0) === slotNum);
+  if (exact) return exact;
+  // Only fall back by array index if none of the matches carry explicit urutan numbers
+  const hasExplicitUrutan = roundMatches.some((m) => (m.urutan || 0) > 0);
+  return hasExplicitUrutan ? undefined : roundMatches[slotNum - 1];
 }
 
 export interface ConnectorLine {
@@ -383,21 +405,23 @@ export function computePodium(
   let j3b = fromDb(dbPodium?.j3b ?? null);
   const empty = (e: PodiumEntry) => e.name === PODIUM_EMPTY;
 
-  if (bronzeFromRepechage) {
-    // 3A/3B only from the saved podium (written by the referchange)
-  } else if (meta.poolCount === 4 && !meta.isFinalBagan && !meta.isRepechageBagan) {
+  if (meta.isRepechageBagan) {
+    // Repechage brackets never crown J1/J2; bronze comes from dbPodium.
+  } else if (meta.poolCount === 4 && !meta.isFinalBagan) {
     // 4-pool preliminary: its round 4 is a quarterfinal, so its bouts decide no medal;
     // the podium (saved from the Final bagan) is all there is.
   } else if (meta.poolCount === 2 && !meta.isFinalBagan) {
-    const semi = matches.find((m) => m.round === 4);
-    if (semi && semi.selesai && semi.pemenang) {
-      const loser = side(semi, semi.pemenang === "2" ? 1 : 2);
-      const lower = meta.baganName.toLowerCase();
-      const isPoolA = lower.includes("pool a") || lower.includes("pool 1");
-      if (isPoolA) {
-        if (empty(j3a)) j3a = loser;
-      } else if (empty(j3b)) {
-        j3b = loser;
+    if (!bronzeFromRepechage) {
+      const semi = matches.find((m) => m.round === 4);
+      if (semi && semi.selesai && semi.pemenang) {
+        const loser = side(semi, semi.pemenang === "2" ? 1 : 2);
+        const lower = meta.baganName.toLowerCase();
+        const isPoolA = lower.includes("pool a") || lower.includes("pool 1");
+        if (isPoolA) {
+          if (empty(j3a)) j3a = loser;
+        } else if (empty(j3b)) {
+          j3b = loser;
+        }
       }
     }
   } else {
@@ -413,12 +437,14 @@ export function computePodium(
         if (empty(j2)) j2 = side(finalMatch, 1);
       }
     }
-    const [semi1, semi2] = bronzeFromRepechage ? [] : semis;
-    if (semi1 && semi1.selesai && (semi1.pemenang === "1" || semi1.pemenang === "2") && empty(j3a)) {
-      j3a = side(semi1, semi1.pemenang === "1" ? 2 : 1);
-    }
-    if (semi2 && semi2.selesai && (semi2.pemenang === "1" || semi2.pemenang === "2") && empty(j3b)) {
-      j3b = side(semi2, semi2.pemenang === "1" ? 2 : 1);
+    if (!bronzeFromRepechage) {
+      const [semi1, semi2] = semis;
+      if (semi1 && semi1.selesai && (semi1.pemenang === "1" || semi1.pemenang === "2") && empty(j3a)) {
+        j3a = side(semi1, semi1.pemenang === "1" ? 2 : 1);
+      }
+      if (semi2 && semi2.selesai && (semi2.pemenang === "1" || semi2.pemenang === "2") && empty(j3b)) {
+        j3b = side(semi2, semi2.pemenang === "1" ? 2 : 1);
+      }
     }
   }
   return { j1, j2, j3a, j3b };

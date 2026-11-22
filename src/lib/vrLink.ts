@@ -88,9 +88,9 @@ export function mergeLiveState(view: VrView, data: any): VrView {
     hasData: true,
   };
   if (data.matchId !== undefined) next.matchId = data.matchId === null ? null : Number(data.matchId);
-  if (data.category) next.category = String(data.category);
-  if (data.round) next.round = String(data.round);
-  if (data.matchNumber !== undefined) next.matchNumber = String(data.matchNumber);
+  if (data.category !== undefined) next.category = String(data.category ?? "");
+  if (data.round !== undefined) next.round = String(data.round ?? "");
+  if (data.matchNumber !== undefined) next.matchNumber = String(data.matchNumber ?? "");
   if (data.timerMs !== undefined) next.timerMs = Number(data.timerMs) || 0;
   if (data.isTimerRunning !== undefined) next.isTimerRunning = !!data.isTimerRunning;
   if (data.vrEnabled !== undefined) next.vrEnabled = !!data.vrEnabled;
@@ -98,7 +98,7 @@ export function mergeLiveState(view: VrView, data: any): VrView {
   for (const side of ["aka", "ao"] as const) {
     const c = data[side];
     if (c && typeof c === "object") {
-      if (c.name) next[side].name = String(c.name);
+      if (c.name !== undefined) next[side].name = String(c.name ?? "");
       if (c.contingent !== undefined) next[side].club = String(c.contingent || "-");
       if (c.score !== undefined) next[side].score = Number(c.score) || 0;
       if (c.vr !== undefined) next[side].cardUsed = !!c.vr;
@@ -180,7 +180,8 @@ export function connectVrLink(
     bc.onmessage = (ev) => {
       const data = ev.data;
       if (!data || typeof data !== "object") return;
-      if (data.tatami !== undefined && Number(data.tatami) !== tatami) return;
+      const targetTatami = data.tatami ?? data.payload?.tatami;
+      if (targetTatami !== undefined && Number(targetTatami) !== tatami) return;
       // Live state from the control panel on this machine (VR commands are ignored:
       // their result arrives in the next live state)
       if (data.type === undefined || data.type === "tatami_live_state") {
@@ -213,21 +214,29 @@ function postLocal(msg: any) {
   } catch (_) {}
 }
 
-async function postServer(path: string, body: any) {
+async function postServer(path: string, body: any): Promise<boolean> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
   try {
-    await fetch(`${getHostBaseUrl()}${path}`, {
+    const res = await fetch(`${getHostBaseUrl()}${path}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      signal: controller.signal,
     });
-  } catch (_) {}
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 /** Coach: ask for a review of `points` (1/2/3) for a corner */
-export function sendVrRequest(tatami: number, side: VrSide, points: number) {
+export function sendVrRequest(tatami: number, side: VrSide, points: number, matchId?: number | null): Promise<boolean> {
   const reason = `${POINT_NAME[points] ?? ""} (${points} POINT)`;
-  postLocal({ type: "vr_challenge_started", tatami, side, points, reason, timestamp: Date.now() });
-  return postServer("/api/vr/challenge", { tatami, side, points, reason });
+  postLocal({ type: "vr_challenge_started", tatami, side, points, reason, matchId: matchId ?? null, timestamp: Date.now() });
+  return postServer("/api/vr/challenge", { tatami, side, points, reason, matchId: matchId ?? null });
 }
 
 /** Coach cancel, or the referee's decision */
@@ -235,10 +244,11 @@ export function sendVrDecision(
   tatami: number,
   side: VrSide,
   decision: "accepted" | "rejected" | "minai" | "cancelled",
-  points?: number
-) {
-  postLocal({ type: "vr_challenge_resolved", tatami, side, decision, points, timestamp: Date.now() });
-  return postServer("/api/vr/resolve", { tatami, side, decision, points });
+  points?: number,
+  matchId?: number | null
+): Promise<boolean> {
+  postLocal({ type: "vr_challenge_resolved", tatami, side, decision, points, matchId: matchId ?? null, timestamp: Date.now() });
+  return postServer("/api/vr/resolve", { tatami, side, decision, points, matchId: matchId ?? null });
 }
 
 export function formatClock(ms: number): string {

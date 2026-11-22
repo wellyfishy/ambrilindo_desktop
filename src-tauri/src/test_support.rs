@@ -5,10 +5,29 @@ use crate::db::DatabaseManager;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{ConnectOptions, Connection};
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 
-/// The real tournament database, relative to `src-tauri/` (cargo test's working dir).
+/// Isolated immutable test fixture extracted from git HEAD (never touches the user's live
+/// `tournament_data/db.sqlite3`), with fallback to `REAL_DB` and optional `AMBRILINDO_TEST_DB`.
+pub const FIXTURE_DB: &str = "tests/fixtures/qa_fixture.sqlite3";
 pub const REAL_DB: &str = "../tournament_data/db.sqlite3";
+
+fn resolve_test_db_source() -> Option<PathBuf> {
+    if let Ok(custom) = std::env::var("AMBRILINDO_TEST_DB") {
+        let p = PathBuf::from(custom);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    let fixture = PathBuf::from(FIXTURE_DB);
+    if fixture.exists() {
+        return Some(fixture);
+    }
+    let real = PathBuf::from(REAL_DB);
+    if real.exists() {
+        return Some(real);
+    }
+    None
+}
 
 pub struct TestDb {
     pub db: DatabaseManager,
@@ -31,15 +50,14 @@ impl Drop for TestDb {
 /// Snapshot `src` into `dest` with `VACUUM INTO` over a read-only connection, so the
 /// source is never written and WAL contents are included.
 pub async fn snapshot(src: &Path, dest: &Path) -> Result<(), String> {
-    let url = format!("sqlite://{}", src.to_string_lossy());
-    let mut conn = SqliteConnectOptions::from_str(&url)
-        .map_err(|e| e.to_string())?
+    let mut conn = SqliteConnectOptions::new()
+        .filename(src)
         .read_only(true)
         .connect()
         .await
         .map_err(|e| format!("open read-only: {e}"))?;
-    let target = dest.to_string_lossy().replace('\'', "''");
-    sqlx::query(&format!("VACUUM INTO '{target}'"))
+    sqlx::query("VACUUM INTO ?")
+        .bind(dest.to_string_lossy().as_ref())
         .execute(&mut conn)
         .await
         .map_err(|e| format!("VACUUM INTO: {e}"))?;
@@ -67,19 +85,18 @@ fn sweep_stale_copies() {
     }
 }
 
-/// A mounted private copy of the real tournament database, or `None` when it is absent
-/// (e.g. on a fresh checkout), so data-dependent tests skip instead of failing.
+/// A mounted private copy of the test fixture database, or `None` when absent
+/// (e.g. on a fresh checkout without fixtures), so data-dependent tests skip instead of failing.
 pub async fn real_db_copy() -> Option<TestDb> {
-    let src = Path::new(REAL_DB);
-    if !src.exists() {
-        eprintln!("skip: {REAL_DB} not found");
+    let Some(src) = resolve_test_db_source() else {
+        eprintln!("skip: neither {FIXTURE_DB} nor {REAL_DB} found");
         return None;
-    }
+    };
     sweep_stale_copies();
     let dir = std::env::temp_dir().join(format!("ambr_test_{}", rand::random::<u64>()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let path = dir.join("db.sqlite3");
-    snapshot(src, &path).await.expect("snapshot real db");
+    snapshot(&src, &path).await.expect("snapshot test db");
     let mut db = DatabaseManager::new();
     db.mount_database(&path).await.expect("mount copy");
     Some(TestDb { db, dir, path })
@@ -130,7 +147,10 @@ pub async fn server_on_real_copy_at(bind: &str) -> Option<TestServer> {
         base: format!("http://{addr}"),
         ws_base: format!("ws://{addr}"),
         state,
-        http: reqwest::Client::new(),
+        http: reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("http client"),
         dir,
     })
 }

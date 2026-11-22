@@ -48,18 +48,19 @@ export const VOTE_TTL_MS = 3000;
 export const INCIDENT_GAP_MS = 4000;
 
 /**
- * Point awarded to one corner from the levels its judges pressed.
- * - The highest value pressed by at least 2 judges wins: (3,1,1) → 1, (2,2,3) → 2.
- * - If no value is shared but at least 2 judges pressed for this corner, the
- *   highest one wins: (1,3) → 3, (2,1) → 2.
+ * Point awarded to one corner from the levels its judges pressed (WKF Kumite Art. 6).
+ * - At least 2 judges must signal for this corner.
+ * - The highest level supported by at least 2 judges (pressing that level or higher) wins:
+ *   (3, 3) → 3 (Ippon), (2, 3) → 2 (Waza-ari), (1, 2, 3) → 2 (Waza-ari),
+ *   (1, 3) → 1 (Yuko), (1, 2) → 1 (Yuko), (1, 1, 3) → 1 (Yuko).
  * - A single judge gives nothing.
  */
 export function evaluateSide(levels: number[]): 0 | Level {
   if (levels.length < 2) return 0;
   for (const lv of [3, 2, 1] as Level[]) {
-    if (levels.filter((l) => l === lv).length >= 2) return lv;
+    if (levels.filter((l) => l >= lv).length >= 2) return lv;
   }
-  return Math.max(...levels) as Level;
+  return 0;
 }
 
 export interface SideResult {
@@ -90,6 +91,8 @@ export interface StickHistoryRow {
   votes: StickState["votes"];
   result: string;
   tone: "aka" | "ao" | "seri" | "none";
+  /** True when recorded during Hantei mode (so toggling Hantei later doesn't alter past labels) */
+  isHantei?: boolean;
 }
 
 export class StickTracker {
@@ -129,15 +132,18 @@ export class StickTracker {
     this.reset();
   }
 
-  reset() {
+  reset(silent = false) {
     this.votes = [null, null, null, null];
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     this.lastPressAt = 0;
+    if (!silent) {
+      this.emit(true, null);
+    }
   }
 
   dispose() {
-    this.reset();
+    this.reset(true);
   }
 
   private schedule() {

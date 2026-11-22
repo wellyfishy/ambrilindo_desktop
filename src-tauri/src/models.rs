@@ -167,6 +167,14 @@ pub struct Bagan {
     pub has_vr: bool,
     #[serde(default)]
     pub layout_type: Option<String>,
+    /// Explicit bracket kind (A3): "single" | "pool" | "final" | "repechage" | "round_robin" | "festival" | "bob"
+    #[serde(default)]
+    #[sqlx(default)]
+    pub bagan_kind: Option<String>,
+    /// 0-based pool index (0=A .. 3=D) when `bagan_kind == "pool"`, else None.
+    #[serde(default)]
+    #[sqlx(default)]
+    pub pool_index: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
@@ -226,6 +234,22 @@ pub struct EnrichedDetailBagan {
     /// Bracket name (only some queries fill it; the LO Kata list uses it to skip kumite)
     #[sqlx(default)]
     pub nama_bagan: Option<String>,
+    /// WKF Kumite persisted metadata: "1" (AKA) | "2" (AO) | None
+    #[serde(default)]
+    #[sqlx(default)]
+    pub senshu: Option<String>,
+    /// WKF Kumite AKA penalties JSON (e.g. `{"c1":true,"c2":false,"c3":false,"hc":false,"h":false}`)
+    #[serde(default)]
+    #[sqlx(default)]
+    pub penalties1: Option<String>,
+    /// WKF Kumite AO penalties JSON
+    #[serde(default)]
+    #[sqlx(default)]
+    pub penalties2: Option<String>,
+    /// Win reason: "normal" | "8_point" | "hansoku" | "kiken" | "shikkaku" | "hantei" | "senshu" | "draw"
+    #[serde(default)]
+    #[sqlx(default)]
+    pub win_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, Default)]
@@ -761,12 +785,21 @@ pub struct SaveMatchInput {
     pub vr2: bool,
     pub hantei: bool,
     pub selesai: bool,
-    /// Kata: the 5 judges' scores per side as a JSON array of strings
+    /// Kata: the 5 or 7 judges' scores per side as a JSON array of strings
     /// (e.g. `["8.2","7.9","8.0","8.1","7.6"]`). None leaves the stored value as is.
     #[serde(default)]
     pub juri_scores1: Option<String>,
     #[serde(default)]
     pub juri_scores2: Option<String>,
+    /// WKF Kumite persisted metadata ("1" = AKA, "2" = AO, "" = cleared, None = leave unchanged)
+    #[serde(default)]
+    pub senshu: Option<String>,
+    #[serde(default)]
+    pub penalties1: Option<String>,
+    #[serde(default)]
+    pub penalties2: Option<String>,
+    #[serde(default)]
+    pub win_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1487,6 +1520,21 @@ pub struct CreateBobBaganInput {
     pub source_bagan_ids: Vec<i64>,
     pub shuffle_type: Option<String>, // "kontingen" | "perguruan"
     pub format_type: Option<String>,  // "elimination" | "round_robin"
+    /// "1" (Kata) | "2" (Kumite). Defaults from source brackets / name if omitted.
+    #[serde(default)]
+    pub tipe_tanding: Option<String>,
+    /// Inherit VR if enabled on source brackets or requested explicitly.
+    #[serde(default)]
+    pub has_vr: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BeritaAcaraConfig {
+    pub event_id: i64,
+    pub nomor_surat: String,
+    pub tanggal_pengesahan: String,
+    pub catatan_sanksi: String,
+    pub signatories: Vec<ResultsBookletSignatory>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

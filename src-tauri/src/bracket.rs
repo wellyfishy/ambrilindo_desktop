@@ -90,7 +90,7 @@ pub fn slot_distance(s1: &MatchSlot, s2: &MatchSlot) -> u32 {
 
 /// Top-to-bottom position of a round-1 slot in the bracket (0 = very top, 15 = very bottom)
 pub fn slot_line(s: &MatchSlot) -> u32 {
-    (s.match_num - 1) * 2 + if s.position == SlotPosition::Atlet1 { 0 } else { 1 }
+    s.match_num.saturating_sub(1) * 2 + if s.position == SlotPosition::Atlet1 { 0 } else { 1 }
 }
 
 /// Where seeds go, in order: seed 1 at the very top, seed 2 at the very bottom (they can
@@ -292,22 +292,31 @@ pub fn split_athletes_into_pools(
                     eligible_pools = (0..num_pools).collect();
                 }
 
-                // Sort by: fewest priority athletes, fewest total athletes, random tiebreak
-                eligible_pools.sort_by(|&p1, &p2| {
-                    let prio1 = pools_atlets[p1].iter().filter(|x| x.is_priority).count();
-                    let prio2 = pools_atlets[p2].iter().filter(|x| x.is_priority).count();
-                    if prio1 != prio2 {
-                        return prio1.cmp(&prio2);
-                    }
-                    let len1 = pools_atlets[p1].len();
-                    let len2 = pools_atlets[p2].len();
-                    if len1 != len2 {
-                        return len1.cmp(&len2);
-                    }
-                    rng.gen_range(0..2).cmp(&1)
-                });
+                // Sort by deterministic pre-computed total order:
+                // fewest priority athletes, fewest same-delegation/perguruan collisions,
+                // fewest total athletes, then pre-generated random tiebreak.
+                let mut scored: Vec<(usize, usize, usize, u64, usize)> = eligible_pools
+                    .into_iter()
+                    .map(|p| {
+                        let prio = pools_atlets[p].iter().filter(|x| x.is_priority).count();
+                        let same_del = pools_atlets[p]
+                            .iter()
+                            .filter(|x| {
+                                (!a.group_key.is_empty() && x.group_key == a.group_key)
+                                    || (a.secondary_key.is_some()
+                                        && x.secondary_key == a.secondary_key)
+                            })
+                            .count();
+                        let len = pools_atlets[p].len();
+                        let tie: u64 = rng.r#gen();
+                        (prio, same_del, len, tie, p)
+                    })
+                    .collect();
+                scored.sort_unstable();
 
-                pools_atlets[eligible_pools[0]].push(a);
+                if let Some(&(_, _, _, _, best_p)) = scored.first() {
+                    pools_atlets[best_p].push(a);
+                }
             }
         }
     }
@@ -378,10 +387,11 @@ pub fn split_athletes_into_pools(
 /// - Priority athletes receive highest BYE levels and opposite half distribution
 /// - Subtree-aware automatic BYE advancement across Rounds 1 -> 2 -> 3 -> 4
 /// - Pre-seeds Video Review (VR) on Semifinals & Finals
-/// All 16 matches of the fixed 16-slot bracket (round 1: 8, 2: 4, 3: 2, 4: final, 5: bronze), empty.
+/// All 15 matches of the 16-slot elimination bracket (round 1: 8, 2: 4, 3: 2, 4: final), empty.
+/// Round 5 ("Perebutan Juara 3") is intentionally omitted (A4: unused by WKF double-bronze/repechage).
 fn empty_matches() -> HashMap<u32, HashMap<u32, MatchData>> {
     let mut matches: HashMap<u32, HashMap<u32, MatchData>> = HashMap::new();
-    for r in 1..=5 {
+    for r in 1..=4 {
         let max_u = match r {
             1 => 8,
             2 => 4,
@@ -514,7 +524,9 @@ pub fn build_bracket_in_memory(
                     best_p = 0;
                 }
 
-                let chosen = *candidates.choose(&mut rng).unwrap();
+                let Some(&chosen) = candidates.choose(&mut rng) else {
+                    continue;
+                };
                 if let Some(pos) = available.iter().position(|x| *x == chosen) {
                     available.remove(pos);
                 }
@@ -567,7 +579,9 @@ pub fn build_bracket_in_memory(
                         best_p = 0;
                     }
 
-                    let chosen = *candidates.choose(&mut rng).unwrap();
+                    let Some(&chosen) = candidates.choose(&mut rng) else {
+                    continue;
+                };
                     if let Some(pos) = available.iter().position(|x| *x == chosen) {
                         available.remove(pos);
                     }
@@ -657,7 +671,9 @@ pub fn build_bracket_from_assignment(
             if let Some(m) = r1_map.get(&u) {
                 if let (Some(id1), Some(id2)) = (m.atlet1_id, m.atlet2_id) {
                     if let (Some(a1), Some(a2)) = (athlete_map.get(&id1), athlete_map.get(&id2)) {
-                        if a1.group_key == a2.group_key || (a1.secondary_key.is_some() && a1.secondary_key == a2.secondary_key) {
+                        if (!a1.group_key.is_empty() && a1.group_key == a2.group_key)
+                            || (a1.secondary_key.is_some() && a1.secondary_key == a2.secondary_key)
+                        {
                             collision_count += 1;
                         }
                     }
@@ -1012,8 +1028,9 @@ pub fn generate_round_robin_schedule(athlete_ids: &[i64]) -> Vec<RoundRobinMatch
 
         // Rotate elements, keeping list[0] fixed in place
         if total > 1 {
-            let last = list.pop().unwrap();
-            list.insert(1, last);
+            if let Some(last) = list.pop() {
+                list.insert(1, last);
+            }
         }
     }
 

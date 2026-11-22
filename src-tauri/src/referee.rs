@@ -1,30 +1,33 @@
 use crate::models::{EnrichedAtlet, EnrichedWasitTatami, WasitConflict};
 
-/// Normalizes location string (kab/kota, kontingen) by trimming, lowercasing,
-/// and removing administrative noise words like "kota", "kabupaten", "kab.", "provinsi", "dki", "kontingen", "dojo", "team".
+/// Normalizes location string (kab/kota, kontingen) by lowercasing, splitting on
+/// non-alphanumeric boundaries, and dropping exact administrative/club noise words
+/// (so words like "Jawa Timur", "Timika", "Sukabumi", and "Kotabaru" are never corrupted).
 pub fn normalize_location(s: &str) -> String {
-    let mut cleaned = s.to_lowercase();
-    let noise_words = [
-        "kabupaten", "kab.", "kab", "kota", "provinsi", "prov.", "prov",
-        "dki", "daerah", "kontingen", "dojo", "team", "tim", "perguruan",
-        "pengcab", "pengprov", "club", "karate"
+    const NOISE_WORDS: &[&str] = &[
+        "kabupaten", "kab", "kota", "provinsi", "prov", "dki", "daerah",
+        "kontingen", "dojo", "team", "tim", "perguruan", "pengcab", "pengprov",
+        "club", "klub", "karate", "forki", "regu",
     ];
 
-    for noise in &noise_words {
-        cleaned = cleaned.replace(noise, " ");
-    }
-
-    // Retain alphanumeric and spaces
-    cleaned
-        .chars()
-        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
-        .collect::<String>()
-        .split_whitespace()
+    s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|tok| !tok.is_empty() && !NOISE_WORDS.contains(tok))
         .collect::<Vec<&str>>()
         .join(" ")
 }
 
-/// Checks whether two location strings match (either identical after normalization or sharing significant words).
+fn is_generic_region_only(tokens: &[&str]) -> bool {
+    const GENERIC: &[&str] = &[
+        "jawa", "sumatera", "sumatra", "kalimantan", "sulawesi", "papua",
+        "maluku", "nusa", "barat", "timur", "utara", "selatan", "tengah", "tenggara",
+    ];
+    tokens.iter().all(|t| GENERIC.contains(t))
+}
+
+/// Checks whether two location strings refer to the same region/city using whole-token
+/// matching (never raw substring matching, avoiding false conflicts like Bali/Balikpapan
+/// or Kotabaru/Pekanbaru, and never matching different provinces like Jawa Timur vs Jawa Barat).
 pub fn is_location_conflict(wasit_loc: Option<&str>, athlete_loc: Option<&str>) -> bool {
     let (Some(w_raw), Some(a_raw)) = (wasit_loc, athlete_loc) else {
         return false;
@@ -37,20 +40,20 @@ pub fn is_location_conflict(wasit_loc: Option<&str>, athlete_loc: Option<&str>) 
         return false;
     }
 
-    if w == a || w.contains(&a) || a.contains(&w) {
+    if w == a {
         return true;
     }
 
-    // Check individual significant word tokens (min length 4)
-    let w_tokens: Vec<&str> = w.split_whitespace().filter(|t| t.len() >= 4).collect();
-    let a_tokens: Vec<&str> = a.split_whitespace().filter(|t| t.len() >= 4).collect();
+    let w_tokens: Vec<&str> = w.split_whitespace().collect();
+    let a_tokens: Vec<&str> = a.split_whitespace().collect();
 
-    for wt in &w_tokens {
-        for at in &a_tokens {
-            if wt == at {
-                return true;
-            }
-        }
+    // Whole-token subset match (e.g. "Samarinda" vs "Shindoka Samarinda"),
+    // guarded so broad island/direction words alone never match.
+    if !is_generic_region_only(&w_tokens) && w_tokens.iter().all(|wt| a_tokens.contains(wt)) {
+        return true;
+    }
+    if !is_generic_region_only(&a_tokens) && a_tokens.iter().all(|at| w_tokens.contains(at)) {
+        return true;
     }
 
     false
@@ -67,31 +70,40 @@ pub fn check_wasit_athlete_conflict(
     let athlete_nama = athlete.nama_atlet.as_deref().unwrap_or("Atlet").to_string();
 
     // 1. Perguruan Conflict Check:
-    // If referee and athlete belong to the exact same Perguruan
-    if let (Some(w_perg_id), Some(a_perg_id)) = (wasit.perguruan_id, athlete.perguruan_id) {
-        if w_perg_id > 0 && w_perg_id == a_perg_id {
-            let perg_nama = wasit
+    // Match by ID when both IDs are present, or fall back to case-insensitive perguruan name.
+    let perg_match_name: Option<String> = match (wasit.perguruan_id, athlete.perguruan_id) {
+        (Some(w_perg_id), Some(a_perg_id)) if w_perg_id > 0 && w_perg_id == a_perg_id => Some(
+            wasit
                 .nama_perguruan
                 .clone()
                 .or_else(|| athlete.perguruan_nama.clone())
-                .unwrap_or_else(|| format!("Perguruan #{}", w_perg_id));
+                .unwrap_or_else(|| format!("Perguruan #{}", w_perg_id)),
+        ),
+        _ => match (
+            wasit.nama_perguruan.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            athlete.perguruan_nama.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        ) {
+            (Some(wp), Some(ap)) if wp.eq_ignore_ascii_case(ap) => Some(wp.to_string()),
+            _ => None,
+        },
+    };
 
-            return Some(WasitConflict {
-                wasit_id: wasit.wasit_id,
-                nama_wasit: wasit.nama_wasit.clone(),
-                posisi: wasit.posisi.clone(),
-                conflict_type: "perguruan".to_string(),
-                reason: format!(
-                    "Bentrok Perguruan: Wasit {} dan Atlet {} ({}) sama-sama dari perguruan {}",
-                    wasit.nama_wasit, side, athlete_nama, perg_nama
-                ),
-                detail_bagan_id: match_id,
-                match_kode: match_kode.map(|s| s.to_string()),
-                athlete_side: side.to_string(),
-                athlete_name: athlete_nama,
-                conflicting_value: perg_nama,
-            });
-        }
+    if let Some(perg_nama) = perg_match_name {
+        return Some(WasitConflict {
+            wasit_id: wasit.wasit_id,
+            nama_wasit: wasit.nama_wasit.clone(),
+            posisi: wasit.posisi.clone(),
+            conflict_type: "perguruan".to_string(),
+            reason: format!(
+                "Bentrok Perguruan: Wasit {} dan Atlet {} ({}) sama-sama dari perguruan {}",
+                wasit.nama_wasit, side, athlete_nama, perg_nama
+            ),
+            detail_bagan_id: match_id,
+            match_kode: match_kode.map(|s| s.to_string()),
+            athlete_side: side.to_string(),
+            athlete_name: athlete_nama,
+            conflicting_value: perg_nama,
+        });
     }
 
     // 2. Daerah / Kontingen Conflict Check:
@@ -120,7 +132,7 @@ pub fn check_wasit_athlete_conflict(
     None
 }
 
-/// Evaluates all conflicts for a given Tatami panel against an active match.
+/// Evaluates all conflicts for a given Tatami panel against an active match (both AKA and AO).
 pub fn evaluate_panel_conflicts(
     assignments: &[EnrichedWasitTatami],
     atlet1: Option<&EnrichedAtlet>,
@@ -134,7 +146,6 @@ pub fn evaluate_panel_conflicts(
         if let Some(a1) = atlet1 {
             if let Some(c) = check_wasit_athlete_conflict(wasit, a1, "AKA", match_id, match_kode) {
                 conflicts.push(c);
-                continue; // Avoid duplicate alerts for same referee on single athlete
             }
         }
 
@@ -253,5 +264,40 @@ mod tests {
         assert_eq!(conflicts.len(), 2);
         assert_eq!(conflicts[0].wasit_id, 2);
         assert_eq!(conflicts[1].wasit_id, 3);
+    }
+
+    #[test]
+    fn test_location_normalization_preserves_real_place_names_and_avoids_false_positives() {
+        assert_eq!(normalize_location("Jawa Timur"), "jawa timur");
+        assert_eq!(normalize_location("Timika"), "timika");
+        assert_eq!(normalize_location("Kota Sukabumi"), "sukabumi");
+        assert_eq!(normalize_location("Kab. Kotabaru"), "kotabaru");
+        assert_eq!(normalize_location("FORKI Bandung"), "bandung");
+
+        assert!(!is_location_conflict(Some("Jawa Timur"), Some("Jawa Barat")));
+        assert!(!is_location_conflict(Some("Sumatera Utara"), Some("Sumatera Selatan")));
+        assert!(!is_location_conflict(Some("Kotabaru"), Some("Pekanbaru")));
+        assert!(!is_location_conflict(Some("Bali"), Some("Balikpapan")));
+        assert!(!is_location_conflict(Some("Malang"), Some("Pemalang")));
+        assert!(!is_location_conflict(Some("Solo"), Some("Solok")));
+        assert!(!is_location_conflict(Some("Padang"), Some("Padangsidimpuan")));
+        assert!(!is_location_conflict(Some("FORKI Bandung"), Some("FORKI Medan")));
+
+        assert!(is_location_conflict(Some("Jawa Timur"), Some("Kontingen Jawa Timur")));
+        assert!(is_location_conflict(Some("Samarinda"), Some("Dojo Shindoka Samarinda")));
+    }
+
+    #[test]
+    fn test_dual_corner_and_name_fallback_conflicts() {
+        let w = dummy_wasit(10, "Sensei Dual", None, "INKANAS", "Samarinda", "referee");
+        let aka = dummy_atlet(1, "Aka", None, "inkanas", "Bandung");
+        let ao = dummy_atlet(2, "Ao", None, "LEMKARI", "Kontingen Kota Samarinda");
+
+        let conflicts = evaluate_panel_conflicts(&[w], Some(&aka), Some(&ao), Some(99), Some("M-99"));
+        assert_eq!(conflicts.len(), 2);
+        assert_eq!(conflicts[0].athlete_side, "AKA");
+        assert_eq!(conflicts[0].conflict_type, "perguruan");
+        assert_eq!(conflicts[1].athlete_side, "AO");
+        assert_eq!(conflicts[1].conflict_type, "kontingen_daerah");
     }
 }

@@ -26,6 +26,7 @@ export interface LiveDraft {
   boardAoScore: number;
   isScorePublished: boolean;
   manualFlags: { aka: number; ao: number } | null;
+  winReason?: string;
 }
 
 const PREFIX = "ambrilindo.liveDraft.";
@@ -37,18 +38,50 @@ const TIMER_WRITE_MS = 1000;
 let lastKey = "";
 let lastBody = "";
 let lastWrite = 0;
+let dbScope = "default";
 
-function key(matchId: number): string {
-  return `${PREFIX}${matchId}`;
+/** Scope localStorage drafts to the currently mounted database so switching DBs never restores another tournament's scores. */
+export function setDraftDbScope(dbPathOrId: string | null | undefined): void {
+  const clean = (dbPathOrId || "default").trim();
+  // Stable short hash (djb2) so paths stay compact inside storage keys
+  let h = 5381;
+  for (let i = 0; i < clean.length; i++) {
+    h = ((h << 5) + h + clean.charCodeAt(i)) >>> 0;
+  }
+  dbScope = clean === "default" ? "default" : h.toString(36);
+  try {
+    sessionStorage.setItem("ambrilindo_db_scope", dbScope);
+  } catch {}
+  lastKey = "";
+  lastBody = "";
+  lastWrite = 0;
 }
 
-export function saveLiveDraft(matchId: number, draft: Omit<LiveDraft, "savedAt">): void {
-  if (!matchId || matchId <= 0) return;
+function activeScope(): string {
+  if (dbScope !== "default") return dbScope;
+  try {
+    return sessionStorage.getItem("ambrilindo_db_scope") || "default";
+  } catch {
+    return "default";
+  }
+}
+
+function key(matchId: number | string): string {
+  return `${PREFIX}${activeScope()}.${matchId}`;
+}
+
+export function saveLiveDraft(
+  matchId: number | string,
+  draft: Omit<LiveDraft, "savedAt">,
+  force = false
+): void {
+  if (typeof matchId === "number" && (!matchId || matchId <= 0)) return;
+  if (typeof matchId === "string" && !matchId.trim()) return;
   const { timerMs, ...rest } = draft;
   const body = JSON.stringify(rest);
   const now = Date.now();
   const k = key(matchId);
-  if (k === lastKey && body === lastBody && now - lastWrite < TIMER_WRITE_MS) return;
+  if (!force && k === lastKey && body === lastBody && now - lastWrite < TIMER_WRITE_MS) return;
   try {
     localStorage.setItem(k, JSON.stringify({ ...draft, timerMs, savedAt: now }));
     lastKey = k;
@@ -59,8 +92,9 @@ export function saveLiveDraft(matchId: number, draft: Omit<LiveDraft, "savedAt">
   }
 }
 
-export function loadLiveDraft(matchId: number): LiveDraft | null {
-  if (!matchId || matchId <= 0) return null;
+export function loadLiveDraft(matchId: number | string): LiveDraft | null {
+  if (typeof matchId === "number" && (!matchId || matchId <= 0)) return null;
+  if (typeof matchId === "string" && !matchId.trim()) return null;
   try {
     const raw = localStorage.getItem(key(matchId));
     if (!raw) return null;
@@ -75,8 +109,9 @@ export function loadLiveDraft(matchId: number): LiveDraft | null {
   }
 }
 
-export function clearLiveDraft(matchId: number): void {
-  if (!matchId || matchId <= 0) return;
+export function clearLiveDraft(matchId: number | string): void {
+  if (typeof matchId === "number" && (!matchId || matchId <= 0)) return;
+  if (typeof matchId === "string" && !matchId.trim()) return;
   try {
     localStorage.removeItem(key(matchId));
   } catch {
@@ -89,8 +124,13 @@ export function clearLiveDraft(matchId: number): void {
 }
 
 /** True when the draft holds anything beyond a fresh, untouched bout. */
-export function draftHasProgress(d: LiveDraft, fullTimerMs: number): boolean {
+export function draftHasProgress(
+  d: LiveDraft,
+  fullTimerMs: number,
+  initialVr?: { vr1: boolean; vr2: boolean }
+): boolean {
   const pen = (p: Record<string, boolean>) => Object.values(p || {}).some(Boolean);
+  const vrChanged = initialVr ? d.hasVr1 !== initialVr.vr1 || d.hasVr2 !== initialVr.vr2 : false;
   return (
     d.akaScore !== 0 ||
     d.aoScore !== 0 ||
@@ -100,6 +140,13 @@ export function draftHasProgress(d: LiveDraft, fullTimerMs: number): boolean {
     pen(d.aoPenalties) ||
     d.isHantei ||
     !!d.matchWinner ||
+    !!(d.kataAkaName || "").trim() ||
+    !!(d.kataAoName || "").trim() ||
+    d.boardAkaScore !== 0 ||
+    d.boardAoScore !== 0 ||
+    d.isScorePublished ||
+    d.manualFlags !== null ||
+    vrChanged ||
     d.timerMs !== fullTimerMs ||
     [...(d.akaJudgeScores || []), ...(d.aoJudgeScores || [])].some((s) => (s || "").trim() !== "")
   );

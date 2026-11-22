@@ -43,7 +43,7 @@ export interface NomorTandingItem {
   id: number;
   event_id: number | null;
   nama_nomor_tanding: string | null;
-  tipe: string | null;
+  tipe?: string | null;
   is_bob: boolean;
   has_vr: boolean;
   layout_type?: string | null;
@@ -124,6 +124,8 @@ export interface BaganItem {
   is_bob: boolean;
   has_vr: boolean;
   layout_type?: string | null;
+  bagan_kind?: 'single' | 'pool' | 'final' | 'repechage' | 'round_robin' | 'festival' | 'bob' | string | null;
+  pool_index?: number | null;
 }
 
 export interface DetailBaganItem {
@@ -150,11 +152,16 @@ export interface DetailBaganItem {
   atlet1_nama?: string | null;
   atlet1_kontingen?: string | null;
   atlet1_logo?: string | null;
-  atlet1_is_priority?: boolean;
+  atlet1_is_priority?: boolean | null;
   atlet2_nama?: string | null;
   atlet2_kontingen?: string | null;
   atlet2_logo?: string | null;
-  atlet2_is_priority?: boolean;
+  atlet2_is_priority?: boolean | null;
+  nama_bagan?: string | null;
+  senshu?: string | null;
+  penalties1?: string | null;
+  penalties2?: string | null;
+  win_reason?: string | null;
 }
 
 export interface AtletItem {
@@ -374,9 +381,14 @@ export interface SaveMatchInput {
   vr2: boolean;
   hantei: boolean;
   selesai: boolean;
-  /** Kata: 5 judges' scores per side as a JSON array string; omit to keep the stored value */
+  /** Kata: 5 or 7 judges' scores per side as a JSON array string; omit to keep the stored value */
   juri_scores1?: string | null;
   juri_scores2?: string | null;
+  /** WKF Kumite persisted metadata */
+  senshu?: string | null;
+  penalties1?: string | null;
+  penalties2?: string | null;
+  win_reason?: string | null;
 }
 
 export interface UpdateMatchAthletesInput {
@@ -487,6 +499,7 @@ export interface TimetableCell {
   tatami_id: number;
   nomor_tanding_id: number | null;
   custom_text: string;
+  part?: SplitPart | null;
 }
 
 export interface EnrichedTimetableCell {
@@ -731,9 +744,17 @@ export interface FestivalRosterData {
   kop_surat?: KopSurat | null;
 }
 
+export interface FestivalMixGroup {
+  primary_category_id: number;
+  secondary_category_ids: number[];
+  bagan_name: string;
+}
+
 export interface FestivalRosterState {
   tatami_assignments: Record<string, number[]>;
   athlete_pairings: Record<string, number[]>;
+  mix_groups?: FestivalMixGroup[];
+  format?: FestivalFormat | null;
 }
 
 export type FestivalFormat = "roster" | "bagan";
@@ -1248,6 +1269,16 @@ export interface CreateBobBaganPayload {
   source_bagan_ids: number[];
   shuffle_type?: 'kontingen' | 'perguruan';
   format_type?: 'elimination' | 'round_robin';
+  tipe_tanding?: '1' | '2';
+  has_vr?: boolean;
+}
+
+export interface BeritaAcaraConfig {
+  event_id: number;
+  nomor_surat: string;
+  tanggal_pengesahan: string;
+  catatan_sanksi: string;
+  signatories: ResultsBookletSignatory[];
 }
 
 export interface BobBaganResult {

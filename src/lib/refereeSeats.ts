@@ -362,7 +362,10 @@ export async function photoToWebp(file: File, maxSide = PHOTO_MAX_SIDE, quality 
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("Canvas tidak tersedia");
+  if (!ctx) {
+    bitmap.close();
+    throw new Error("Canvas tidak tersedia");
+  }
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(bitmap, 0, 0, width, height);
   bitmap.close();

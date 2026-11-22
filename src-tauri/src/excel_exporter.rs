@@ -213,26 +213,37 @@ pub fn generate_tournament_workbook(data: &TournamentExcelData) -> Result<Vec<u8
         sheet2.write_number_with_format(b_row, 0, (i + 1) as f64, &fmt_data_center)?;
         sheet2.write_string_with_format(b_row, 1, &b.nama_bagan, &fmt_data)?;
 
-        let w1 = b.winners.iter().find(|w| w.juara == "1");
-        let w2 = b.winners.iter().find(|w| w.juara == "2");
-        let w3a = b.winners.iter().find(|w| w.juara == "3a" || w.juara == "3");
-        let w3b = b.winners.iter().find(|w| w.juara == "3b");
+        let join_names = |pred: &dyn Fn(&crate::models::SummaryBaganWinner) -> bool| -> (String, String) {
+            let matched: Vec<_> = b.winners.iter().filter(|w| pred(w)).collect();
+            if matched.is_empty() {
+                ("-".to_string(), "-".to_string())
+            } else {
+                let names = matched.iter().map(|w| w.nama_atlet.as_str()).collect::<Vec<_>>().join(", ");
+                let conts = matched.iter().map(|w| w.utusan_nama.as_str()).collect::<Vec<_>>().join(", ");
+                (names, conts)
+            }
+        };
+
+        let (j1_n, j1_c) = join_names(&|w| w.juara == "1");
+        let (j2_n, j2_c) = join_names(&|w| w.juara == "2");
+        let (j3a_n, j3a_c) = join_names(&|w| w.juara == "3a" || w.juara == "3");
+        let (j3b_n, j3b_c) = join_names(&|w| w.juara == "3b");
 
         // Juara 1
-        sheet2.write_string_with_format(b_row, 2, w1.map(|w| w.nama_atlet.as_str()).unwrap_or("-"), &fmt_data)?;
-        sheet2.write_string_with_format(b_row, 3, w1.map(|w| w.utusan_nama.as_str()).unwrap_or("-"), &fmt_data)?;
+        sheet2.write_string_with_format(b_row, 2, &j1_n, &fmt_data)?;
+        sheet2.write_string_with_format(b_row, 3, &j1_c, &fmt_data)?;
 
         // Juara 2
-        sheet2.write_string_with_format(b_row, 4, w2.map(|w| w.nama_atlet.as_str()).unwrap_or("-"), &fmt_data)?;
-        sheet2.write_string_with_format(b_row, 5, w2.map(|w| w.utusan_nama.as_str()).unwrap_or("-"), &fmt_data)?;
+        sheet2.write_string_with_format(b_row, 4, &j2_n, &fmt_data)?;
+        sheet2.write_string_with_format(b_row, 5, &j2_c, &fmt_data)?;
 
         // Juara 3A
-        sheet2.write_string_with_format(b_row, 6, w3a.map(|w| w.nama_atlet.as_str()).unwrap_or("-"), &fmt_data)?;
-        sheet2.write_string_with_format(b_row, 7, w3a.map(|w| w.utusan_nama.as_str()).unwrap_or("-"), &fmt_data)?;
+        sheet2.write_string_with_format(b_row, 6, &j3a_n, &fmt_data)?;
+        sheet2.write_string_with_format(b_row, 7, &j3a_c, &fmt_data)?;
 
         // Juara 3B
-        sheet2.write_string_with_format(b_row, 8, w3b.map(|w| w.nama_atlet.as_str()).unwrap_or("-"), &fmt_data)?;
-        sheet2.write_string_with_format(b_row, 9, w3b.map(|w| w.utusan_nama.as_str()).unwrap_or("-"), &fmt_data)?;
+        sheet2.write_string_with_format(b_row, 8, &j3b_n, &fmt_data)?;
+        sheet2.write_string_with_format(b_row, 9, &j3b_c, &fmt_data)?;
 
         b_row += 1;
     }
@@ -330,17 +341,17 @@ pub fn generate_tournament_workbook(data: &TournamentExcelData) -> Result<Vec<u8
         sheet4.write_string_with_format(m_row, 2, m.kode.as_deref().unwrap_or("-"), &fmt_data_center)?;
         sheet4.write_string_with_format(m_row, 3, &format!("Babak {}", m.round.unwrap_or(1)), &fmt_data_center)?;
 
-        sheet4.write_string_with_format(m_row, 4, m.atlet1_nama.as_deref().unwrap_or("BYE"), &fmt_data)?;
+        sheet4.write_string_with_format(m_row, 4, m.atlet1_nama.as_deref().unwrap_or("-"), &fmt_data)?;
         sheet4.write_string_with_format(m_row, 5, m.atlet1_kontingen.as_deref().unwrap_or("-"), &fmt_data)?;
         sheet4.write_string_with_format(m_row, 6, m.score1.as_deref().unwrap_or("-"), &fmt_data_bold_center)?;
         sheet4.write_string_with_format(m_row, 7, m.score2.as_deref().unwrap_or("-"), &fmt_data_bold_center)?;
         sheet4.write_string_with_format(m_row, 8, m.atlet2_kontingen.as_deref().unwrap_or("-"), &fmt_data)?;
-        sheet4.write_string_with_format(m_row, 9, m.atlet2_nama.as_deref().unwrap_or("BYE"), &fmt_data)?;
+        sheet4.write_string_with_format(m_row, 9, m.atlet2_nama.as_deref().unwrap_or("-"), &fmt_data)?;
 
         let pemenang_str = match m.pemenang.as_deref() {
             Some("1") | Some("aka") | Some("AKA") => "AKA (Merah)",
             Some("2") | Some("ao") | Some("AO") => "AO (Biru)",
-            Some("draw") => "DRAW",
+            Some("3") | Some("draw") | Some("DRAW") => "DRAW",
             _ => if m.selesai { "Selesai" } else { "Belum Selesai" },
         };
         sheet4.write_string_with_format(m_row, 10, pemenang_str, &fmt_data_bold_center)?;
@@ -586,6 +597,8 @@ mod tests {
             source_bagan_ids: vec![101, 102, 103, 104],
             shuffle_type: Some("kontingen".to_string()),
             format_type: Some("elimination".to_string()),
+            tipe_tanding: Some("2".to_string()),
+            has_vr: Some(false),
         };
         assert_eq!(input.source_bagan_ids.len(), 4);
 

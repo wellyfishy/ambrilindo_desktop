@@ -49,13 +49,18 @@ export interface FestivalCategoryItemLike {
 
 export const AGE_TIER_DEFINITIONS: { name: string; tier: number; label: string }[] = [
   { name: "PRA USIA DINI", tier: 1, label: "Pra Usia Dini" },
+  { name: "PRA-USIA DINI", tier: 1, label: "Pra Usia Dini" },
   { name: "USIA DINI", tier: 2, label: "Usia Dini" },
   { name: "PRA PEMULA", tier: 3, label: "Pra Pemula" },
+  { name: "PRA-PEMULA", tier: 3, label: "Pra Pemula" },
   { name: "PEMULA", tier: 4, label: "Pemula" },
   { name: "KADET", tier: 5, label: "Kadet" },
   { name: "CADET", tier: 5, label: "Kadet" },
   { name: "JUNIOR", tier: 6, label: "Junior" },
   { name: "UNDER 21", tier: 7, label: "Under 21" },
+  { name: "UNDER-21", tier: 7, label: "Under 21" },
+  { name: "U-21", tier: 7, label: "Under 21" },
+  { name: "U21", tier: 7, label: "Under 21" },
   { name: "SENIOR", tier: 7, label: "Senior" },
 ];
 
@@ -72,14 +77,15 @@ export function parseFestivalCategory(name: string): ParsedFestivalCategory {
     ? "kata"
     : "unknown";
 
-  // 2. Gender
-  const gender: "putri" | "putra" | "unknown" = u.includes("PUTRI")
-    ? "putri"
-    : u.includes("PUTRA")
-    ? "putra"
-    : "unknown";
+  // 2. Gender (supports PUTRA/PUTRI and word-bounded PA/PI/MALE/FEMALE)
+  const gender: "putri" | "putra" | "unknown" =
+    /\bPUTRI\b|\bFEMALE\b|\bPI\b/.test(u)
+      ? "putri"
+      : /\bPUTRA\b|\bMALE\b|\bPA\b/.test(u)
+      ? "putra"
+      : "unknown";
 
-  // 3. Age Tier
+  // 3. Age Tier (more-specific hyphenated/prefixed definitions checked first)
   let ageGroup: string | null = null;
   let ageTier = 0;
   for (const def of AGE_TIER_DEFINITIONS) {
@@ -90,9 +96,11 @@ export function parseFestivalCategory(name: string): ParsedFestivalCategory {
     }
   }
 
-  // 4. Weight (for Kumite)
-  // Matches patterns like "-25 KG", "+55KG", "-30", "+45"
-  const weightMatch = u.match(/([+-])\s*(\d+)\s*(?:KG)?/);
+  // 4. Weight (for Kumite): strip age tokens like "UNDER-21" / "U-21" before matching weight so "-21" is never parsed as -21 KG!
+  const cleanedForWeight = u.replace(/\bUNDER[-\s]?21\b|\bU[-\s]?21\b/g, " ");
+  const weightMatch =
+    cleanedForWeight.match(/([+-])\s*(\d+)\s*KG\b/) ||
+    cleanedForWeight.match(/(?:^|\s)([+-])\s*(\d+)(?:\s|$)/);
   const weightSign = weightMatch ? (weightMatch[1] as "+" | "-") : null;
   const weightVal = weightMatch ? parseInt(weightMatch[2], 10) : null;
 
@@ -226,28 +234,25 @@ export function getFestivalMixRecommendations(
 
   for (const candidate of allCandidates) {
     if (candidate.id === sourceCategory.id) continue;
+    const candCount = candidate.athlete_count ?? candidate.atlet_count ?? 0;
+    if (candCount === 0) continue;
 
     const candidateParsed = parseFestivalCategory(candidate.nama);
 
-    // Hard Rules 1 & 2: Discipline and Gender MUST match exactly
-    if (
-      sourceParsed.discipline !== "unknown" &&
-      candidateParsed.discipline !== "unknown" &&
-      sourceParsed.discipline !== candidateParsed.discipline
-    ) {
+    // Hard Rules 1 & 2: Discipline and Gender MUST match exactly (reject unknown mismatch too)
+    if (sourceParsed.discipline !== candidateParsed.discipline) {
       continue;
     }
 
-    if (
-      sourceParsed.gender !== "unknown" &&
-      candidateParsed.gender !== "unknown" &&
-      sourceParsed.gender !== candidateParsed.gender
-    ) {
+    if (sourceParsed.gender !== candidateParsed.gender) {
       continue;
     }
 
-    // Hard Rule 3: Age tier difference must be <= 1
+    // Hard Rule 3: Age tier difference must be <= 1 (and unknown age never mixes with known age)
     let tierDiff = 0;
+    if ((sourceParsed.ageTier > 0) !== (candidateParsed.ageTier > 0)) {
+      continue;
+    }
     if (sourceParsed.ageTier > 0 && candidateParsed.ageTier > 0) {
       tierDiff = Math.abs(sourceParsed.ageTier - candidateParsed.ageTier);
       if (tierDiff > 1) {
@@ -488,9 +493,9 @@ export function computeAutoMixProposals(
       const compatible = getFestivalMixRecommendations(soloA, allProposalCategories);
       if (compatible.length !== allProposalCategories.length) continue;
 
-      // Check max combined athletes (limit to 16 athletes)
+      // Check max combined athletes (limit to 16 athletes) & max 3 categories total (1 source + 2 targets)
       const soloCnt = soloA.athlete_count ?? soloA.atlet_count ?? 1;
-      if (p.combinedAthletes + soloCnt <= 16 && p.targetCategories.length < 3) {
+      if (p.combinedAthletes + soloCnt <= 16 && p.targetCategories.length < 2) {
         matchedProposal = p;
         break;
       }
@@ -503,10 +508,13 @@ export function computeAutoMixProposals(
       matchedProposal.proposedBaganName = suggestMultiCategoryBaganName(allCats);
       const soloCnt = soloA.athlete_count ?? soloA.atlet_count ?? 1;
       matchedProposal.combinedAthletes += soloCnt;
-      matchedProposal.reasons.push(`Mix 3 Kelas: Ditambahkan ${soloA.nama} (${soloCnt} atlet)`);
+      matchedProposal.reasons.push(`Mix ${allCats.length} Kelas: Ditambahkan ${soloA.nama} (${soloCnt} atlet)`);
       if (matchedProposal.quality !== "warning") {
-        const pp = parseFestivalCategory(matchedProposal.sourceCategory.nama);
-        if (sp.ageTier !== pp.ageTier) {
+        const anyAgeDiff = allCats.some((c) => {
+          const cp = parseFestivalCategory(c.nama);
+          return cp.ageTier > 0 && sp.ageTier > 0 && cp.ageTier !== sp.ageTier;
+        });
+        if (anyAgeDiff) {
           matchedProposal.quality = "warning";
           matchedProposal.warnings.push(`⚠️ Beda usia dengan salah satu kelas gabungan (${soloA.nama})`);
         }
@@ -517,6 +525,44 @@ export function computeAutoMixProposals(
   }
 
   return { proposals, unmatchedSolos };
+}
+
+function recomputeProposalQuality(
+  sourceCategory: FestivalCategoryItemLike,
+  targetCategories: FestivalCategoryItemLike[]
+): { quality: MixMatchQuality; reasons: string[]; warnings: string[] } {
+  const allCats = [sourceCategory, ...targetCategories];
+  const parsed = allCats.map((c) => ({ cat: c, p: parseFestivalCategory(c.nama) }));
+  const reasons: string[] = [];
+  const warnings: string[] = [];
+
+  if (allCats.length > 1) {
+    reasons.push(`Mix ${allCats.length} Kelas`);
+  }
+
+  const sp = parsed[0].p;
+  for (let i = 1; i < parsed.length; i++) {
+    const { cat, p } = parsed[i];
+    if (sp.discipline !== p.discipline) {
+      warnings.push(`⚠️ Beda disiplin (${cat.nama})`);
+    }
+    if (sp.gender !== p.gender) {
+      warnings.push(`⚠️ Beda gender (${cat.nama})`);
+    }
+    if (sp.ageTier > 0 && p.ageTier > 0 && sp.ageTier !== p.ageTier) {
+      const diff = Math.abs(sp.ageTier - p.ageTier);
+      warnings.push(`⚠️ Selisih usia ${diff} tingkat (${cat.nama})`);
+    }
+    if (sp.discipline === "kumite" && sp.weightVal !== null && p.weightVal !== null) {
+      const wDiff = Math.abs(sp.weightVal - p.weightVal);
+      if (wDiff > 5) {
+        warnings.push(`⚠️ Selisih berat ${wDiff} kg (${cat.nama})`);
+      }
+    }
+  }
+
+  const quality: MixMatchQuality = warnings.length > 0 ? "warning" : "best";
+  return { quality, reasons, warnings };
 }
 
 /**
@@ -537,37 +583,22 @@ export function addCategoryToProposal(
   const updatedTargets = [...proposal.targetCategories, newCat];
   const allCats = [proposal.sourceCategory, ...updatedTargets];
   const newBaganName = suggestMultiCategoryBaganName(allCats);
-  const newCatCnt = newCat.athlete_count ?? newCat.atlet_count ?? 1;
-  const newCombinedAthletes = proposal.combinedAthletes + newCatCnt;
-
-  const sp = parseFestivalCategory(proposal.sourceCategory.nama);
-  const np = parseFestivalCategory(newCat.nama);
-
-  const updatedReasons = [...proposal.reasons];
-  const updatedWarnings = [...proposal.warnings];
-
-  updatedReasons.push(`Mix ${allCats.length} Kelas: Ditambahkan ${newCat.nama} (${newCatCnt} atlet)`);
-  if (sp.ageTier !== np.ageTier && np.ageTier > 0 && sp.ageTier > 0) {
-    if (Math.abs(sp.ageTier - np.ageTier) > 1) {
-      updatedWarnings.push(`⚠️ Selisih usia > 1 tingkat untuk ${newCat.nama}`);
-    } else {
-      updatedWarnings.push(`⚠️ Selisih usia 1 tingkat untuk ${newCat.nama}`);
-    }
-  }
+  const newCombinedAthletes = allCats.reduce((sum, c) => sum + (c.athlete_count ?? c.atlet_count ?? 0), 0);
+  const meta = recomputeProposalQuality(proposal.sourceCategory, updatedTargets);
 
   return {
     ...proposal,
     targetCategories: updatedTargets,
     proposedBaganName: newBaganName,
     combinedAthletes: newCombinedAthletes,
-    quality: updatedWarnings.length > 0 ? "warning" : proposal.quality,
-    reasons: updatedReasons,
-    warnings: updatedWarnings,
+    quality: meta.quality,
+    reasons: meta.reasons,
+    warnings: meta.warnings,
   };
 }
 
 /**
- * Removes a target category from a proposal.
+ * Removes a target category from a proposal and recomputes warnings/quality cleanly.
  */
 export function removeTargetCategoryFromProposal(
   proposal: AutoMixProposal,
@@ -576,13 +607,16 @@ export function removeTargetCategoryFromProposal(
   const updatedTargets = proposal.targetCategories.filter((c) => c.id !== targetCatId);
   const allCats = [proposal.sourceCategory, ...updatedTargets];
   const newBaganName = suggestMultiCategoryBaganName(allCats);
-  const removedCat = proposal.targetCategories.find((c) => c.id === targetCatId);
-  const removedCnt = removedCat ? (removedCat.athlete_count ?? removedCat.atlet_count ?? 1) : 0;
+  const newCombinedAthletes = allCats.reduce((sum, c) => sum + (c.athlete_count ?? c.atlet_count ?? 0), 0);
+  const meta = recomputeProposalQuality(proposal.sourceCategory, updatedTargets);
 
   return {
     ...proposal,
     targetCategories: updatedTargets,
     proposedBaganName: newBaganName,
-    combinedAthletes: Math.max(0, proposal.combinedAthletes - removedCnt),
+    combinedAthletes: newCombinedAthletes,
+    quality: meta.quality,
+    reasons: meta.reasons,
+    warnings: meta.warnings,
   };
 }

@@ -8,6 +8,20 @@
 let warningAudio: HTMLAudioElement | null = null;
 let finishAudio: HTMLAudioElement | null = null;
 let audioUnlocked = false;
+let sharedFallbackCtx: AudioContext | null = null;
+
+function getFallbackAudioContext(): AudioContext | null {
+  if (typeof window === "undefined") return null;
+  const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+  if (!AudioCtx) return null;
+  if (!sharedFallbackCtx || sharedFallbackCtx.state === "closed") {
+    sharedFallbackCtx = new AudioCtx();
+  }
+  if (sharedFallbackCtx.state === "suspended") {
+    sharedFallbackCtx.resume().catch(() => {});
+  }
+  return sharedFallbackCtx;
+}
 
 function initAudio() {
   if (typeof window === "undefined") return;
@@ -36,8 +50,8 @@ export function unlockAudio() {
   if (typeof window === "undefined" || audioUnlocked) return;
   initAudio();
 
-  const tryUnlock = (audio: HTMLAudioElement | null) => {
-    if (!audio) return Promise.resolve();
+  const tryUnlock = (audio: HTMLAudioElement | null): Promise<boolean> => {
+    if (!audio) return Promise.resolve(false);
     try {
       audio.muted = true;
       const p = audio.play();
@@ -47,32 +61,36 @@ export function unlockAudio() {
             audio.pause();
             audio.currentTime = 0;
             audio.muted = false;
+            return true;
           })
           .catch(() => {
             audio.muted = false;
+            return false;
           });
       }
       audio.muted = false;
-      return Promise.resolve();
+      return Promise.resolve(true);
     } catch {
       if (audio) audio.muted = false;
-      return Promise.resolve();
+      return Promise.resolve(false);
     }
   };
 
-  Promise.allSettled([tryUnlock(warningAudio), tryUnlock(finishAudio)]).then(() => {
-    audioUnlocked = true;
+  Promise.all([tryUnlock(warningAudio), tryUnlock(finishAudio)]).then((results) => {
+    if (results.some(Boolean)) {
+      audioUnlocked = true;
+    }
   });
 }
 
 /**
- * Fallback Web Audio oscillator in case HTMLAudioElement is blocked
+ * Fallback Web Audio oscillator in case HTMLAudioElement is blocked.
+ * Reuses a single shared AudioContext so hardware contexts are never exhausted.
  */
 function playOscillatorFallback(freqs: number[], durationSec: number, wave: OscillatorType = "sine") {
   try {
-    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    const ctx = getFallbackAudioContext();
+    if (!ctx) return;
     const now = ctx.currentTime;
     freqs.forEach((freq) => {
       const osc = ctx.createOscillator();

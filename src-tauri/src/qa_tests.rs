@@ -519,7 +519,18 @@ async fn qa_porprov_reports_after_full_tournament() {
     for k in ["total_gold", "total_silver", "total_bronze"] {
         assert_eq!(book[k], summary[k], "booklet {k} differs from medal summary");
     }
-    assert_eq!(book["category_winners"].as_array().unwrap().len(), all.len(), "booklet lists every category");
+    let non_rep_count = all
+        .iter()
+        .filter(|b| {
+            let n = b["nama_bagan"].as_str().unwrap_or("").to_uppercase();
+            !n.contains("REFERCHANGE") && !n.contains("REPECHAGE")
+        })
+        .count();
+    assert_eq!(
+        book["category_winners"].as_array().unwrap().len(),
+        non_rep_count,
+        "booklet lists every non-referchange category"
+    );
     let ba = &book["berita_acara"];
     assert_eq!(ba["total_partai"], ba["partai_selesai"], "berita acara: all bouts finished: {ba}");
     assert_eq!(ba["total_kontingen"].as_i64(), Some(10), "10 kab/kota");
@@ -869,7 +880,7 @@ async fn qa_manual_drawing_keeps_operator_placement() {
         .collect();
     assert_eq!(cat_bagans.len(), 1, "old bagans of the category are replaced by one");
     let rows = details(&s, cat_bagans[0]["id"].as_i64().unwrap()).await;
-    assert_eq!(rows.len(), 16, "8 + 4 + 2 + final + bronze");
+    assert_eq!(rows.len(), 15, "8 + 4 + 2 + final (no unused round-5 bronze row)");
 
     for j in 0..8 {
         if let (Some(a), Some(b)) = (by_slot[2 * j], by_slot[2 * j + 1]) {
