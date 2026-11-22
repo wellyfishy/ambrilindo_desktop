@@ -945,7 +945,7 @@ async fn qa_booklet_puts_referchange_after_its_category() {
 
     let items: Vec<crate::models::SummaryBaganItem> = serde_json::from_value(summary["bagans"].clone()).unwrap();
     let ordered = {
-        let db = s.state.db.lock().await;
+        let db = s.state.db_snapshot().await;
         db.booklet_bracket_order(PORPROV, &items).await
     };
     let pos = |id: i64| ordered.iter().position(|b| b.id == id);
@@ -1775,4 +1775,294 @@ async fn qa_juara_umum_equal_medals_share_rank() {
         let channel: Vec<(Value, Value)> = rows.iter().map(|r| (r["nama"].clone(), r["rank"].clone())).collect();
         assert_eq!(booklet, channel, "booklet {key} follows the Juara umum channel");
     }
+}
+
+/// C2: Removing the global DB mutex lets fast LAN tablet reads complete in parallel while heavy
+/// Excel workbook generation and results-booklet queries run concurrently.
+#[tokio::test]
+async fn qa_c2_parallel_lan_reads_not_blocked_by_heavy_ops() {
+    let Some(s) = server_on_real_copy().await else { return };
+    let base = s.base.clone();
+    let http = s.http.clone();
+
+    let heavy_excel = {
+        let base = base.clone();
+        let http = http.clone();
+        tokio::spawn(async move {
+            let r = http
+                .post(format!("{base}/api/command/export_tournament_excel"))
+                .json(&json!({ "eventId": PORPROV }))
+                .send()
+                .await
+                .expect("excel request");
+            assert_eq!(r.status().as_u16(), 200);
+            let body: Value = r.json().await.expect("excel json");
+            assert_eq!(body["status"], "success", "excel export failed: {body}");
+            assert!(body["data"]["size"].as_u64().unwrap_or(0) > 0);
+        })
+    };
+
+    let heavy_booklet = {
+        let base = base.clone();
+        let http = http.clone();
+        tokio::spawn(async move {
+            let r = http
+                .post(format!("{base}/api/command/get_results_booklet_data"))
+                .json(&json!({ "eventId": PORPROV }))
+                .send()
+                .await
+                .expect("booklet request");
+            assert_eq!(r.status().as_u16(), 200);
+            let body: Value = r.json().await.expect("booklet json");
+            assert_eq!(body["status"], "success", "booklet failed: {body}");
+        })
+    };
+
+    // Fire 12 concurrent lightweight LAN reads while the heavy ops are in flight.
+    let mut fast_tasks = tokio::task::JoinSet::new();
+    for i in 0..12 {
+        let base = base.clone();
+        let http = http.clone();
+        fast_tasks.spawn(async move {
+            let (url, payload) = match i % 3 {
+                0 => (format!("{base}/api/events"), None),
+                1 => (format!("{base}/api/command/get_bagans"), Some(json!({ "eventId": PORPROV }))),
+                _ => (format!("{base}/api/tatami/1/current-match?event={PORPROV}"), None),
+            };
+            let resp = match payload {
+                Some(p) => http.post(&url).json(&p).send().await.expect("fast post"),
+                None => http.get(&url).send().await.expect("fast get"),
+            };
+            assert_eq!(resp.status().as_u16(), 200, "fast read {url} failed");
+        });
+    }
+
+    while let Some(res) = fast_tasks.join_next().await {
+        res.expect("fast read task panicked");
+    }
+    heavy_excel.await.expect("heavy excel panicked");
+    heavy_booklet.await.expect("heavy booklet panicked");
+}
+
+/// C2: Multiple tatamis saving match results simultaneously across separate brackets must never
+/// hit SQLITE_BUSY or lose winner advancements.
+#[tokio::test]
+async fn qa_c2_concurrent_multi_tatami_saves() {
+    let Some(s) = server_on_real_copy().await else { return };
+
+    // Create 4 fresh 4-athlete brackets so each has 2 playable round-1/round-3 bouts.
+    let mut targets: Vec<(i64, i64, i64)> = Vec::new(); // (bagan_id, match_id, atlet1_id)
+    for idx in 0..4 {
+        let cat = make_category(&s, PORPROV, &format!("QA C2 CONCURRENT SAVE {idx}"), 4).await;
+        s.ok("execute_drawing_bagan", json!({ "eventId": PORPROV, "categoryIds": [cat], "shuffleType": "random" })).await;
+        let bs = category_bagans(&s, PORPROV, cat).await;
+        let bid = bs[0]["id"].as_i64().unwrap();
+        for m in details(&s, bid).await {
+            if playable(&m) {
+                targets.push((bid, m["id"].as_i64().unwrap(), m["atlet1_id"].as_i64().unwrap()));
+            }
+        }
+    }
+    assert!(targets.len() >= 8, "expected at least 8 concurrent playable bouts, got {}", targets.len());
+
+    let mut saves = tokio::task::JoinSet::new();
+    for (bid, mid, a1) in targets.clone() {
+        let base = s.base.clone();
+        let http = s.http.clone();
+        saves.spawn(async move {
+            let r = http
+                .post(format!("{base}/api/command/save_match_result"))
+                .json(&json!({ "input": {
+                    "match_id": mid,
+                    "bagan_id": bid,
+                    "score1": "3",
+                    "score2": "1",
+                    "pemenang": "1",
+                    "vr1": false,
+                    "vr2": false,
+                    "hantei": false,
+                    "selesai": true,
+                }}))
+                .send()
+                .await
+                .expect("save request");
+            let code = r.status().as_u16();
+            let body: Value = r.json().await.expect("save json");
+            assert!(code == 200 && body["status"] == "success", "concurrent save failed for match {mid}: {code} {body}");
+            (bid, mid, a1)
+        });
+    }
+
+    let mut finished = Vec::new();
+    while let Some(res) = saves.join_next().await {
+        finished.push(res.expect("save task panicked"));
+    }
+    assert_eq!(finished.len(), targets.len());
+
+    // Every bracket's next round (final) now holds both advancing AKA winners.
+    let mut seen_bagans: HashSet<i64> = HashSet::new();
+    for (bid, _, _) in &targets {
+        if seen_bagans.insert(*bid) {
+            let ms = details(&s, *bid).await;
+            let fin = bout(&ms, 4, 1);
+            assert!(fin["atlet1_id"].is_i64() && fin["atlet2_id"].is_i64(), "final of bagan {bid} must have both winners: {fin}");
+        }
+    }
+}
+
+/// C2: `set_bout_judges` checks `expected_rev` inside `BEGIN IMMEDIATE`, so simultaneous edits
+/// with the same expected revision let exactly one win and reject the rest cleanly.
+#[tokio::test]
+async fn qa_c2_set_bout_judges_rev_is_atomic() {
+    let Some(s) = server_on_real_copy().await else { return };
+    let cat = make_category(&s, PORPROV, "QA C2 REV ATOMIC", 4).await;
+    s.ok("execute_drawing_bagan", json!({ "eventId": PORPROV, "categoryIds": [cat], "shuffleType": "random" })).await;
+    let bid = category_bagans(&s, PORPROV, cat).await[0]["id"].as_i64().unwrap();
+    let mid = details(&s, bid).await.into_iter().find(playable).unwrap()["id"].as_i64().unwrap();
+
+    let mut tasks = tokio::task::JoinSet::new();
+    for i in 0..6 {
+        let base = s.base.clone();
+        let http = s.http.clone();
+        let judges = if i % 2 == 0 { 2 } else { 4 };
+        tasks.spawn(async move {
+            let r = http
+                .post(format!("{base}/api/command/set_bout_judges"))
+                .json(&json!({
+                    "matchId": mid,
+                    "tatamiNumber": 1,
+                    "judges": judges,
+                    "kata": false,
+                    "expectedRev": 0
+                }))
+                .send()
+                .await
+                .expect("set_bout_judges");
+            let code = r.status().as_u16();
+            let body: Value = r.json().await.unwrap_or(Value::Null);
+            (code, body)
+        });
+    }
+
+    let mut ok_count = 0;
+    let mut conflict_count = 0;
+    while let Some(res) = tasks.join_next().await {
+        let (code, body) = res.expect("task panicked");
+        if code == 200 && body["status"] == "success" {
+            ok_count += 1;
+        } else {
+            conflict_count += 1;
+        }
+    }
+    assert_eq!(ok_count, 1, "exactly one writer with expectedRev=0 may succeed");
+    assert_eq!(conflict_count, 5, "the other 5 stale writers must be rejected");
+}
+
+/// C2: Concurrent `get_team_match_info` calls on an untouched team kumite match must initialize
+/// child bouts inside `BEGIN IMMEDIATE` without creating duplicate `backend_matchup` rows.
+#[tokio::test]
+async fn qa_c2_team_match_lazy_init_no_duplicates() {
+    let Some(s) = server_on_real_copy().await else { return };
+    let pool = s.pool().await;
+    let cat = make_category(&s, PORPROV, "QA C2 KUMITE BEREGU PUTRA", 4).await;
+    s.ok("execute_drawing_bagan", json!({ "eventId": PORPROV, "categoryIds": [cat], "shuffleType": "random" })).await;
+    let bid = category_bagans(&s, PORPROV, cat).await[0]["id"].as_i64().unwrap();
+    let parent = details(&s, bid).await.into_iter().find(playable).unwrap()["id"].as_i64().unwrap();
+
+    let mut tasks = tokio::task::JoinSet::new();
+    for _ in 0..6 {
+        let base = s.base.clone();
+        let http = s.http.clone();
+        tasks.spawn(async move {
+            let r = http
+                .post(format!("{base}/api/command/get_team_match_info"))
+                .json(&json!({ "matchId": parent }))
+                .send()
+                .await
+                .expect("team info request");
+            let code = r.status().as_u16();
+            let body: Value = r.json().await.expect("team info json");
+            assert!(code == 200 && body["status"] == "success", "get_team_match_info failed: {code} {body}");
+            body["data"]["bouts"].as_array().unwrap().len()
+        });
+    }
+
+    while let Some(res) = tasks.join_next().await {
+        let n = res.expect("team info task panicked");
+        assert_eq!(n, 5, "every concurrent caller must see exactly 5 bouts");
+    }
+
+    let matchup_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM backend_matchup WHERE detail_bagan_id = ?")
+        .bind(parent)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(matchup_count, 5, "no duplicate backend_matchup rows may be inserted");
+}
+
+/// C2: Switching databases prepares outside the write lock, swaps cleanly, closes the old pool,
+/// drops stale live_tatami_cache + tatami claims, and broadcasts reset events to LAN clients.
+#[tokio::test]
+async fn qa_c2_database_switch_clears_cache_and_notifies_lan() {
+    let Some(s) = server_on_real_copy().await else { return };
+    let Some(second) = crate::test_support::real_db_copy().await else { return };
+
+    // Seed stale LAN state on tatami 9801 before the switch.
+    let tatami = 9801_i64;
+    s.state.live_tatami_cache.lock().await.insert(tatami, json!({ "tatami": tatami, "matchId": 123 }));
+    assert!(crate::tatami_claim::claim(tatami, "owner-old", "Operator Lama", false).granted);
+
+    let mut rx = s.state.broadcast_tx.subscribe();
+
+    // Prepare outside write lock, swap inside write lock, close old pool, announce switch.
+    let prepared = crate::db::DatabaseManager::connect_and_prepare(&second.path)
+        .await
+        .expect("prepare second db");
+    let mut old = {
+        let mut guard = s.state.db.write().await;
+        std::mem::replace(&mut *guard, prepared)
+    };
+    if let Some(old_pool) = old.take_pool() {
+        old_pool.close().await;
+    }
+    crate::server::announce_database_switched(None, &s.state.broadcast_tx, &s.state.live_tatami_cache).await;
+
+    assert!(s.state.live_tatami_cache.lock().await.is_empty(), "live_tatami_cache must be cleared on DB switch");
+    assert!(
+        crate::tatami_claim::claim(tatami, "owner-new", "Operator Baru", false).granted,
+        "stale tatami claim must be dropped on DB switch"
+    );
+    crate::tatami_claim::clear(tatami);
+
+    let mut seen_types = HashSet::new();
+    while let Ok(msg) = rx.try_recv() {
+        if let Some(t) = msg.payload.get("type").and_then(|v| v.as_str()) {
+            seen_types.insert(t.to_string());
+        }
+    }
+    assert!(seen_types.contains("tatami_live_state"), "expected tatami_live_state close broadcast: {seen_types:?}");
+    assert!(seen_types.contains("tatami_stopped"), "expected tatami_stopped broadcast: {seen_types:?}");
+    assert!(seen_types.contains("bracket_updated"), "expected bracket_updated broadcast: {seen_types:?}");
+    assert!(seen_types.contains("referee_updated"), "expected referee_updated broadcast: {seen_types:?}");
+
+    // The server immediately serves requests from the newly mounted DB.
+    let (code, _) = s.get("/api/events").await;
+    assert_eq!(code, 200, "LAN server serves from new DB right after swap");
+}
+
+/// C2: Per-DB bulk sync try_lock rejects overlapping bulk syncs on the same DB cleanly while
+/// allowing another DB path and releasing immediately on drop.
+#[test]
+fn qa_c2_bulk_sync_try_lock_rejects_overlap() {
+    let db_a = std::path::PathBuf::from(format!("qa_bulk_a_{}.sqlite3", rand::random::<u64>()));
+    let db_b = std::path::PathBuf::from(format!("qa_bulk_b_{}.sqlite3", rand::random::<u64>()));
+
+    let guard_a = crate::sync::try_acquire_bulk_sync(Some(&db_a)).expect("first acquire succeeds");
+    let err = crate::sync::try_acquire_bulk_sync(Some(&db_a)).expect_err("overlapping acquire must fail");
+    assert!(err.contains("Sinkronisasi massal sedang berjalan"), "unexpected message: {err}");
+
+    let _guard_b = crate::sync::try_acquire_bulk_sync(Some(&db_b)).expect("different DB path is independent");
+    drop(guard_a);
+
+    let _guard_a2 = crate::sync::try_acquire_bulk_sync(Some(&db_a)).expect("re-acquire after drop succeeds");
 }

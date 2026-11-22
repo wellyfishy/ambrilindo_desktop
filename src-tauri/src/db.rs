@@ -83,8 +83,9 @@ impl DatabaseManager {
         }
     }
 
-    /// Mounts an existing .sqlite3 tournament database file and sets adjacent media path
-    pub async fn mount_database<P: AsRef<Path>>(&mut self, db_path: P) -> Result<(), String> {
+    /// Connects to an existing .sqlite3 tournament database file, prepares indexes/migrations,
+    /// and returns a ready `DatabaseManager` without requiring an outer lock to be held.
+    pub async fn connect_and_prepare<P: AsRef<Path>>(db_path: P) -> Result<Self, String> {
         let path = db_path.as_ref().to_path_buf();
         if !path.exists() {
             return Err(format!("File database tidak ditemukan: {:?}", path));
@@ -106,36 +107,51 @@ impl DatabaseManager {
             .map_err(|e| format!("URL database tidak valid: {}", e))?
             .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
             .synchronous(sqlx::sqlite::SqliteSynchronous::Normal)
-            .busy_timeout(Duration::from_millis(5000));
+            .busy_timeout(Duration::from_millis(15_000));
 
         let pool = SqlitePoolOptions::new()
-            .max_connections(10)
-            .acquire_timeout(Duration::from_secs(5))
+            .max_connections(16)
+            .acquire_timeout(Duration::from_secs(10))
             .connect_with(options)
             .await
             .map_err(|e| format!("Gagal membuka koneksi database: {}", e))?;
 
         info!("Database mounted: {:?} (Media: {:?})", path, media_dir);
 
-        self.pool = Some(pool);
-        self.active_db_path = Some(path);
-        self.active_media_path = Some(media_dir);
+        let _ = crate::sync::SyncService::ensure_sync_queue_table(&pool).await;
+        Self::ensure_performance_indexes(&pool).await;
+        Self::ensure_bagan_layout_column(&pool).await;
+        Self::ensure_detailbagan_juri_columns(&pool).await;
+        Self::ensure_timetable_part_column(&pool).await;
+        Self::ensure_wasit_columns(&pool).await;
+        Self::ensure_referee_panel_tables(&pool).await;
+        Self::auto_heal_legacy_master_data(&pool).await;
+        // Reset stale tatami match state on database mount
+        let _ = sqlx::query("UPDATE backend_tatami SET detail_bagan_id = NULL").execute(&pool).await;
+        let _ = sqlx::query("UPDATE backend_detailbagan SET assigned_tatami_id = NULL WHERE selesai = 1").execute(&pool).await;
 
-        if let Some(p) = &self.pool {
-            let _ = crate::sync::SyncService::ensure_sync_queue_table(p).await;
-            Self::ensure_performance_indexes(p).await;
-            Self::ensure_bagan_layout_column(p).await;
-            Self::ensure_detailbagan_juri_columns(p).await;
-            Self::ensure_timetable_part_column(p).await;
-            Self::ensure_wasit_columns(p).await;
-            Self::ensure_referee_panel_tables(p).await;
-            Self::auto_heal_legacy_master_data(p).await;
-            // Reset stale tatami match state on database mount
-            let _ = sqlx::query("UPDATE backend_tatami SET detail_bagan_id = NULL").execute(p).await;
-            let _ = sqlx::query("UPDATE backend_detailbagan SET assigned_tatami_id = NULL WHERE selesai = 1").execute(p).await;
+        Ok(Self {
+            pool: Some(pool),
+            active_db_path: Some(path),
+            active_media_path: Some(media_dir),
+        })
+    }
+
+    /// Mounts an existing .sqlite3 tournament database file and sets adjacent media path
+    pub async fn mount_database<P: AsRef<Path>>(&mut self, db_path: P) -> Result<(), String> {
+        let mounted = Self::connect_and_prepare(db_path).await?;
+        let old = std::mem::replace(self, mounted);
+        if let Some(old_pool) = old.pool {
+            tokio::spawn(async move {
+                old_pool.close().await;
+            });
         }
-
         Ok(())
+    }
+
+    /// Takes ownership of the SQLite pool so a caller swapping managers can close it in background.
+    pub fn take_pool(&mut self) -> Option<Pool<Sqlite>> {
+        self.pool.take()
     }
 
     /// Creates high-performance SQLite indexes for high-frequency queries
@@ -2771,17 +2787,26 @@ impl DatabaseManager {
     /// Deletes a contingent and dissociates any attached athletes
     pub async fn delete_contingent(&self, id: i64) -> Result<(), String> {
         let pool = self.get_pool()?;
+        let mut tx = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|e| format!("Gagal memulai transaksi: {}", e))?;
+
         sqlx::query("UPDATE backend_atlet SET utusan_id = NULL WHERE utusan_id = ?")
             .bind(id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| format!("Gagal melepas asosiasi atlet: {}", e))?;
 
         sqlx::query("DELETE FROM backend_utusan WHERE id = ?")
             .bind(id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| format!("Gagal menghapus kontingen: {}", e))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| format!("Gagal commit hapus kontingen: {}", e))?;
 
         Ok(())
     }
@@ -2861,17 +2886,26 @@ impl DatabaseManager {
     /// Deletes a perguruan and dissociates any attached athletes
     pub async fn delete_perguruan(&self, id: i64) -> Result<(), String> {
         let pool = self.get_pool()?;
+        let mut tx = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|e| format!("Gagal memulai transaksi: {}", e))?;
+
         sqlx::query("UPDATE backend_atlet SET perguruan_id = NULL WHERE perguruan_id = ?")
             .bind(id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| format!("Gagal melepas asosiasi atlet: {}", e))?;
 
         sqlx::query("DELETE FROM backend_perguruan WHERE id = ?")
             .bind(id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| format!("Gagal menghapus perguruan: {}", e))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| format!("Gagal commit hapus perguruan: {}", e))?;
 
         Ok(())
     }
@@ -5671,6 +5705,11 @@ impl DatabaseManager {
         };
         let match_event = Some(match_event);
 
+        let mut tx = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|e| format!("Gagal memulai transaksi: {}", e))?;
+
         let _ = sqlx::query(
             "UPDATE backend_tatami SET detail_bagan_id = ? WHERE tatami_number = ? AND (? IS NULL OR event_id = ?)"
         )
@@ -5678,7 +5717,7 @@ impl DatabaseManager {
         .bind(tatami_number)
         .bind(match_event)
         .bind(match_event)
-        .execute(pool)
+        .execute(&mut *tx)
         .await;
 
         let _ = sqlx::query(
@@ -5691,7 +5730,7 @@ impl DatabaseManager {
         .bind(match_event)
         .bind(match_event)
         .bind(match_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await;
 
         // 2. Fetch match and event info to check live sync
@@ -5705,39 +5744,35 @@ impl DatabaseManager {
             "#
         )
         .bind(match_id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
 
-        let Some((bagan_id, round_num, urutan_num, vr1, vr2, kode_event, event_id, is_live_sync)) = match_info else {
-            return Ok(());
-        };
+        if let Some((bagan_id, round_num, urutan_num, vr1, vr2, kode_event, event_id, is_live_sync)) = match_info {
+            if is_live_sync {
+                let ev_code = kode_event.unwrap_or_else(|| format!("EV{}", event_id.unwrap_or(0)));
+                let kode_realtime = format!("{}-{}-{}", ev_code, bagan_id, match_id);
 
-        if !is_live_sync {
-            return Ok(());
+                let status_payload = serde_json::json!({
+                    "status": "running",
+                    "detail_bagan_id": match_id,
+                    "bagan_id": bagan_id,
+                    "round": round_num,
+                    "urutan": urutan_num,
+                    "vr1": vr1,
+                    "vr2": vr2,
+                    "kode_realtime": kode_realtime,
+                    "ring_number": tatami_number.to_string()
+                });
+
+                Self::enqueue_live_sync(&mut *tx, event_id, "api/status/", status_payload).await;
+                if let Some(ev) = event_id {
+                    Self::enqueue_tatami_status(&mut *tx, ev, tatami_number as i64).await;
+                }
+            }
         }
 
-        let ev_code = kode_event.unwrap_or_else(|| format!("EV{}", event_id.unwrap_or(0)));
-        let kode_realtime = format!("{}-{}-{}", ev_code, bagan_id, match_id);
-
-        let status_payload = serde_json::json!({
-            "status": "running",
-            "detail_bagan_id": match_id,
-            "bagan_id": bagan_id,
-            "round": round_num,
-            "urutan": urutan_num,
-            "vr1": vr1,
-            "vr2": vr2,
-            "kode_realtime": kode_realtime,
-            "ring_number": tatami_number.to_string()
-        });
-
-        let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
-        Self::enqueue_live_sync(&mut conn, event_id, "api/status/", status_payload).await;
-        if let Some(ev) = event_id {
-            Self::enqueue_tatami_status(&mut conn, ev, tatami_number as i64).await;
-        }
-
+        tx.commit().await.map_err(|e| format!("Gagal commit notify_match_running: {}", e))?;
         Ok(())
     }
 
@@ -7919,13 +7954,18 @@ impl DatabaseManager {
         logo: Option<String>,
     ) -> Result<KopSurat, String> {
         let pool = self.get_pool()?;
+        let mut tx = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|e| format!("Gagal memulai transaksi: {}", e))?;
+
         let existing: Option<(i64, Option<String>)> = sqlx::query_as("SELECT id, logo FROM backend_kopsurat WHERE event_id = ?")
             .bind(event_id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await
             .map_err(|e| format!("Gagal memeriksa kop surat: {}", e))?;
 
-        if let Some((id, old_logo)) = existing {
+        let result = if let Some((id, old_logo)) = existing {
             let final_logo = if logo.is_some() { logo } else { old_logo };
             sqlx::query(
                 "UPDATE backend_kopsurat SET nama_organisasi = ?, alamat = ?, kontak = ?, logo = ? WHERE id = ?"
@@ -7935,18 +7975,18 @@ impl DatabaseManager {
             .bind(&kontak)
             .bind(&final_logo)
             .bind(id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| format!("Gagal memperbarui kop surat: {}", e))?;
 
-            Ok(KopSurat {
+            KopSurat {
                 id,
                 event_id,
                 nama_organisasi,
                 alamat,
                 kontak,
                 logo: final_logo,
-            })
+            }
         } else {
             let res = sqlx::query(
                 "INSERT INTO backend_kopsurat (event_id, nama_organisasi, alamat, kontak, logo) VALUES (?, ?, ?, ?, ?)"
@@ -7956,19 +7996,25 @@ impl DatabaseManager {
             .bind(&alamat)
             .bind(&kontak)
             .bind(&logo)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| format!("Gagal membuat kop surat baru: {}", e))?;
 
-            Ok(KopSurat {
+            KopSurat {
                 id: res.last_insert_rowid(),
                 event_id,
                 nama_organisasi,
                 alamat,
                 kontak,
                 logo,
-            })
-        }
+            }
+        };
+
+        tx.commit()
+            .await
+            .map_err(|e| format!("Gagal commit kop surat: {}", e))?;
+
+        Ok(result)
     }
 
     // =========================================================================
@@ -8834,7 +8880,9 @@ impl DatabaseManager {
             });
         }
 
-        // 3. Initialize child bouts if not already generated
+        // 3. Initialize child bouts if not already generated.
+        //    Double-check inside BEGIN IMMEDIATE so two concurrent opens of a fresh team match
+        //    cannot both insert duplicate child bouts.
         if existing_bouts_count == 0 {
             let default_count = if cat_name.contains("putri")
                 || cat_name.contains("cadet")
@@ -8851,39 +8899,58 @@ impl DatabaseManager {
                 5
             };
 
-            for r in 1..=default_count {
-                let child_id: i64 = sqlx::query_scalar(
-                    r#"
-                    INSERT INTO backend_detailbagan (
-                        bagan_id, round, urutan, atlet1_id, atlet2_id,
-                        score1, score2, vr1, vr2, hantei, team, selesai, assigned_tatami_id
-                    )
-                    VALUES (?, 10, ?, ?, ?, '0', '0', ?, ?, 0, 1, 0, ?)
-                    RETURNING id
-                    "#
-                )
-                .bind(bagan_id)
-                .bind(r)
-                .bind(parent.atlet1_id)
-                .bind(parent.atlet2_id)
-                .bind(parent.has_vr)
-                .bind(parent.has_vr)
-                .bind(parent.assigned_tatami_id)
-                .fetch_one(pool)
+            let mut tx = pool
+                .begin_with("BEGIN IMMEDIATE")
                 .await
-                .map_err(|e| format!("Gagal membuat partai anak #{}: {}", r, e))?;
+                .map_err(|e| format!("Gagal memulai transaksi inisialisasi beregu: {}", e))?;
 
-                sqlx::query(
-                    "INSERT INTO backend_matchup (bagan_id, detail_bagan_id, db_id, round) VALUES (?, ?, ?, ?)"
-                )
-                .bind(bagan_id)
-                .bind(parent_match_id)
-                .bind(child_id)
-                .bind(r)
-                .execute(pool)
-                .await
-                .map_err(|e| format!("Gagal membuat matchup relasi #{}: {}", r, e))?;
+            let count_in_tx: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM backend_matchup WHERE detail_bagan_id = ?"
+            )
+            .bind(parent_match_id)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap_or(0);
+
+            if count_in_tx == 0 {
+                for r in 1..=default_count {
+                    let child_id: i64 = sqlx::query_scalar(
+                        r#"
+                        INSERT INTO backend_detailbagan (
+                            bagan_id, round, urutan, atlet1_id, atlet2_id,
+                            score1, score2, vr1, vr2, hantei, team, selesai, assigned_tatami_id
+                        )
+                        VALUES (?, 10, ?, ?, ?, '0', '0', ?, ?, 0, 1, 0, ?)
+                        RETURNING id
+                        "#
+                    )
+                    .bind(bagan_id)
+                    .bind(r)
+                    .bind(parent.atlet1_id)
+                    .bind(parent.atlet2_id)
+                    .bind(parent.has_vr)
+                    .bind(parent.has_vr)
+                    .bind(parent.assigned_tatami_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(|e| format!("Gagal membuat partai anak #{}: {}", r, e))?;
+
+                    sqlx::query(
+                        "INSERT INTO backend_matchup (bagan_id, detail_bagan_id, db_id, round) VALUES (?, ?, ?, ?)"
+                    )
+                    .bind(bagan_id)
+                    .bind(parent_match_id)
+                    .bind(child_id)
+                    .bind(r)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| format!("Gagal membuat matchup relasi #{}: {}", r, e))?;
+                }
             }
+
+            tx.commit()
+                .await
+                .map_err(|e| format!("Gagal commit inisialisasi beregu: {}", e))?;
         }
 
         // 3b. Bouts created before the fix above were stored without a VR card
@@ -9174,6 +9241,11 @@ impl DatabaseManager {
             p2_code: Option<String>,
         }
 
+        let mut tx = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|e| format!("Gagal memulai transaksi: {}", e))?;
+
         let ctx: BoutContext = sqlx::query_as(
             r#"
             SELECT db.bagan_id,
@@ -9190,7 +9262,7 @@ impl DatabaseManager {
             "#
         )
         .bind(input.bout_id)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| format!("Konteks partai anak #{} tidak ditemukan: {}", input.bout_id, e))?;
 
@@ -9207,7 +9279,7 @@ impl DatabaseManager {
                     .bind(ev_id)
                     .bind(ctx.p1_utusan_id)
                     .bind(&clean_name)
-                    .fetch_optional(pool)
+                    .fetch_optional(&mut *tx)
                     .await
                     .unwrap_or(None);
 
@@ -9223,7 +9295,7 @@ impl DatabaseManager {
                         .bind(ctx.p1_perguruan_id)
                         .bind(ctx.p1_nt_id)
                         .bind(substitute_member_code(ctx.p1_code.as_deref(), ctx.parent_a1_id))
-                        .fetch_one(pool)
+                        .fetch_one(&mut *tx)
                         .await
                         .map_err(|e| format!("Gagal membuat atlet AKA kustom: {}", e))?;
                         target_aka_id = Some(new_id);
@@ -9244,7 +9316,7 @@ impl DatabaseManager {
                     .bind(ev_id)
                     .bind(ctx.p2_utusan_id)
                     .bind(&clean_name)
-                    .fetch_optional(pool)
+                    .fetch_optional(&mut *tx)
                     .await
                     .unwrap_or(None);
 
@@ -9260,7 +9332,7 @@ impl DatabaseManager {
                         .bind(ctx.p2_perguruan_id)
                         .bind(ctx.p1_nt_id)
                         .bind(substitute_member_code(ctx.p2_code.as_deref(), ctx.parent_a2_id))
-                        .fetch_one(pool)
+                        .fetch_one(&mut *tx)
                         .await
                         .map_err(|e| format!("Gagal membuat atlet AO kustom: {}", e))?;
                         target_ao_id = Some(new_id);
@@ -9273,9 +9345,13 @@ impl DatabaseManager {
             .bind(target_aka_id)
             .bind(target_ao_id)
             .bind(input.bout_id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| format!("Gagal menetapkan atlet partai: {}", e))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| format!("Gagal commit atlet partai: {}", e))?;
 
         Ok(())
     }
@@ -9294,11 +9370,16 @@ impl DatabaseManager {
             vr2: bool,
         }
 
+        let mut tx = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|e| format!("Gagal memulai transaksi: {}", e))?;
+
         let p: ParentBoutMeta = sqlx::query_as(
             "SELECT bagan_id, atlet1_id, atlet2_id, assigned_tatami_id, vr1, vr2 FROM backend_detailbagan WHERE id = ?"
         )
         .bind(parent_match_id)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| format!("Partai utama #{} tidak ditemukan: {}", parent_match_id, e))?;
 
@@ -9306,7 +9387,7 @@ impl DatabaseManager {
             "SELECT COUNT(*) FROM backend_matchup WHERE detail_bagan_id = ?"
         )
         .bind(parent_match_id)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await
         .unwrap_or(0);
 
@@ -9315,7 +9396,7 @@ impl DatabaseManager {
         // Every athlete starts a bout with a VR card when the category uses VR
         let bagan_has_vr: bool = sqlx::query_scalar("SELECT COALESCE(has_vr, 0) FROM backend_bagan WHERE id = ?")
             .bind(p.bagan_id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await
             .unwrap_or(None)
             .unwrap_or(false);
@@ -9337,7 +9418,7 @@ impl DatabaseManager {
         .bind(p.vr1 || bagan_has_vr)
         .bind(p.vr2 || bagan_has_vr)
         .bind(p.assigned_tatami_id)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| format!("Gagal menambah partai anak: {}", e))?;
 
@@ -9348,9 +9429,13 @@ impl DatabaseManager {
         .bind(parent_match_id)
         .bind(child_id)
         .bind(next_round)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| format!("Gagal membuat matchup relasi: {}", e))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| format!("Gagal commit tambah partai anak: {}", e))?;
 
         Ok(TeamBoutItem {
             matchup_id,
@@ -9374,6 +9459,10 @@ impl DatabaseManager {
     /// Deletes a team bout
     pub async fn delete_team_bout(&self, bout_id: i64) -> Result<(), String> {
         let pool = self.get_pool()?;
+        let mut tx = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|e| format!("Gagal memulai transaksi: {}", e))?;
 
         for sql in [
             "UPDATE backend_tatami SET detail_bagan_id = NULL WHERE detail_bagan_id = ?",
@@ -9385,16 +9474,20 @@ impl DatabaseManager {
             if sql.contains("OR detail_bagan_id") {
                 q = q.bind(bout_id);
             }
-            q.execute(pool)
+            q.execute(&mut *tx)
                 .await
                 .map_err(|e| format!("Gagal menghapus matchup: {}", e))?;
         }
 
         sqlx::query("DELETE FROM backend_detailbagan WHERE id = ? AND team = 1")
             .bind(bout_id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| format!("Gagal menghapus partai anak: {}", e))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| format!("Gagal commit hapus partai anak: {}", e))?;
 
         Ok(())
     }
@@ -9719,28 +9812,37 @@ impl DatabaseManager {
     /// No Lisensi, Keterangan/Jabatan); a header-less column right after the known ones is
     /// taken as Keterangan (the PORPROV sheet labels it "-").
     pub async fn preview_wasit_import(&self, event_id: i64, file_name: &str, base64_data: &str) -> Result<WasitImportPreview, String> {
-        use base64::Engine;
-        let raw_b64 = match base64_data.find(";base64,") { Some(i) => &base64_data[i + 8..], None => base64_data };
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(raw_b64.trim())
-            .map_err(|e| format!("File tidak terbaca: {}", e))?;
+        let file_name_owned = file_name.to_string();
+        let base64_owned = base64_data.to_string();
+        let (table, sheet_name): (Vec<Vec<String>>, Option<String>) = tokio::task::spawn_blocking(move || -> Result<(Vec<Vec<String>>, Option<String>), String> {
+            use base64::Engine;
+            let raw_b64 = match base64_owned.find(";base64,") {
+                Some(i) => &base64_owned[i + 8..],
+                None => base64_owned.as_str(),
+            };
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(raw_b64.trim())
+                .map_err(|e| format!("File tidak terbaca: {}", e))?;
 
-        let lower = file_name.to_lowercase();
-        let mut sheet_name: Option<String> = None;
-        let table: Vec<Vec<String>> = if lower.ends_with(".csv") || lower.ends_with(".txt") {
-            let text = String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').to_string();
-            let first = text.lines().next().unwrap_or("");
-            let delim = if first.matches(';').count() > first.matches(',').count() { ';' } else { ',' };
-            text.lines().map(|line| Self::split_csv_line(line, delim)).collect()
-        } else {
-            use calamine::Reader;
-            let mut wb = calamine::open_workbook_auto_from_rs(std::io::Cursor::new(bytes))
-                .map_err(|e| format!("File Excel tidak bisa dibuka: {}", e))?;
-            let name = wb.sheet_names().first().cloned().ok_or("File Excel tidak punya sheet")?;
-            let range = wb.worksheet_range(&name).map_err(|e| format!("Sheet {} tidak terbaca: {}", name, e))?;
-            sheet_name = Some(name);
-            range.rows().map(|r| r.iter().map(|c| c.to_string()).collect()).collect()
-        };
+            let lower = file_name_owned.to_lowercase();
+            if lower.ends_with(".csv") || lower.ends_with(".txt") {
+                let text = String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').to_string();
+                let first = text.lines().next().unwrap_or("");
+                let delim = if first.matches(';').count() > first.matches(',').count() { ';' } else { ',' };
+                let rows = text.lines().map(|line| Self::split_csv_line(line, delim)).collect();
+                Ok((rows, None))
+            } else {
+                use calamine::Reader;
+                let mut wb = calamine::open_workbook_auto_from_rs(std::io::Cursor::new(bytes))
+                    .map_err(|e| format!("File Excel tidak bisa dibuka: {}", e))?;
+                let name = wb.sheet_names().first().cloned().ok_or("File Excel tidak punya sheet")?;
+                let range = wb.worksheet_range(&name).map_err(|e| format!("Sheet {} tidak terbaca: {}", name, e))?;
+                let rows = range.rows().map(|r| r.iter().map(|c| c.to_string()).collect()).collect();
+                Ok((rows, Some(name)))
+            }
+        })
+        .await
+        .map_err(|e| format!("Gagal memproses file import wasit: {}", e))??;
 
         // header row = first row with a cell containing "nama"
         let header_idx = table
@@ -10118,6 +10220,10 @@ impl DatabaseManager {
     /// Moves a bout to `status` and logs `action`. `reject_note`: Some(..) sets it, None clears it.
     async fn set_bout_status(&self, match_id: i64, status: &str, action: &str, note: Option<&str>, reject_note: Option<&str>, tatami_number: Option<i32>) -> Result<(), String> {
         let pool = self.get_pool()?;
+        let mut tx = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|e| format!("Gagal memulai transaksi: {}", e))?;
         sqlx::query(
             "INSERT INTO ambrilindo_bout_panel (detail_bagan_id, custom, status, reject_note, tatami_number, status_at, updated_at)
              VALUES (?, 0, ?, ?, ?, datetime('now', 'localtime'), datetime('now'))
@@ -10129,7 +10235,7 @@ impl DatabaseManager {
         .bind(status)
         .bind(reject_note)
         .bind(tatami_number)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| format!("Gagal menyimpan status partai: {}", e))?;
         let _ = sqlx::query(
@@ -10141,7 +10247,7 @@ impl DatabaseManager {
         .bind(match_id)
         .bind(action)
         .bind(note)
-        .execute(pool)
+        .execute(&mut *tx)
         .await;
         // A revision stands only until the bout's panel changes again
         if action != "revise" {
@@ -10150,9 +10256,10 @@ impl DatabaseManager {
                  WHERE detail_bagan_id = ? AND revised_at IS NOT NULL",
             )
             .bind(match_id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await;
         }
+        tx.commit().await.map_err(|e| format!("Gagal commit status partai: {}", e))?;
         Ok(())
     }
 
@@ -10407,14 +10514,18 @@ impl DatabaseManager {
             return Err(format!("Jumlah juri {} tidak valid", judges));
         }
         let pool = self.get_pool()?;
-        let cur = Self::bout_rev(pool, match_id).await;
+        let mut tx = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|e| format!("Gagal memulai transaksi: {}", e))?;
+        let cur = Self::bout_rev(&mut *tx, match_id).await;
         check_bout_rev(cur, expected_rev)?;
         let rev = next_bout_rev(cur);
         let event_id: i64 = sqlx::query_scalar(
             "SELECT b.event_id FROM backend_detailbagan d JOIN backend_bagan b ON b.id = d.bagan_id WHERE d.id = ?"
         )
         .bind(match_id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| format!("Gagal memuat partai: {}", e))?
         .ok_or_else(|| format!("Partai {} tidak ditemukan", match_id))?;
@@ -10428,7 +10539,7 @@ impl DatabaseManager {
         .bind(judges)
         .bind(tatami_number)
         .bind(rev)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| format!("Gagal menyimpan jumlah juri: {}", e))?;
         let col = if kata { "kata_judges" } else { "kumite_judges" };
@@ -10439,9 +10550,10 @@ impl DatabaseManager {
         .bind(event_id)
         .bind(tatami_number)
         .bind(judges)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| format!("Gagal menyimpan jumlah juri tatami: {}", e))?;
+        tx.commit().await.map_err(|e| format!("Gagal commit jumlah juri: {}", e))?;
         self.mark_bout_draft(match_id).await;
         Ok(rev)
     }
@@ -10616,16 +10728,21 @@ impl DatabaseManager {
     /// The bout goes back to its tatami's team (and the tatami's number of judges).
     pub async fn reset_bout_panel(&self, match_id: i64) -> Result<(), String> {
         let pool = self.get_pool()?;
+        let mut tx = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|e| format!("Gagal memulai transaksi: {}", e))?;
         sqlx::query("DELETE FROM backend_wasitdetailbagan WHERE detail_bagan_id = ?")
             .bind(match_id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| format!("Gagal mengembalikan panel partai: {}", e))?;
         sqlx::query("DELETE FROM ambrilindo_bout_panel WHERE detail_bagan_id = ?")
             .bind(match_id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| format!("Gagal mengembalikan panel partai: {}", e))?;
+        tx.commit().await.map_err(|e| format!("Gagal commit reset panel partai: {}", e))?;
         Ok(())
     }
 
@@ -10633,13 +10750,14 @@ impl DatabaseManager {
     /// moment (so later team changes do not rewrite who officiated).
     pub async fn snapshot_bout_panel(&self, match_id: i64) {
         let Ok(pool) = self.get_pool() else { return };
+        let Ok(mut tx) = pool.begin_with("BEGIN IMMEDIATE").await else { return };
         let has: i64 = sqlx::query_scalar(
             "SELECT (SELECT COUNT(*) FROM backend_wasitdetailbagan WHERE detail_bagan_id = ?)
                   + (SELECT COUNT(*) FROM ambrilindo_bout_panel WHERE detail_bagan_id = ? AND custom = 1)"
         )
         .bind(match_id)
         .bind(match_id)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await
         .unwrap_or(1);
         if has > 0 {
@@ -10661,13 +10779,13 @@ impl DatabaseManager {
             "#,
         )
         .bind(match_id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *tx)
         .await
         .unwrap_or(None);
         let Some((event_id, category, Some(tatami_id))) = row else { return };
         let team: Vec<(String, i64)> = sqlx::query_as("SELECT posisi, wasit_id FROM backend_wasittatami WHERE tatami_id = ? AND posisi != 'pool'")
             .bind(tatami_id)
-            .fetch_all(pool)
+            .fetch_all(&mut *tx)
             .await
             .unwrap_or_default();
         if team.is_empty() {
@@ -10692,7 +10810,7 @@ impl DatabaseManager {
             .bind(match_id)
             .bind(event_id)
             .bind(wasit_id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await;
         }
         let _ = sqlx::query(
@@ -10700,8 +10818,9 @@ impl DatabaseManager {
              ON CONFLICT(detail_bagan_id) DO UPDATE SET custom = 1"
         )
         .bind(match_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await;
+        let _ = tx.commit().await;
     }
 
     pub async fn get_tatami_panel_overview(&self, _event_id: i64, tatami_id: i64) -> Result<TatamiPanelOverview, String> {

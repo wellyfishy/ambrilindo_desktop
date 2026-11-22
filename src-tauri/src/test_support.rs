@@ -89,7 +89,7 @@ pub async fn real_db_copy() -> Option<TestDb> {
 
 use crate::server::{create_router, AppState};
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, RwLock};
 
 /// The real Axum router on 127.0.0.1:<random port>, backed by a private DB copy. This is
 /// exactly what LAN tablets talk to (HTTP `/api/*`, `/api/command/:cmd`, `/ws/...`).
@@ -116,7 +116,7 @@ pub async fn server_on_real_copy_at(bind: &str) -> Option<TestServer> {
     let (tx, _) = tokio::sync::broadcast::channel(512);
     let state = Arc::new(AppState {
         broadcast_tx: tx,
-        db: Arc::new(Mutex::new(db)),
+        db: Arc::new(RwLock::new(db)),
         app_handle: None,
         live_tatami_cache: Arc::new(Mutex::new(Default::default())),
     });
@@ -163,7 +163,7 @@ impl TestServer {
     }
 
     pub async fn pool(&self) -> sqlx::SqlitePool {
-        self.state.db.lock().await.get_pool_cloned().expect("pool")
+        self.state.db_snapshot().await.get_pool_cloned().expect("pool")
     }
 }
 

@@ -53,7 +53,17 @@ pub fn claim(tatami: i64, owner_id: &str, owner_label: &str, force: bool) -> Cla
 fn claim_at(tatami: i64, owner_id: &str, owner_label: &str, force: bool, now: Instant) -> ClaimResult {
     let mut guard = CLAIMS.lock().unwrap_or_else(|p| p.into_inner());
     let claims = guard.get_or_insert_with(HashMap::new);
+    claim_in(claims, tatami, owner_id, owner_label, force, now)
+}
 
+fn claim_in(
+    claims: &mut HashMap<i64, Claim>,
+    tatami: i64,
+    owner_id: &str,
+    owner_label: &str,
+    force: bool,
+    now: Instant,
+) -> ClaimResult {
     if let Some(existing) = claims.get_mut(&tatami) {
         let expired = now.saturating_duration_since(existing.last_seen) > CLAIM_TTL;
         if existing.owner_id == owner_id {
@@ -105,6 +115,10 @@ pub fn release(tatami: i64, owner_id: &str) -> bool {
     let Some(claims) = guard.as_mut() else {
         return false;
     };
+    release_in(claims, tatami, owner_id)
+}
+
+fn release_in(claims: &mut HashMap<i64, Claim>, tatami: i64, owner_id: &str) -> bool {
     if claims.get(&tatami).map(|c| c.owner_id == owner_id).unwrap_or(false) {
         claims.remove(&tatami);
         return true;
@@ -120,42 +134,70 @@ pub fn clear(tatami: i64) {
     }
 }
 
+/// Drops every tatami claim (used when switching to another tournament database)
+/// and returns the tatami numbers that had active claims.
+pub fn clear_all() -> Vec<i64> {
+    let mut guard = CLAIMS.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(claims) = guard.as_mut() else {
+        return Vec::new();
+    };
+    clear_all_in(claims)
+}
+
+fn clear_all_in(claims: &mut HashMap<i64, Claim>) -> Vec<i64> {
+    claims.drain().map(|(tatami, _)| tatami).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // Each test uses its own tatami numbers because CLAIMS is process-global.
-
     #[test]
     fn first_claim_is_granted_and_heartbeat_refreshes() {
+        let mut map = HashMap::new();
         let t0 = Instant::now();
-        assert!(claim_at(9101, "a", "Laptop host", false, t0).granted);
-        assert!(claim_at(9101, "a", "Laptop host", false, t0 + Duration::from_secs(8)).granted);
+        assert!(claim_in(&mut map, 9101, "a", "Laptop host", false, t0).granted);
+        assert!(claim_in(&mut map, 9101, "a", "Laptop host", false, t0 + Duration::from_secs(8)).granted);
         // Still owned by "a" 8s after the refresh, so "b" is refused.
-        let r = claim_at(9101, "b", "Operator tambahan", false, t0 + Duration::from_secs(16));
+        let r = claim_in(&mut map, 9101, "b", "Operator tambahan", false, t0 + Duration::from_secs(16));
         assert!(!r.granted);
         assert_eq!(r.owner_label.as_deref(), Some("Laptop host"));
     }
 
     #[test]
     fn live_claim_needs_force_and_expired_claim_does_not() {
+        let mut map = HashMap::new();
         let t0 = Instant::now();
-        assert!(claim_at(9102, "a", "A", false, t0).granted);
-        assert!(!claim_at(9102, "b", "B", false, t0 + Duration::from_secs(2)).granted);
-        assert!(claim_at(9102, "b", "B", true, t0 + Duration::from_secs(2)).granted);
+        assert!(claim_in(&mut map, 9102, "a", "A", false, t0).granted);
+        assert!(!claim_in(&mut map, 9102, "b", "B", false, t0 + Duration::from_secs(2)).granted);
+        assert!(claim_in(&mut map, 9102, "b", "B", true, t0 + Duration::from_secs(2)).granted);
         // "a" lost it: its heartbeat is refused now.
-        assert!(!claim_at(9102, "a", "A", false, t0 + Duration::from_secs(3)).granted);
+        assert!(!claim_in(&mut map, 9102, "a", "A", false, t0 + Duration::from_secs(3)).granted);
         // After "b" goes silent past the TTL, "a" can take it back without force.
-        assert!(claim_at(9102, "a", "A", false, t0 + Duration::from_secs(3) + CLAIM_TTL + Duration::from_secs(1)).granted);
+        assert!(claim_in(&mut map, 9102, "a", "A", false, t0 + Duration::from_secs(3) + CLAIM_TTL + Duration::from_secs(1)).granted);
     }
 
     #[test]
     fn release_only_by_owner() {
+        let mut map = HashMap::new();
         let t0 = Instant::now();
-        assert!(claim_at(9103, "a", "A", false, t0).granted);
-        assert!(!release(9103, "b"));
-        assert!(!claim_at(9103, "b", "B", false, t0).granted);
-        assert!(release(9103, "a"));
-        assert!(claim_at(9103, "b", "B", false, t0).granted);
+        assert!(claim_in(&mut map, 9103, "a", "A", false, t0).granted);
+        assert!(!release_in(&mut map, 9103, "b"));
+        assert!(!claim_in(&mut map, 9103, "b", "B", false, t0).granted);
+        assert!(release_in(&mut map, 9103, "a"));
+        assert!(claim_in(&mut map, 9103, "b", "B", false, t0).granted);
+    }
+
+    #[test]
+    fn clear_all_returns_and_drops_every_claim() {
+        let mut map = HashMap::new();
+        let t0 = Instant::now();
+        assert!(claim_in(&mut map, 1, "a", "A", false, t0).granted);
+        assert!(claim_in(&mut map, 2, "b", "B", false, t0).granted);
+        let mut cleared = clear_all_in(&mut map);
+        cleared.sort();
+        assert_eq!(cleared, vec![1, 2]);
+        assert!(map.is_empty());
+        assert!(claim_in(&mut map, 1, "c", "C", false, t0).granted);
     }
 }

@@ -14,6 +14,16 @@ Lanjutan dari audit (`docs/AUDIT_DESKTOP_WEB_2026-11-16.md`, satu folder dengan 
 
 ---
 
+## Selesai (22 Nov): C2 — hapus kunci DB global di `server.rs` & `lib.rs`
+
+- **`Arc<RwLock<DatabaseManager>>` + `db_snapshot()`:** mengganti `Arc<Mutex<DatabaseManager>>` di `DesktopState` (`lib.rs`), `AppState` (`server.rs`), dan `spawn_sync_worker` (`sync.rs`). Setiap handler/command hanya meng-clone handle `DatabaseManager` (pool SQLite `Arc` + path) lalu langsung melepas read lock, jadi export Excel, booklet, drawing, dan sinkron massal web (`Tarik atlet`, `Kirim bagan`, `Kirim roster`, `Kirim ulang semua hasil`) tidak lagi menahan tablet LAN.
+- **Pindah database aman (`swap_mounted_database` / `connect_and_prepare`):** DB baru dibuka dan disiapkan di luar write lock, ditukar atomik, pool lama ditutup di latar belakang (`old_pool.close()` agar handle file Windows lepas bersih), lalu `live_tatami_cache` dan `tatami_claim::clear_all()` dikosongkan dan klien LAN diberi sinyal reset (`announce_database_switched`).
+- **Hardening transaksi & pool SQLite:** pool naik ke `max_connections(16)`, `busy_timeout(15s)`, `acquire_timeout(10s)`; metode multi-write yang sebelumnya belum bertansaksi (`delete_contingent`, `delete_perguruan`, `notify_match_running`, `save_kop_surat`, lazy init `get_team_match_info`, `assign_bout_athletes`, `add_team_bout`, `delete_team_bout`, `set_bout_status`, `set_bout_judges` dengan cek `expected_rev`, `reset_bout_panel`, `snapshot_bout_panel`) kini dibungkus `BEGIN IMMEDIATE`.
+- **Offload blocking & guard sinkron massal:** pembuatan workbook Excel (`export_tournament_excel`), parsing Excel/CSV (`preview_wasit_import`), serta dialog `blocking_pick_file` / `blocking_save_file` dipindah ke `spawn_blocking`. Sinkron massal per-DB memakai `try_acquire_bulk_sync` agar klik ganda langsung ditolak rapi tanpa memblokir tablet.
+- **Tes:** `qa_c2_parallel_lan_reads_not_blocked_by_heavy_ops`, `qa_c2_concurrent_multi_tatami_saves`, `qa_c2_set_bout_judges_rev_is_atomic`, `qa_c2_team_match_lazy_init_no_duplicates`, `qa_c2_database_switch_clears_cache_and_notifies_lan`, `qa_c2_bulk_sync_try_lock_rejects_overlap`, `tatami_claim::tests::clear_all_returns_and_drops_every_claim`.
+
+---
+
 ## Selesai (17 Nov, bagian 2): antrean sinkron FIFO ketat + "Kirim otomatis"
 
 - **Kirim di latar belakang, sampai terkirim, FIFO ketat.** Partai yang ditolak web (404 "Ditolak web", 400, 4xx lain) tidak lagi dilewati: baris itu menahan antrean dan dicoba lagi (jeda 2, 4, 8 … 60 detik). 404 karena bagan belum dikirim akan lewat sendiri setelah "Kirim bagan". "Lewati" untuk baris yang memang tidak akan pernah diterima web. Ini menjawab keputusan **K4**.
@@ -224,7 +234,7 @@ Detail tiap temuan ada di laporan audit. Semua butuh tes yang **gagal di kode la
 10. **✅ SELESAI: Koreksi semifinal (tanpa buka ulang).** Mengganti pemenang semifinal mengubah 3A/3B di desktop, tapi podium tidak dikirim ulang ke web (hanya final yang mengirim `final-result`). Kirim podium juga untuk koreksi di babak 3 dan babak 4 pool.
 
 ### Prioritas RENDAH / rebuild
-11. **C2: kunci DB global di server LAN** (`server.rs`, setiap handler memakai `state.db.lock()`). Dampak terukur 0,1–0,25 detik per request berat. Untuk rebuild: pakai pool koneksi sqlx langsung, tanpa mutex `DatabaseManager`.
+11. **✅ SELESAI (22 Nov): C2: kunci DB global di server LAN** (`server.rs` & `lib.rs` kini memakai `Arc<RwLock<DatabaseManager>>` + `db_snapshot()` tanpa menahan lock lintas query/HTTP/export, pool SQLite `max_connections(16)` + `busy_timeout(15s)`, multi-write dibungkus `BEGIN IMMEDIATE`, `spawn_blocking` untuk Excel/dialog, guard `try_acquire_bulk_sync`, dan `announce_database_switched` saat pindah DB).
 12. **C1: server LAN tanpa auth.** Risiko diterima (Wi-Fi venue tertutup). Pertimbangkan lagi kalau jaringan venue dipakai bersama.
 13. **C6 (web): pencarian NIK atlet.** `cari_atlet_global` (`views/api.py`) bisa dipakai pengguna login mana pun untuk mencari NIK dengan substring. Batasi ke admin, atau ke pencocokan NIK yang persis sama.
 

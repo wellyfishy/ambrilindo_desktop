@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 use std::sync::Arc;
 use tauri::Emitter;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard, RwLock};
 use tracing::{info, warn};
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -108,6 +108,26 @@ fn queue_run_for(db_path: Option<&PathBuf>) -> Arc<QueueRun> {
     let r = Arc::new(QueueRun { lock: tokio::sync::Mutex::new(()), rerun: std::sync::atomic::AtomicBool::new(false) });
     runs.push((key, r.clone()));
     r
+}
+
+/// One bulk sync (Tarik atlet, Kirim bagan, Kirim roster, Kirim ulang semua hasil) per database at
+/// a time, so overlapping clicks cannot race without ever holding up LAN tablets or live scoring.
+fn bulk_sync_lock_for(db_path: Option<&PathBuf>) -> Arc<Mutex<()>> {
+    static LOCKS: std::sync::Mutex<Vec<(String, Arc<Mutex<()>>)>> = std::sync::Mutex::new(Vec::new());
+    let key = db_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+    let mut locks = LOCKS.lock().unwrap();
+    if let Some((_, l)) = locks.iter().find(|(k, _)| *k == key) {
+        return l.clone();
+    }
+    let l = Arc::new(Mutex::new(()));
+    locks.push((key, l.clone()));
+    l
+}
+
+pub(crate) fn try_acquire_bulk_sync(db_path: Option<&PathBuf>) -> Result<OwnedMutexGuard<()>, String> {
+    bulk_sync_lock_for(db_path)
+        .try_lock_owned()
+        .map_err(|_| "Sinkronisasi massal sedang berjalan untuk database ini. Tunggu sampai selesai.".to_string())
 }
 
 /// Set by "Kirim sekarang" / switching "Kirim otomatis" on: the worker drops its back-off.
@@ -716,6 +736,7 @@ impl SyncService {
         db_path: Option<&PathBuf>,
         local_event_id: i64,
     ) -> Result<PullResult, String> {
+        let _bulk_guard = try_acquire_bulk_sync(db_path)?;
         let sync_cfg = Self::get_sync_config(db_path);
         let mapping =
             Self::get_event_mapping(db_path, local_event_id, None, &sync_cfg.mode);
@@ -1227,6 +1248,7 @@ impl SyncService {
         local_event_id: i64,
         bagan_ids: Option<Vec<i64>>,
     ) -> Result<String, String> {
+        let _bulk_guard = try_acquire_bulk_sync(db_path)?;
         Self::push_bagans(pool, db_path, local_event_id, bagan_ids, false).await
     }
 
@@ -1568,6 +1590,7 @@ impl SyncService {
         db_path: Option<&PathBuf>,
         local_event_id: i64,
     ) -> Result<String, String> {
+        let _bulk_guard = try_acquire_bulk_sync(db_path)?;
         let sync_cfg = Self::get_sync_config(db_path);
         let mapping = Self::get_event_mapping(db_path, local_event_id, None, &sync_cfg.mode);
         let Some(hosted_event_id) = mapping.hosted_event_id else {
@@ -1724,6 +1747,7 @@ impl SyncService {
         db_path: Option<&PathBuf>,
         local_event_id: i64,
     ) -> Result<String, String> {
+        let _bulk_guard = try_acquire_bulk_sync(db_path)?;
         // "Kirim ulang semua hasil" makes the web match this laptop exactly: every bracket,
         // bout, score, winner and champion, with stale bouts, brackets and champions removed.
         // A web without mirror support does a plain full push (brackets still pruned).
@@ -2501,7 +2525,7 @@ impl SyncService {
     ///
     /// It is a task on the app's async runtime (no own thread or runtime).
     pub fn spawn_sync_worker(
-        db: Arc<Mutex<crate::db::DatabaseManager>>,
+        db: Arc<RwLock<crate::db::DatabaseManager>>,
         app_handle: Option<tauri::AppHandle>,
     ) {
         tauri::async_runtime::spawn(async move {
@@ -2513,7 +2537,7 @@ impl SyncService {
                 tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
 
                 let (pool_opt, db_path_opt) = {
-                    let db_guard = db.lock().await;
+                    let db_guard = db.read().await;
                     (db_guard.get_pool_cloned(), db_guard.get_active_db_path_cloned())
                 };
                 let Some(pool) = pool_opt else { continue };

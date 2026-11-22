@@ -19,7 +19,7 @@ mod web_e2e;
 mod sync_queue_tests;
 
 use std::sync::Arc;
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::{broadcast, RwLock};
 use tauri::{Emitter, Listener, Manager};
 
 use audio::{AudioService, SoundType};
@@ -33,10 +33,46 @@ use models::{
 use server::{ArenaMessage, NetworkInfo};
 
 pub struct DesktopState {
-    pub db: Arc<Mutex<DatabaseManager>>,
+    pub db: Arc<RwLock<DatabaseManager>>,
     pub audio: AudioService,
     pub server_broadcast: broadcast::Sender<ArenaMessage>,
     pub live_tatami_cache: Arc<tokio::sync::Mutex<std::collections::HashMap<i64, serde_json::Value>>>,
+}
+
+impl DesktopState {
+    /// Clones the lightweight `DatabaseManager` handle (Arc-backed SqlitePool + paths) and drops
+    /// the read lock immediately, so commands never hold a lock across SQL, exports, or web sync.
+    pub async fn db_snapshot(&self) -> DatabaseManager {
+        self.db.read().await.clone()
+    }
+}
+
+/// Prepares the new SQLite database outside any lock, swaps it atomically into `state.db`,
+/// closes the old pool in the background (so Windows releases file handles cleanly), and
+/// resets live LAN state (cache, claims, client reload notifications).
+async fn swap_mounted_database(
+    app: &tauri::AppHandle,
+    state: &DesktopState,
+    path: &std::path::Path,
+    remember: bool,
+) -> Result<DatabaseManager, String> {
+    let mounted = DatabaseManager::connect_and_prepare(path).await?;
+    let mut old = {
+        let mut guard = state.db.write().await;
+        std::mem::replace(&mut *guard, mounted.clone())
+    };
+    let had_previous = old.take_pool().map(|old_pool| {
+        tauri::async_runtime::spawn(async move {
+            old_pool.close().await;
+        });
+    }).is_some();
+    if remember {
+        remember_database(app, path);
+    }
+    if had_previous {
+        server::announce_database_switched(Some(app), &state.server_broadcast, &state.live_tatami_cache).await;
+    }
+    Ok(mounted)
 }
 
 /// Tells every LAN device (operator laptops, bracket screens) that brackets changed, so they
@@ -144,7 +180,7 @@ async fn clear_tatami_running(
     }
     let only_match = match_id.filter(|m| *m > 0);
     let cleared = {
-        let db = state.db.lock().await;
+        let db = state.db_snapshot().await;
         db.clear_tatami_running(event_id, tatami, only_match).await?
     };
     let stopped = only_match.is_none();
@@ -171,11 +207,16 @@ async fn pick_and_mount_database(
 ) -> Result<Option<DatabaseSummary>, String> {
     use tauri_plugin_dialog::DialogExt;
 
-    let file = app
-        .dialog()
-        .file()
-        .add_filter("SQLite Tournament Database", &["sqlite3", "db", "sqlite"])
-        .blocking_pick_file();
+    let app_for_dialog = app.clone();
+    let file = tauri::async_runtime::spawn_blocking(move || {
+        app_for_dialog
+            .dialog()
+            .file()
+            .add_filter("SQLite Tournament Database", &["sqlite3", "db", "sqlite"])
+            .blocking_pick_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
 
     let Some(file_path) = file else {
         return Ok(None);
@@ -183,9 +224,7 @@ async fn pick_and_mount_database(
 
     let path_buf = file_path.into_path().map_err(|e| e.to_string())?;
 
-    let mut db = state.db.lock().await;
-    db.mount_database(&path_buf).await?;
-    remember_database(&app, &path_buf);
+    let db = swap_mounted_database(&app, &state, &path_buf, true).await?;
     let events = db.get_events().await?;
 
     let db_path_str = path_buf.to_string_lossy().to_string();
@@ -206,7 +245,7 @@ async fn pick_and_mount_database(
 async fn backup_database(
     state: tauri::State<'_, DesktopState>,
 ) -> Result<String, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.backup_database(None).await
 }
 
@@ -225,12 +264,15 @@ async fn backup_database_to_file(
             .as_secs()
     );
 
-    let file = app
-        .dialog()
-        .file()
-        .add_filter("SQLite Database", &["sqlite3", "db", "sqlite"])
-        .set_file_name(&default_name)
-        .blocking_save_file();
+    let file = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .add_filter("SQLite Database", &["sqlite3", "db", "sqlite"])
+            .set_file_name(&default_name)
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
 
     let Some(file_path) = file else {
         return Ok(None);
@@ -241,7 +283,7 @@ async fn backup_database_to_file(
         return Ok(None);
     }
 
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let saved = db.backup_database(Some(dest)).await?;
     Ok(Some(saved))
 }
@@ -277,9 +319,7 @@ async fn mount_database_path(
     path: String,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<DatabaseSummary, String> {
-    let mut db = state.db.lock().await;
-    db.mount_database(&path).await?;
-    remember_database(&app, std::path::Path::new(&path));
+    let db = swap_mounted_database(&app, &state, std::path::Path::new(&path), true).await?;
     let events = db.get_events().await?;
     let media_path_str = db
         .get_media_dir()
@@ -313,8 +353,7 @@ async fn auto_mount_default_database(
     for candidate in &candidates {
         let p = candidate.as_path();
         if p.exists() {
-            let mut db = state.db.lock().await;
-            if db.mount_database(p).await.is_ok() {
+            if let Ok(db) = swap_mounted_database(&app, &state, p, false).await {
                 let events = db.get_events().await.unwrap_or_default();
                 let full_path = std::fs::canonicalize(p)
                     .map(|cp| cp.to_string_lossy().to_string())
@@ -340,7 +379,7 @@ async fn auto_mount_default_database(
 async fn get_events(
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Vec<Event>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_events().await
 }
 
@@ -350,7 +389,7 @@ async fn create_event(
     kode_event: Option<String>,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Event, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.create_event(&nama_event, kode_event).await
 }
 
@@ -359,7 +398,7 @@ async fn get_tatamis(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Vec<Tatami>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_tatamis(event_id).await
 }
 
@@ -368,7 +407,7 @@ async fn get_categories(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Vec<NomorTanding>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_categories(event_id).await
 }
 
@@ -377,7 +416,7 @@ async fn get_drawing_eligible_categories(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Vec<DrawingCategoryInfo>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_drawing_eligible_categories(event_id).await
 }
 
@@ -389,7 +428,7 @@ async fn execute_drawing_bagan(
     vr_category_ids: Vec<i64>,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<DrawingSummary, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = db.execute_drawing_bagan(event_id, category_ids, &shuffle_type, vr_category_ids).await;
     if res.is_ok() {
         notify_bracket_changed(&state);
@@ -402,7 +441,7 @@ async fn get_manual_drawing_athletes(
     category_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Vec<models::ManualDrawingAthlete>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_manual_drawing_athletes(category_id).await
 }
 
@@ -413,7 +452,7 @@ async fn preview_manual_drawing_bagan(
     pool_count: Option<u8>,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::ManualBracketPreview, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.preview_manual_drawing_bagan(category_id, slots, pool_count.unwrap_or(1)).await
 }
 
@@ -426,7 +465,7 @@ async fn execute_manual_drawing_bagan(
     pool_count: Option<u8>,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<DrawingSummary, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = db.execute_manual_drawing_bagan(event_id, category_id, slots, has_vr, pool_count.unwrap_or(1)).await;
     if res.is_ok() {
         notify_bracket_changed(&state);
@@ -439,7 +478,7 @@ async fn get_drawing_eligible_festival_categories(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Vec<DrawingCategoryInfo>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_drawing_eligible_festival_categories(event_id).await
 }
 
@@ -450,7 +489,7 @@ async fn execute_drawing_festival_bagan(
     shuffle_type: String,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<DrawingSummary, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = db.execute_drawing_festival_bagan(event_id, category_ids, &shuffle_type).await;
     if res.is_ok() {
         notify_bracket_changed(&state);
@@ -463,7 +502,7 @@ async fn delete_all_bagans(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = db.delete_all_bagans(event_id).await;
     if res.is_ok() {
         notify_bracket_changed(&state);
@@ -476,7 +515,7 @@ async fn delete_all_festival_bagans(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<u64, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = db.delete_all_festival_bagans(event_id).await;
     if res.is_ok() {
         notify_bracket_changed(&state);
@@ -491,7 +530,7 @@ async fn delete_repechage_bagan(
     force: Option<bool>,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = db.delete_repechage_and_queue(bagan_id, force.unwrap_or(false)).await;
     if res.is_ok() {
         notify_bracket_changed(&state);
@@ -506,7 +545,7 @@ async fn delete_category_bagans(
     force: Option<bool>,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = db.delete_category_bagans(event_id, category_id, force.unwrap_or(false)).await;
     if res.is_ok() {
         notify_bracket_changed(&state);
@@ -519,7 +558,7 @@ async fn delete_all_athletes(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<u64, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.delete_all_athletes(event_id).await
 }
 
@@ -528,7 +567,7 @@ async fn reset_total_tournament(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::ResetTournamentSummary, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.reset_total_tournament(event_id).await
 }
 
@@ -538,7 +577,7 @@ async fn delete_event(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::ResetTournamentSummary, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.delete_event(event_id).await
 }
 
@@ -547,7 +586,7 @@ async fn delete_all_categories(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<u64, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.delete_all_categories(event_id).await
 }
 
@@ -556,7 +595,7 @@ async fn delete_all_contingents(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<u64, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.delete_all_contingents(event_id).await
 }
 
@@ -565,7 +604,7 @@ async fn delete_all_perguruans(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<u64, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.delete_all_perguruans(event_id).await
 }
 
@@ -574,7 +613,7 @@ async fn get_bagans(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Vec<Bagan>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_bagans(event_id).await
 }
 
@@ -584,7 +623,7 @@ async fn update_bagan_layout_type(
     layout_type: String,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.update_bagan_layout_type(bagan_id, layout_type).await
 }
 
@@ -593,7 +632,7 @@ async fn get_detail_bagan(
     bagan_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Vec<EnrichedDetailBagan>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_detail_bagan(bagan_id).await
 }
 
@@ -602,7 +641,7 @@ async fn get_bagan_by_id(
     bagan_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Option<Bagan>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_bagan_by_id(bagan_id).await
 }
 
@@ -611,7 +650,7 @@ async fn get_bagan_podium(
     bagan_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<BaganPodium, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_bagan_podium(bagan_id).await
 }
 
@@ -620,7 +659,7 @@ async fn get_repechage_info(
     bagan_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::RepechageInfo, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_repechage_info(bagan_id).await
 }
 
@@ -631,7 +670,7 @@ async fn generate_repechage_bracket(
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::RepechageResult, String> {
     let res = {
-        let db = state.db.lock().await;
+        let db = state.db_snapshot().await;
         db.generate_repechage_and_queue(main_bagan_id).await?
     };
     let _ = app.emit("bracket_updated", ());
@@ -643,7 +682,7 @@ async fn get_athletes_for_bagan(
     bagan_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Vec<EnrichedAtlet>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_athletes_for_bagan(bagan_id).await
 }
 
@@ -655,7 +694,7 @@ async fn update_bagan_details(
     matchups: Vec<UpdateMatchAthletesInput>,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.update_bagan_details(bagan_id, nama_bagan, matchups).await?;
     let _ = app.emit("bracket_updated", ());
     notify_bracket_changed(&state);
@@ -667,7 +706,7 @@ async fn get_summary_juara(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<SummaryJuaraResult, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_summary_juara(event_id).await
 }
 
@@ -676,7 +715,7 @@ async fn get_summary_bagan(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<SummaryBaganResult, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_summary_bagan(event_id).await
 }
 
@@ -705,7 +744,7 @@ async fn save_match_result(
     input: SaveMatchInput,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let (finished_id, finished) = (input.match_id, input.selesai);
     let (pool_opt, db_path_opt) = {
         db.save_match_result(input).await?;
@@ -753,7 +792,8 @@ async fn open_control_panel_window(
             .or_else(|_| license::check(&st, license::Module::Kumite, license::now_secs()))?;
     } else {
         let discipline = if bagan_id > 0 {
-            let row = match state.db.lock().await.get_pool() {
+            let db = state.db_snapshot().await;
+            let row = match db.get_pool() {
                 Ok(pool) => sqlx::query_as::<_, (Option<String>, Option<String>)>(
                     "SELECT CAST(tipe_tanding AS TEXT), nama_bagan FROM backend_bagan WHERE id = ?",
                 )
@@ -783,7 +823,7 @@ async fn open_control_panel_window(
     let t_num_i32 = t_num as i32;
     if match_id > 0 && host_param.is_empty() {
         let (pool_opt, db_path_opt) = {
-            let db = state.db.lock().await;
+            let db = state.db_snapshot().await;
             let _ = db.notify_match_running(match_id, t_num_i32).await;
             (db.get_pool_cloned(), db.get_active_db_path_cloned())
         };
@@ -802,7 +842,7 @@ async fn open_control_panel_window(
         }
 
         // Immediately build live payload, store into cache, and broadcast to arena server
-        if let Ok(Some(current_m)) = state.db.lock().await.get_tatami_current_match(t_num_i32, None).await {
+        if let Ok(Some(current_m)) = state.db_snapshot().await.get_tatami_current_match(t_num_i32, None).await {
             let live_payload = server::build_live_state_from_match(t_num, &current_m);
             {
                 let mut cache = state.live_tatami_cache.lock().await;
@@ -1021,7 +1061,7 @@ async fn get_media_data_url(
     relative_path: String,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Option<String>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     if let Some(media_dir) = db.get_media_dir() {
         let clean_path = relative_path.trim_start_matches('/').trim_start_matches('\\');
         let full_path = media_dir.join(clean_path);
@@ -1053,7 +1093,7 @@ async fn get_athletes(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Vec<Atlet>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_athletes(event_id).await
 }
 
@@ -1062,7 +1102,7 @@ async fn get_enriched_athletes(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Vec<EnrichedAtlet>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_enriched_athletes(event_id).await
 }
 
@@ -1071,7 +1111,7 @@ async fn create_athlete(
     input: AthleteMutationInput,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<EnrichedAtlet, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.create_athlete(input).await
 }
 
@@ -1081,7 +1121,7 @@ async fn update_athlete(
     input: AthleteMutationInput,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<EnrichedAtlet, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.update_athlete(id, input).await
 }
 
@@ -1090,7 +1130,7 @@ async fn delete_athlete(
     id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.delete_athlete(id).await
 }
 
@@ -1099,7 +1139,7 @@ async fn delete_athletes_batch(
     ids: Vec<i64>,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<u64, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.delete_athletes_batch(ids).await
 }
 
@@ -1109,7 +1149,7 @@ async fn toggle_athlete_priority(
     is_priority: bool,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.toggle_athlete_priority(id, is_priority).await
 }
 
@@ -1118,7 +1158,7 @@ async fn get_perguruans(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Vec<Perguruan>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_perguruans(event_id).await
 }
 
@@ -1127,7 +1167,7 @@ async fn get_contingents(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Vec<Utusan>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_contingents(event_id).await
 }
 
@@ -1136,7 +1176,7 @@ async fn get_enriched_contingents(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Vec<EnrichedUtusan>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_enriched_contingents(event_id).await
 }
 
@@ -1148,7 +1188,7 @@ async fn create_contingent(
     app: tauri::AppHandle,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<EnrichedUtusan, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = db.create_contingent(event_id, nama_utusan, logo).await?;
     let _ = state.server_broadcast.send(server::ArenaMessage {
         tatami_pk: 0,
@@ -1167,7 +1207,7 @@ async fn update_contingent(
     app: tauri::AppHandle,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<EnrichedUtusan, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = db.update_contingent(id, nama_utusan, logo).await?;
     let _ = state.server_broadcast.send(server::ArenaMessage {
         tatami_pk: 0,
@@ -1184,7 +1224,7 @@ async fn delete_contingent(
     app: tauri::AppHandle,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.delete_contingent(id).await?;
     let _ = state.server_broadcast.send(server::ArenaMessage {
         tatami_pk: 0,
@@ -1200,7 +1240,7 @@ async fn get_enriched_perguruans(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Vec<EnrichedPerguruan>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_enriched_perguruans(event_id).await
 }
 
@@ -1211,7 +1251,7 @@ async fn create_perguruan(
     app: tauri::AppHandle,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<EnrichedPerguruan, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = db.create_perguruan(event_id, nama_perguruan).await?;
     let _ = state.server_broadcast.send(server::ArenaMessage {
         tatami_pk: 0,
@@ -1229,7 +1269,7 @@ async fn update_perguruan(
     app: tauri::AppHandle,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<EnrichedPerguruan, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = db.update_perguruan(id, nama_perguruan).await?;
     let _ = state.server_broadcast.send(server::ArenaMessage {
         tatami_pk: 0,
@@ -1246,7 +1286,7 @@ async fn delete_perguruan(
     app: tauri::AppHandle,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.delete_perguruan(id).await?;
     let _ = state.server_broadcast.send(server::ArenaMessage {
         tatami_pk: 0,
@@ -1263,7 +1303,7 @@ async fn save_contingent_logo(
     base64_data: String,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<String, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.save_contingent_logo(&file_name, &base64_data).await
 }
 
@@ -1272,7 +1312,7 @@ async fn get_match_juri_scores(
     match_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<serde_json::Value, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let (s1, s2) = db.get_match_juri_scores(match_id).await?;
     Ok(serde_json::json!({ "juri_scores1": s1, "juri_scores2": s2 }))
 }
@@ -1282,7 +1322,7 @@ async fn get_team_match_info(
     match_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<TeamMatchInfo, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_team_match_info(match_id).await
 }
 
@@ -1291,7 +1331,7 @@ async fn assign_bout_athletes(
     input: AssignBoutAthletesInput,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.assign_bout_athletes(input).await
 }
 
@@ -1300,7 +1340,7 @@ async fn add_team_bout(
     parent_match_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<TeamBoutItem, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.add_team_bout(parent_match_id).await
 }
 
@@ -1309,7 +1349,7 @@ async fn delete_team_bout(
     bout_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.delete_team_bout(bout_id).await
 }
 
@@ -1320,7 +1360,7 @@ async fn finish_team_match(
     allow_unplayed: Option<bool>,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = db.finish_team_match(parent_match_id, winner_override, allow_unplayed.unwrap_or(false)).await;
     if res.is_ok() {
         notify_bracket_changed(&state);
@@ -1334,7 +1374,7 @@ async fn reset_team_match(
     parent_match_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = db.reset_team_match(parent_match_id).await;
     if res.is_ok() {
         notify_bracket_changed(&state);
@@ -1348,7 +1388,7 @@ async fn create_tatami(
     tatami_number: i32,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Tatami, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.create_tatami(event_id, tatami_number).await
 }
 
@@ -1357,7 +1397,7 @@ async fn delete_tatami(
     tatami_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.delete_tatami(tatami_id).await
 }
 
@@ -1367,7 +1407,7 @@ async fn update_tatami_number(
     new_number: i32,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.update_tatami_number(tatami_id, new_number).await
 }
 
@@ -1519,7 +1559,7 @@ async fn get_running_scoreboards(
 async fn get_sync_config(
     state: tauri::State<'_, DesktopState>,
 ) -> Result<sync::SyncConfig, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     Ok(sync::SyncService::get_sync_config(db.get_db_path()))
 }
 
@@ -1529,7 +1569,7 @@ async fn set_sync_config(
     custom_url: Option<String>,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<sync::SyncConfig, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     sync::SyncService::set_sync_config(db.get_db_path(), &mode, custom_url)
 }
 
@@ -1555,7 +1595,7 @@ async fn get_event_mapping(
     target_mode: String,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<sync::EventMapping, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     Ok(sync::SyncService::get_event_mapping(
         db.get_db_path(),
         local_event_id,
@@ -1572,7 +1612,7 @@ async fn set_event_mapping(
     target_mode: String,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     sync::SyncService::set_event_mapping(
         db.get_db_path(),
         local_event_id,
@@ -1587,14 +1627,14 @@ async fn pull_athletes_from_hosted(
     local_event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<sync::PullResult, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let pool = db.get_pool()?;
     sync::SyncService::pull_athletes_from_hosted(pool, db.get_db_path(), local_event_id).await
 }
 
 #[tauri::command]
 async fn push_roster_to_hosted(local_event_id: i64, state: tauri::State<'_, DesktopState>) -> Result<String, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let pool = db.get_pool()?;
     sync::SyncService::push_roster_to_hosted(pool, db.get_db_path(), local_event_id).await
 }
@@ -1605,7 +1645,7 @@ async fn push_bagan_to_hosted(
     bagan_ids: Option<Vec<i64>>,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<String, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let pool = db.get_pool()?;
     sync::SyncService::push_bagan_to_hosted(pool, db.get_db_path(), local_event_id, bagan_ids).await
 }
@@ -1615,7 +1655,7 @@ async fn force_sync_results_to_hosted(
     local_event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<String, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let pool = db.get_pool()?;
     sync::SyncService::force_sync_results_to_hosted(pool, db.get_db_path(), local_event_id).await
 }
@@ -1626,14 +1666,14 @@ async fn toggle_live_sync(
     enabled: bool,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<bool, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let pool = db.get_pool()?;
     sync::SyncService::toggle_live_sync(pool, local_event_id, enabled).await
 }
 
 #[tauri::command]
 async fn get_sync_queue_heads(state: tauri::State<'_, DesktopState>) -> Result<Vec<sync::SyncQueueHead>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let pool = db.get_pool()?;
     sync::SyncService::get_queue_heads(pool).await
 }
@@ -1643,7 +1683,7 @@ async fn get_sync_queue_stats(
     event_id: Option<i64>,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<sync::SyncQueueStats, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let pool = db.get_pool()?;
     sync::SyncService::get_queue_stats(pool, event_id).await
 }
@@ -1655,7 +1695,7 @@ async fn get_sync_queue_items(
     limit: Option<i64>,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Vec<sync::SyncQueueEntry>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let pool = db.get_pool()?;
     sync::SyncService::get_queue_items(pool, event_id, status_filter, limit.unwrap_or(200)).await
 }
@@ -1668,7 +1708,7 @@ async fn send_sync_queue_now(
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(usize, usize), String> {
     let (pool, path) = {
-        let db = state.db.lock().await;
+        let db = state.db_snapshot().await;
         (db.get_pool_cloned().ok_or("Database belum dibuka.")?, db.get_active_db_path_cloned())
     };
     let res = sync::SyncService::send_now(&pool, path.as_ref()).await;
@@ -1678,7 +1718,7 @@ async fn send_sync_queue_now(
 
 #[tauri::command]
 async fn get_sync_auto_send(state: tauri::State<'_, DesktopState>) -> Result<bool, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     Ok(sync::SyncService::get_auto_send(db.get_db_path()))
 }
 
@@ -1688,7 +1728,7 @@ async fn set_sync_auto_send(
     app: tauri::AppHandle,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<bool, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = sync::SyncService::set_auto_send(db.get_db_path(), enabled);
     let _ = app.emit("sync_queue_changed", ());
     res
@@ -1699,7 +1739,7 @@ async fn mark_sync_item_synced(
     item_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let pool = db.get_pool()?;
     sync::SyncService::mark_item_synced(pool, item_id).await
 }
@@ -1709,7 +1749,7 @@ async fn clear_synced_items(
     event_id: Option<i64>,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<u64, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let pool = db.get_pool()?;
     sync::SyncService::clear_synced_items(pool, event_id).await
 }
@@ -1719,7 +1759,7 @@ async fn get_festival_roster_data(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::FestivalRosterData, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_festival_roster_data(event_id).await
 }
 
@@ -1729,7 +1769,7 @@ async fn get_festival_booklet_data(
     tatami_id: Option<i64>,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::FestivalBookletData, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_festival_booklet_data(event_id, tatami_id).await
 }
 
@@ -1738,7 +1778,7 @@ async fn get_festival_format(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::FestivalFormatInfo, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_festival_format(event_id).await
 }
 
@@ -1749,7 +1789,7 @@ async fn set_festival_format(
     delete_bagans: bool,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::FestivalFormatInfo, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.set_festival_format(event_id, format, delete_bagans).await
 }
 
@@ -1759,7 +1799,7 @@ async fn save_festival_roster_state(
     roster_state: models::FestivalRosterState,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.save_festival_roster_state(event_id, roster_state).await
 }
 
@@ -1769,7 +1809,7 @@ async fn auto_pair_festival_category(
     nomor_tanding_id: Option<i64>,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::FestivalRosterData, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.auto_pair_festival_category(event_id, nomor_tanding_id).await
 }
 
@@ -1778,7 +1818,7 @@ async fn get_festival_mix_groups(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Vec<models::FestivalMixGroup>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_festival_mix_groups(event_id).await
 }
 
@@ -1788,7 +1828,7 @@ async fn save_festival_mix_groups(
     mix_groups: Vec<models::FestivalMixGroup>,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.save_festival_mix_groups(event_id, mix_groups).await
 }
 
@@ -1801,7 +1841,7 @@ async fn mix_festival_categories(
     delete_sources: bool,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::FestivalRosterData, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.mix_festival_categories(event_id, source_ids, target_id, new_name, delete_sources).await
 }
 
@@ -1810,7 +1850,7 @@ async fn get_enriched_categories(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Vec<models::EnrichedNomorTanding>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_enriched_categories(event_id).await
 }
 
@@ -1819,7 +1859,7 @@ async fn create_category(
     input: models::CategoryMutationInput,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::EnrichedNomorTanding, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.create_category(input).await
 }
 
@@ -1828,7 +1868,7 @@ async fn update_category(
     input: models::CategoryMutationInput,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::EnrichedNomorTanding, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.update_category(input).await
 }
 
@@ -1838,7 +1878,7 @@ async fn toggle_category_vr(
     has_vr: bool,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.toggle_category_vr(category_id, has_vr).await
 }
 
@@ -1847,7 +1887,7 @@ async fn delete_category(
     category_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.delete_category(category_id).await
 }
 
@@ -1856,7 +1896,7 @@ async fn get_category_athletes(
     category_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Vec<models::EnrichedAtlet>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_category_athletes(category_id).await
 }
 
@@ -1865,7 +1905,7 @@ async fn get_timetable_editor_data(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::TimetableEditorData, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_timetable_editor_data(event_id).await
 }
 
@@ -1875,7 +1915,7 @@ async fn save_timetable_data(
     payload: models::SaveTimetablePayload,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.save_timetable_data(event_id, payload).await
 }
 
@@ -1884,7 +1924,7 @@ async fn add_timetable_day(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::TimetableDay, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.add_timetable_day(event_id).await
 }
 
@@ -1893,7 +1933,7 @@ async fn delete_timetable_day(
     day_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.delete_timetable_day(day_id).await
 }
 
@@ -1902,7 +1942,7 @@ async fn reset_timetable(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.reset_timetable_data(event_id).await
 }
 
@@ -1911,7 +1951,7 @@ async fn get_kop_surat(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Option<models::KopSurat>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_kop_surat(event_id).await
 }
 
@@ -1924,19 +1964,19 @@ async fn save_kop_surat(
     logo: Option<String>,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::KopSurat, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.save_kop_surat(event_id, nama_organisasi, alamat, kontak, logo).await
 }
 
 #[tauri::command]
 async fn get_bracket_groups(event_id: i64, state: tauri::State<'_, DesktopState>) -> Result<Vec<models::BracketGroup>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_bracket_groups(event_id).await
 }
 
 #[tauri::command]
 async fn get_bagan_days(event_id: i64, state: tauri::State<'_, DesktopState>) -> Result<models::BaganDaysResult, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_bagan_days(event_id).await
 }
 
@@ -1947,7 +1987,7 @@ async fn get_tatami_booklet_data(
     tatami_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::TatamiBookletData, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_tatami_booklet_data(event_id, day_id, tatami_id).await
 }
 
@@ -1956,7 +1996,7 @@ async fn get_wasits(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Vec<models::EnrichedWasit>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_wasits(event_id).await
 }
 
@@ -1965,7 +2005,7 @@ async fn save_wasit(
     input: models::SaveWasitInput,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<i64, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = db.save_wasit(input).await;
     if res.is_ok() {
         notify_referees_changed(&state);
@@ -1978,7 +2018,7 @@ async fn delete_wasit(
     wasit_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = db.delete_wasit(wasit_id).await;
     if res.is_ok() {
         notify_referees_changed(&state);
@@ -1992,7 +2032,7 @@ async fn get_tatami_panel_overview(
     tatami_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::TatamiPanelOverview, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_tatami_panel_overview(event_id, tatami_id).await
 }
 
@@ -2001,7 +2041,7 @@ async fn assign_wasit_tatami(
     input: models::AssignWasitTatamiInput,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = db.assign_wasit_tatami(input).await.map(|_| ());
     if res.is_ok() {
         notify_referees_changed(&state);
@@ -2014,7 +2054,7 @@ async fn remove_wasit_tatami(
     assignment_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = db.remove_wasit_tatami(assignment_id).await;
     if res.is_ok() {
         notify_referees_changed(&state);
@@ -2027,7 +2067,7 @@ async fn clear_tatami_panel(
     tatami_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = db.clear_tatami_panel(tatami_id).await;
     if res.is_ok() {
         notify_referees_changed(&state);
@@ -2040,7 +2080,7 @@ async fn auto_assign_tatami_panel(
     input: models::AutoAssignPanelInput,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = db.auto_assign_tatami_panel(input).await;
     if res.is_ok() {
         notify_referees_changed(&state);
@@ -2055,7 +2095,7 @@ async fn preview_wasit_import(
     base64_data: String,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::WasitImportPreview, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.preview_wasit_import(event_id, &file_name, &base64_data).await
 }
 
@@ -2065,7 +2105,7 @@ async fn import_wasits(
     rows: Vec<models::WasitImportRow>,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::WasitImportSummary, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = db.import_wasits(event_id, rows).await;
     if res.is_ok() {
         notify_referees_changed(&state);
@@ -2079,7 +2119,7 @@ async fn save_wasit_photo(
     base64_data: String,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<String, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = db.save_wasit_photo(wasit_id, &base64_data).await;
     if res.is_ok() {
         notify_referees_changed(&state);
@@ -2093,7 +2133,7 @@ async fn get_bout_panel(
     tatami_number: i32,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::BoutPanel, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_bout_panel(match_id, tatami_number).await
 }
 
@@ -2106,7 +2146,7 @@ async fn save_bout_panel(
     expected_rev: Option<i64>,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<i64, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = db.save_bout_panel(match_id, seats, judges, tatami_number, expected_rev).await;
     if res.is_ok() {
         notify_referees_changed(&state);
@@ -2123,7 +2163,7 @@ async fn submit_bout_panel(
     expected_rev: Option<i64>,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.submit_bout_panel(match_id, tatami_number, seats, judges, expected_rev).await?;
     notify_referees_changed(&state);
     notify_bout_status(&state, match_id, "submitted", "submit", None);
@@ -2136,7 +2176,7 @@ async fn request_bout_approval(
     tatami_number: i32,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::BoutApprovalState, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = db.request_bout_approval(match_id, tatami_number).await?;
     if res.required && res.status == "pending" {
         notify_bout_status(&state, match_id, "pending", "request", None);
@@ -2151,7 +2191,7 @@ async fn decide_bout_approval(
     note: Option<String>,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let tatami = db.decide_bout_approval(match_id, approve, note.clone()).await?;
     let shown = note.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or(if approve { "" } else { "Ditolak Chief Referee" });
     let (status, action) = if approve { ("approved", "approve") } else { ("draft", "reject") };
@@ -2172,7 +2212,7 @@ async fn revise_bout_panel(
     expected_rev: Option<i64>,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let tatami = db.revise_bout_panel(match_id, seats, judges, note.clone(), expected_rev).await?;
     let shown = note.as_deref().map(str::trim).unwrap_or("").to_string();
     notify_referees_changed(&state);
@@ -2186,7 +2226,7 @@ async fn revise_bout_panel(
 
 #[tauri::command]
 async fn ack_bout_revision(match_id: i64, state: tauri::State<'_, DesktopState>) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.ack_bout_revision(match_id).await
 }
 
@@ -2196,31 +2236,31 @@ async fn get_unseen_revisions(
     event_id: Option<i64>,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Vec<models::RevisionNotice>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_unseen_revisions(tatami_number, event_id).await
 }
 
 #[tauri::command]
 async fn get_referee_busy(event_id: i64, state: tauri::State<'_, DesktopState>) -> Result<Vec<models::RefereeBusy>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_referee_busy(event_id).await
 }
 
 #[tauri::command]
 async fn get_bagan_bout_statuses(bagan_id: i64, state: tauri::State<'_, DesktopState>) -> Result<Vec<models::BoutStatusRow>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_bagan_bout_statuses(bagan_id).await
 }
 
 #[tauri::command]
 async fn get_approval_queue(event_id: i64, state: tauri::State<'_, DesktopState>) -> Result<models::ApprovalQueue, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_approval_queue(event_id).await
 }
 
 #[tauri::command]
 async fn get_event_referee_settings(event_id: i64, state: tauri::State<'_, DesktopState>) -> Result<models::EventRefereeSettings, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_event_referee_settings(event_id).await
 }
 
@@ -2230,7 +2270,7 @@ async fn set_event_referee_settings(
     require_chief_approval: bool,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.set_event_referee_settings(event_id, require_chief_approval).await?;
     notify_referees_changed(&state);
     Ok(())
@@ -2245,7 +2285,7 @@ async fn set_bout_judges(
     expected_rev: Option<i64>,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<i64, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = db.set_bout_judges(match_id, tatami_number, judges, kata, expected_rev).await;
     if res.is_ok() {
         notify_referees_changed(&state);
@@ -2258,7 +2298,7 @@ async fn reset_bout_panel(
     match_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = db.reset_bout_panel(match_id).await;
     if res.is_ok() {
         notify_referees_changed(&state);
@@ -2271,27 +2311,31 @@ async fn export_tournament_excel(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<String, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let data = db.get_tournament_excel_data(event_id).await?;
-    let bytes = crate::excel_exporter::generate_tournament_workbook(&data)
-        .map_err(|e| format!("Gagal membuat workbook Excel: {}", e))?;
+    tokio::task::spawn_blocking(move || {
+        let bytes = crate::excel_exporter::generate_tournament_workbook(&data)
+            .map_err(|e| format!("Gagal membuat workbook Excel: {}", e))?;
 
-    let clean_name: String = data
-        .event_name
-        .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-        .collect();
-    let file_name = format!("Rekap_Kejuaraan_{}.xlsx", clean_name);
+        let clean_name: String = data
+            .event_name
+            .chars()
+            .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        let file_name = format!("Rekap_Kejuaraan_{}.xlsx", clean_name);
 
-    let downloads_dir = std::env::var("USERPROFILE")
-        .map(|p| std::path::PathBuf::from(p).join("Downloads"))
-        .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default());
+        let downloads_dir = std::env::var("USERPROFILE")
+            .map(|p| std::path::PathBuf::from(p).join("Downloads"))
+            .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default());
 
-    let file_path = downloads_dir.join(&file_name);
-    std::fs::write(&file_path, bytes)
-        .map_err(|e| format!("Gagal menyimpan file Excel ke {}: {}", file_path.display(), e))?;
+        let file_path = downloads_dir.join(&file_name);
+        std::fs::write(&file_path, bytes)
+            .map_err(|e| format!("Gagal menyimpan file Excel ke {}: {}", file_path.display(), e))?;
 
-    Ok(file_path.to_string_lossy().to_string())
+        Ok(file_path.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("Task export Excel gagal: {}", e))?
 }
 
 #[tauri::command]
@@ -2299,7 +2343,7 @@ async fn get_marshalling_overview(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::MarshallingOverview, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_marshalling_overview(event_id).await
 }
 
@@ -2337,7 +2381,7 @@ async fn get_results_booklet_data(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::ResultsBookletData, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_results_booklet_data(event_id).await
 }
 
@@ -2346,7 +2390,7 @@ async fn get_bob_candidates(
     event_id: i64,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Vec<models::BobSourceCategory>, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     db.get_bob_candidates(event_id).await
 }
 
@@ -2355,7 +2399,7 @@ async fn create_bob_bagan(
     input: models::CreateBobBaganInput,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::BobBaganResult, String> {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = db.create_bob_bagan(input).await;
     if res.is_ok() {
         notify_bracket_changed(&state);
@@ -2411,7 +2455,7 @@ pub fn run() {
     let (broadcast_tx, _rx) = broadcast::channel(server::BROADCAST_CAPACITY);
     let live_cache_arc = Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new()));
 
-    let db_arc = Arc::new(Mutex::new(DatabaseManager::new()));
+    let db_arc = Arc::new(RwLock::new(DatabaseManager::new()));
     let desktop_state = DesktopState {
         db: db_arc.clone(),
         audio: AudioService::new(),
@@ -2453,11 +2497,16 @@ pub fn run() {
                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(event.payload()) {
                     let data = val.get("payload").unwrap_or(&val).clone();
                     if let Some(t_num) = data.get("tatami").and_then(|v| v.as_i64()) {
+                        let reset_cache = data.get("resetCache").and_then(|v| v.as_bool()).unwrap_or(false);
                         let cache_clone = cache_arc.clone();
                         let data_clone = data.clone();
                         tokio::spawn(async move {
                             let mut cache = cache_clone.lock().await;
-                            cache.insert(t_num, data_clone);
+                            if reset_cache {
+                                cache.remove(&t_num);
+                            } else {
+                                cache.insert(t_num, data_clone);
+                            }
                         });
 
                         let _ = bcast_tx.send(server::ArenaMessage {
@@ -2672,7 +2721,7 @@ pub fn run() {
                         // moved on, or the festival window touch no tatami at all.
                         tauri::async_runtime::spawn(async move {
                             let cleared = {
-                                let db = db_arc.lock().await;
+                                let db = db_arc.read().await.clone();
                                 db.release_closed_panel_match(match_id).await.unwrap_or_else(|e| {
                                     tracing::warn!("Control panel close cleanup failed: {e}");
                                     None

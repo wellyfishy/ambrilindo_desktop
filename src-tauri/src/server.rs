@@ -22,7 +22,7 @@ use tower_http::trace::TraceLayer;
 use tracing::{error, info, warn};
 
 use axum::http::StatusCode;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, RwLock};
 
 use crate::models::*;
 
@@ -31,9 +31,17 @@ pub const DEFAULT_PORT: u16 = 8000;
 #[derive(Clone)]
 pub struct AppState {
     pub broadcast_tx: broadcast::Sender<ArenaMessage>,
-    pub db: Arc<Mutex<crate::db::DatabaseManager>>,
+    pub db: Arc<RwLock<crate::db::DatabaseManager>>,
     pub app_handle: Option<tauri::AppHandle>,
     pub live_tatami_cache: Arc<tokio::sync::Mutex<std::collections::HashMap<i64, serde_json::Value>>>,
+}
+
+impl AppState {
+    /// Clones the lightweight `DatabaseManager` handle (Arc-backed SqlitePool + paths) and drops
+    /// the read lock immediately, so concurrent LAN requests never serialize behind one another.
+    pub async fn db_snapshot(&self) -> crate::db::DatabaseManager {
+        self.db.read().await.clone()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -378,7 +386,7 @@ async fn handle_socket(
         let state_to_send = match cached {
             Some(c) => Some(c),
             None => {
-                let db = state.db.lock().await;
+                let db = state.db_snapshot().await;
                 if let Ok(Some(m)) = db.get_tatami_current_match(tatami_pk as i32, None).await {
                     let live = build_live_state_from_match(tatami_pk, &m);
                     drop(db);
@@ -439,7 +447,7 @@ async fn handle_socket(
                                     let state_to_send = match cached {
                                         Some(c) => Some(c),
                                         None => {
-                                            let db = state.db.lock().await;
+                                            let db = state.db_snapshot().await;
                                             if let Ok(Some(m)) = db.get_tatami_current_match(req_tatami as i32, None).await {
                                                 let live = build_live_state_from_match(req_tatami, &m);
                                                 drop(db);
@@ -598,7 +606,7 @@ mod ws_routing_tests {
 }
 
 async fn list_events_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_events().await {
         Ok(events) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": events }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -606,7 +614,7 @@ async fn list_events_api(State(state): State<Arc<AppState>>) -> impl IntoRespons
 }
 
 async fn list_tatamis_api(Path(event_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_tatamis(event_id).await {
         Ok(tatamis) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": tatamis }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -614,7 +622,7 @@ async fn list_tatamis_api(Path(event_id): Path<i64>, State(state): State<Arc<App
 }
 
 async fn list_bagans_api(Path(event_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_bagans(event_id).await {
         Ok(bagans) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": bagans }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -622,7 +630,7 @@ async fn list_bagans_api(Path(event_id): Path<i64>, State(state): State<Arc<AppS
 }
 
 async fn detail_bagan_api(Path(bagan_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_detail_bagan(bagan_id).await {
         Ok(details) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": details }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -630,7 +638,7 @@ async fn detail_bagan_api(Path(bagan_id): Path<i64>, State(state): State<Arc<App
 }
 
 async fn list_athletes_api(Path(event_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_athletes(event_id).await {
         Ok(athletes) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": athletes }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -638,7 +646,7 @@ async fn list_athletes_api(Path(event_id): Path<i64>, State(state): State<Arc<Ap
 }
 
 async fn list_contingents_api(Path(event_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_contingents(event_id).await {
         Ok(contingents) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": contingents }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -655,7 +663,7 @@ async fn tatami_current_match_api(
     axum::extract::Query(q): axum::extract::Query<TatamiMatchQuery>,
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_tatami_current_match(tatami_num, q.event).await {
         Ok(m) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": m }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -667,7 +675,7 @@ async fn tatami_matches_api(
     axum::extract::Query(q): axum::extract::Query<TatamiMatchQuery>,
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_tatami_matches(tatami_num, q.event).await {
         Ok(matches) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": matches }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -686,7 +694,7 @@ async fn save_match_kata_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<SaveKataInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     if let Err(e) = db.save_match_kata(payload.match_id, payload.kata1.clone(), payload.kata2.clone()).await {
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response();
     }
@@ -1072,7 +1080,7 @@ async fn perform_match_save_effects(
 }
 
 async fn list_enriched_athletes_api(Path(event_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_enriched_athletes(event_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1080,7 +1088,7 @@ async fn list_enriched_athletes_api(Path(event_id): Path<i64>, State(state): Sta
 }
 
 async fn list_categories_api(Path(event_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_categories(event_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1088,7 +1096,7 @@ async fn list_categories_api(Path(event_id): Path<i64>, State(state): State<Arc<
 }
 
 async fn list_enriched_categories_api(Path(event_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_enriched_categories(event_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1096,7 +1104,7 @@ async fn list_enriched_categories_api(Path(event_id): Path<i64>, State(state): S
 }
 
 async fn list_category_athletes_api(Path(category_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_category_athletes(category_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1104,7 +1112,7 @@ async fn list_category_athletes_api(Path(category_id): Path<i64>, State(state): 
 }
 
 async fn drawing_eligible_categories_api(Path(event_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_drawing_eligible_categories(event_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1112,7 +1120,7 @@ async fn drawing_eligible_categories_api(Path(event_id): Path<i64>, State(state)
 }
 
 async fn drawing_eligible_festival_categories_api(Path(event_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_drawing_eligible_festival_categories(event_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1120,7 +1128,7 @@ async fn drawing_eligible_festival_categories_api(Path(event_id): Path<i64>, Sta
 }
 
 async fn list_perguruans_api(Path(event_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_perguruans(event_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1128,7 +1136,7 @@ async fn list_perguruans_api(Path(event_id): Path<i64>, State(state): State<Arc<
 }
 
 async fn get_bagan_api(Path(bagan_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_bagan_by_id(bagan_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1136,7 +1144,7 @@ async fn get_bagan_api(Path(bagan_id): Path<i64>, State(state): State<Arc<AppSta
 }
 
 async fn get_bagan_podium_api(Path(bagan_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_bagan_podium(bagan_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1144,7 +1152,7 @@ async fn get_bagan_podium_api(Path(bagan_id): Path<i64>, State(state): State<Arc
 }
 
 async fn get_repechage_info_api(Path(bagan_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_repechage_info(bagan_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1152,7 +1160,7 @@ async fn get_repechage_info_api(Path(bagan_id): Path<i64>, State(state): State<A
 }
 
 async fn generate_repechage_api(State(state): State<Arc<AppState>>, Json(payload): Json<serde_json::Value>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let main_bagan_id = get_i64_val(&payload, &["mainBaganId", "main_bagan_id", "baganId", "bagan_id", "id"]).unwrap_or(0);
     match db.generate_repechage_and_queue(main_bagan_id).await {
         Ok(v) => {
@@ -1166,7 +1174,7 @@ async fn generate_repechage_api(State(state): State<Arc<AppState>>, Json(payload
 }
 
 async fn get_round_robin_data_api(Path(bagan_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_round_robin_data(bagan_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1174,7 +1182,7 @@ async fn get_round_robin_data_api(Path(bagan_id): Path<i64>, State(state): State
 }
 
 async fn create_round_robin_bagan_api(State(state): State<Arc<AppState>>, Json(payload): Json<serde_json::Value>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let event_id = get_i64_val(&payload, &["eventId", "event_id"]).unwrap_or(0);
     let nomor_tanding_id = get_i64_val(&payload, &["nomorTandingId", "nomor_tanding_id", "categoryId", "category_id"]).unwrap_or(0);
     match db.create_round_robin_bagan(event_id, nomor_tanding_id).await {
@@ -1189,7 +1197,7 @@ async fn create_round_robin_bagan_api(State(state): State<Arc<AppState>>, Json(p
 }
 
 async fn athletes_for_bagan_api(Path(bagan_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_athletes_for_bagan(bagan_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1197,7 +1205,7 @@ async fn athletes_for_bagan_api(Path(bagan_id): Path<i64>, State(state): State<A
 }
 
 async fn summary_juara_api(Path(event_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_summary_juara(event_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1205,7 +1213,7 @@ async fn summary_juara_api(Path(event_id): Path<i64>, State(state): State<Arc<Ap
 }
 
 async fn summary_bagan_api(Path(event_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_summary_bagan(event_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1213,7 +1221,7 @@ async fn summary_bagan_api(Path(event_id): Path<i64>, State(state): State<Arc<Ap
 }
 
 async fn get_timetable_api(Path(event_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_timetable_editor_data(event_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1221,7 +1229,7 @@ async fn get_timetable_api(Path(event_id): Path<i64>, State(state): State<Arc<Ap
 }
 
 async fn get_festival_roster_api(Path(event_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_festival_roster_data(event_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1229,7 +1237,7 @@ async fn get_festival_roster_api(Path(event_id): Path<i64>, State(state): State<
 }
 
 async fn get_festival_booklet_api(Path(event_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_festival_booklet_data(event_id, None).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1240,7 +1248,7 @@ async fn tatami_booklet_api(
     Path((event_id, day_id, tatami_id)): Path<(i64, i64, i64)>,
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_tatami_booklet_data(event_id, day_id, tatami_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1248,7 +1256,7 @@ async fn tatami_booklet_api(
 }
 
 async fn get_kop_surat_api(Path(event_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_kop_surat(event_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1259,7 +1267,7 @@ async fn create_event_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<CreateEventHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.create_event(&payload.nama_event, payload.kode_event).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1270,7 +1278,7 @@ async fn create_tatami_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<CreateTatamiHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.create_tatami(payload.event_id, payload.tatami_number).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1281,7 +1289,7 @@ async fn update_tatami_number_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<UpdateTatamiNumberHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.update_tatami_number(payload.tatami_id, payload.new_number).await {
         Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1292,7 +1300,7 @@ async fn delete_tatami_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<TatamiIdHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.delete_tatami(payload.tatami_id).await {
         Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1303,7 +1311,7 @@ async fn create_athlete_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<AthleteMutationInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.create_athlete(payload).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1314,7 +1322,7 @@ async fn update_athlete_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<UpdateAthleteHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.update_athlete(payload.id, payload.input).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1325,7 +1333,7 @@ async fn delete_athlete_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<IdHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.delete_athlete(payload.id).await {
         Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1336,7 +1344,7 @@ async fn delete_athletes_batch_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<BatchIdsHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.delete_athletes_batch(payload.ids).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1347,7 +1355,7 @@ async fn toggle_athlete_priority_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<TogglePriorityHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.toggle_athlete_priority(payload.id, payload.is_priority).await {
         Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1358,7 +1366,7 @@ async fn save_match_result_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<SaveMatchInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let res = db.save_match_result(payload).await;
     let (pool_opt, db_path_opt) = (db.get_pool_cloned(), db.get_active_db_path_cloned());
     drop(db);
@@ -1376,7 +1384,7 @@ async fn update_bagan_details_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<UpdateBaganDetailsHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.update_bagan_details(payload.bagan_id, payload.nama_bagan, payload.matchups).await {
         Ok(()) => {
             if let Some(app) = &state.app_handle {
@@ -1397,7 +1405,7 @@ async fn execute_drawing_bagan_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<ExecuteDrawingHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let shuffle = payload.shuffle_type.unwrap_or_else(|| "random".into());
     let vr_cats = payload.vr_category_ids.unwrap_or_default();
     match db.execute_drawing_bagan(payload.event_id, payload.category_ids, &shuffle, vr_cats).await {
@@ -1415,7 +1423,7 @@ async fn execute_drawing_festival_bagan_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<ExecuteDrawingHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let shuffle = payload.shuffle_type.unwrap_or_else(|| "random".into());
     match db.execute_drawing_festival_bagan(payload.event_id, payload.category_ids, &shuffle).await {
         Ok(v) => {
@@ -1432,7 +1440,7 @@ async fn delete_category_bagans_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<DeleteCategoryBagansHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.delete_category_bagans(payload.event_id, payload.category_id, payload.force).await {
         Ok(()) => {
             if let Some(app) = &state.app_handle {
@@ -1448,7 +1456,7 @@ async fn delete_all_bagans_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<EventIdHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.delete_all_bagans(payload.event_id).await {
         Ok(()) => {
             if let Some(app) = &state.app_handle {
@@ -1464,7 +1472,7 @@ async fn delete_all_festival_bagans_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<EventIdHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.delete_all_festival_bagans(payload.event_id).await {
         Ok(count) => {
             if let Some(app) = &state.app_handle {
@@ -1480,7 +1488,7 @@ async fn delete_all_athletes_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<EventIdHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.delete_all_athletes(payload.event_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1491,7 +1499,7 @@ async fn create_category_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<CategoryMutationInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.create_category(payload).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1502,7 +1510,7 @@ async fn update_category_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<CategoryMutationInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.update_category(payload).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1513,7 +1521,7 @@ async fn toggle_category_vr_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<ToggleCategoryVrHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.toggle_category_vr(payload.category_id, payload.has_vr).await {
         Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1524,7 +1532,7 @@ async fn delete_category_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<IdHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.delete_category(payload.id).await {
         Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1535,7 +1543,7 @@ async fn save_timetable_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<SaveTimetableHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.save_timetable_data(payload.event_id, payload.payload).await {
         Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1546,7 +1554,7 @@ async fn add_timetable_day_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<EventIdHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.add_timetable_day(payload.event_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1557,7 +1565,7 @@ async fn delete_timetable_day_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<DayIdHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.delete_timetable_day(payload.day_id).await {
         Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1568,7 +1576,7 @@ async fn reset_timetable_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<EventIdHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.reset_timetable_data(payload.event_id).await {
         Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1579,7 +1587,7 @@ async fn save_festival_roster_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<SaveFestivalHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.save_festival_roster_state(payload.event_id, payload.state).await {
         Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1590,7 +1598,7 @@ async fn auto_pair_festival_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<AutoPairFestivalHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.auto_pair_festival_category(payload.event_id, payload.nomor_tanding_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1601,7 +1609,7 @@ async fn mix_festival_categories_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<MixCategoriesHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     let del_sources = payload.delete_sources.unwrap_or(false);
     match db.mix_festival_categories(payload.event_id, payload.source_ids, payload.target_id, payload.new_name, del_sources).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
@@ -1613,7 +1621,7 @@ async fn save_kop_surat_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<SaveKopSuratHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.save_kop_surat(payload.event_id, payload.nama_organisasi, payload.alamat, payload.kontak, payload.logo).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1622,7 +1630,7 @@ async fn save_kop_surat_api(
 
 
 async fn list_enriched_contingents_api(Path(event_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_enriched_contingents(event_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1633,7 +1641,7 @@ async fn create_contingent_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<CreateContingentHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.create_contingent(payload.event_id, payload.nama_utusan, payload.logo).await {
         Ok(v) => {
             let _ = state.broadcast_tx.send(ArenaMessage {
@@ -1654,7 +1662,7 @@ async fn update_contingent_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<UpdateContingentHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.update_contingent(payload.id, payload.nama_utusan, payload.logo).await {
         Ok(v) => {
             let _ = state.broadcast_tx.send(ArenaMessage {
@@ -1675,7 +1683,7 @@ async fn delete_contingent_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<IdHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.delete_contingent(payload.id).await {
         Ok(()) => {
             let _ = state.broadcast_tx.send(ArenaMessage {
@@ -1693,7 +1701,7 @@ async fn delete_contingent_api(
 }
 
 async fn list_enriched_perguruans_api(Path(event_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_enriched_perguruans(event_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1704,7 +1712,7 @@ async fn create_perguruan_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<CreatePerguruanHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.create_perguruan(payload.event_id, payload.nama_perguruan).await {
         Ok(v) => {
             let _ = state.broadcast_tx.send(ArenaMessage {
@@ -1725,7 +1733,7 @@ async fn update_perguruan_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<UpdatePerguruanHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.update_perguruan(payload.id, payload.nama_perguruan).await {
         Ok(v) => {
             let _ = state.broadcast_tx.send(ArenaMessage {
@@ -1746,7 +1754,7 @@ async fn delete_perguruan_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<IdHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.delete_perguruan(payload.id).await {
         Ok(()) => {
             let _ = state.broadcast_tx.send(ArenaMessage {
@@ -1767,7 +1775,7 @@ async fn save_contingent_logo_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<SaveLogoHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.save_contingent_logo(&payload.file_name, &payload.base64_data).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1816,7 +1824,7 @@ async fn dispatch_command_api(
         _ => {}
     }
 
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match cmd.as_str() {
         // Stop from the Tatami channel (no matchId), or a control panel closing without a
         // finished save (matchId: cleared only while that match is still the running one).
@@ -2980,20 +2988,30 @@ async fn dispatch_command_api(
         "export_tournament_excel" => {
             let ev_id = match required_event_id(&payload) { Ok(v) => v, Err(r) => return r };
             match db.get_tournament_excel_data(ev_id).await {
-                Ok(data) => match crate::excel_exporter::generate_tournament_workbook(&data) {
-                    Ok(bytes) => {
+                Ok(data) => {
+                    let clean_name: String = data.event_name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+                    let generated = tokio::task::spawn_blocking(move || -> Result<(String, usize), String> {
+                        let bytes = crate::excel_exporter::generate_tournament_workbook(&data)
+                            .map_err(|e| e.to_string())?;
                         let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
-                        let clean_name: String = data.event_name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
-                        (StatusCode::OK, Json(serde_json::json!({
-                            "status": "success",
-                            "data": {
-                                "base64": b64,
-                                "filename": format!("Rekap_Kejuaraan_{}.xlsx", clean_name),
-                                "size": bytes.len(),
-                            }
-                        }))).into_response()
-                    },
-                    Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": format!("Gagal generate excel: {}", e) }))).into_response(),
+                        Ok((b64, bytes.len()))
+                    })
+                    .await
+                    .map_err(|e| format!("Task excel gagal: {}", e))
+                    .and_then(|r| r);
+                    match generated {
+                        Ok((b64, size)) => {
+                            (StatusCode::OK, Json(serde_json::json!({
+                                "status": "success",
+                                "data": {
+                                    "base64": b64,
+                                    "filename": format!("Rekap_Kejuaraan_{}.xlsx", clean_name),
+                                    "size": size,
+                                }
+                            }))).into_response()
+                        },
+                        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": format!("Gagal generate excel: {}", e) }))).into_response(),
+                    }
                 },
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
             }
@@ -3098,7 +3116,7 @@ async fn media_file_api(
     Path(file_path): Path<String>,
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     if let Some(media_dir) = db.get_media_dir() {
         let clean_path = file_path.trim_start_matches('/').trim_start_matches('\\');
         // only files inside the media folder (no "..", no drive or absolute paths)
@@ -3134,7 +3152,7 @@ async fn list_wasits_api(
     State(state): State<Arc<AppState>>,
     Path(event_id): Path<i64>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_wasits(event_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -3145,7 +3163,7 @@ async fn save_wasit_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<SaveWasitInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.save_wasit(payload).await {
         Ok(id) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": id }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -3161,7 +3179,7 @@ async fn delete_wasit_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<WasitIdPayload>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.delete_wasit(payload.id).await {
         Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -3172,7 +3190,7 @@ async fn tatami_panel_overview_api(
     State(state): State<Arc<AppState>>,
     Path(tatami_id): Path<i64>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_tatami_panel_overview(1, tatami_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -3183,7 +3201,7 @@ async fn assign_wasit_tatami_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<AssignWasitTatamiInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.assign_wasit_tatami(payload).await {
         Ok(id) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": id }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -3194,7 +3212,7 @@ async fn remove_wasit_tatami_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<WasitIdPayload>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.remove_wasit_tatami(payload.id).await {
         Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -3210,7 +3228,7 @@ async fn clear_tatami_panel_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<ClearPanelPayload>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.clear_tatami_panel(payload.tatami_id).await {
         Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -3221,7 +3239,7 @@ async fn auto_assign_tatami_panel_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<AutoAssignPanelInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.auto_assign_tatami_panel(payload).await {
         Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -3264,26 +3282,34 @@ async fn export_tournament_excel_api(
     State(state): State<Arc<AppState>>,
     Path(event_id): Path<i64>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_tournament_excel_data(event_id).await {
-        Ok(data) => match crate::excel_exporter::generate_tournament_workbook(&data) {
-            Ok(bytes) => {
-                let clean_name: String = data
-                    .event_name
-                    .chars()
-                    .map(|c| if c.is_alphanumeric() { c } else { '_' })
-                    .collect();
-                let filename = format!("Rekap_Kejuaraan_{}.xlsx", clean_name);
-                (
-                    StatusCode::OK,
-                    [
-                        (axum::http::header::CONTENT_TYPE, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
-                        (axum::http::header::CONTENT_DISPOSITION, &format!("attachment; filename=\"{}\"", filename)),
-                    ],
-                    bytes,
-                ).into_response()
-            },
-            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to generate excel: {}", e)).into_response(),
+        Ok(data) => {
+            let clean_name: String = data
+                .event_name
+                .chars()
+                .map(|c| if c.is_alphanumeric() { c } else { '_' })
+                .collect();
+            let generated = tokio::task::spawn_blocking(move || {
+                crate::excel_exporter::generate_tournament_workbook(&data).map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| format!("Task excel gagal: {}", e))
+            .and_then(|r| r);
+            match generated {
+                Ok(bytes) => {
+                    let filename = format!("Rekap_Kejuaraan_{}.xlsx", clean_name);
+                    (
+                        StatusCode::OK,
+                        [
+                            (axum::http::header::CONTENT_TYPE, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+                            (axum::http::header::CONTENT_DISPOSITION, &format!("attachment; filename=\"{}\"", filename)),
+                        ],
+                        bytes,
+                    ).into_response()
+                },
+                Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to generate excel: {}", e)).into_response(),
+            }
         },
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to load tournament data: {}", e)).into_response(),
     }
@@ -3293,7 +3319,7 @@ async fn get_marshalling_overview_api(
     State(state): State<Arc<AppState>>,
     Path(event_id): Path<i64>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_marshalling_overview(event_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -3304,7 +3330,7 @@ async fn get_results_booklet_data_api(
     State(state): State<Arc<AppState>>,
     Path(event_id): Path<i64>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_results_booklet_data(event_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -3315,7 +3341,7 @@ async fn get_bob_candidates_api(
     State(state): State<Arc<AppState>>,
     Path(event_id): Path<i64>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_bob_candidates(event_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -3326,7 +3352,7 @@ async fn create_bob_bagan_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<CreateBobBaganInput>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.create_bob_bagan(payload).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -3422,6 +3448,71 @@ pub async fn announce_tatami_cleared(
     }
 }
 
+/// The host switched to another SQLite tournament database: drop cached live state and
+/// tatami ownership claims from the old database, close any stale control panels/scoreboards,
+/// and tell LAN clients to reload brackets, referees, and sync status.
+pub async fn announce_database_switched(
+    app: Option<&tauri::AppHandle>,
+    bcast: &broadcast::Sender<ArenaMessage>,
+    cache: &Arc<tokio::sync::Mutex<std::collections::HashMap<i64, serde_json::Value>>>,
+) {
+    let mut active_tatamis = std::collections::BTreeSet::new();
+    {
+        let mut guard = cache.lock().await;
+        for (tatami, _) in guard.drain() {
+            if tatami > 0 {
+                active_tatamis.insert(tatami);
+            }
+        }
+    }
+    for tatami in crate::tatami_claim::clear_all() {
+        if tatami > 0 {
+            active_tatamis.insert(tatami);
+        }
+    }
+
+    for tatami in active_tatamis {
+        let close_payload = serde_json::json!({
+            "tatami": tatami,
+            "matchId": 0,
+            "isFinished": true,
+            "isClosed": true,
+            "isTimerRunning": false,
+            "resetCache": true
+        });
+        if let Some(app) = app {
+            let _ = app.emit("tatami_live_state", &close_payload);
+            let _ = app.emit("tatami_stopped", serde_json::json!({ "tatami": tatami }));
+        } else {
+            let _ = bcast.send(ArenaMessage {
+                tatami_pk: 0,
+                channel: "bracket".into(),
+                payload: serde_json::json!({ "type": "tatami_live_state", "payload": close_payload }),
+            });
+        }
+        let _ = bcast.send(ArenaMessage {
+            tatami_pk: tatami,
+            channel: "admin-control".into(),
+            payload: serde_json::json!({ "type": "tatami_stopped", "tatami": tatami }),
+        });
+    }
+
+    if let Some(app) = app {
+        let _ = app.emit("bracket_updated", serde_json::json!({ "type": "bracket_updated" }));
+        let _ = app.emit("sync_queue_changed", ());
+    }
+    let _ = bcast.send(ArenaMessage {
+        tatami_pk: 0,
+        channel: "bracket".into(),
+        payload: serde_json::json!({ "type": "bracket_updated" }),
+    });
+    let _ = bcast.send(ArenaMessage {
+        tatami_pk: 0,
+        channel: "bracket".into(),
+        payload: serde_json::json!({ "type": "referee_updated" }),
+    });
+}
+
 pub fn build_live_state_from_match(tatami_num: i64, m: &crate::models::EnrichedDetailBagan) -> serde_json::Value {
     serde_json::json!({
         "tatami": tatami_num,
@@ -3482,7 +3573,7 @@ async fn tatami_live_state_api(
     }
 
     // Fallback: Query active match from database
-    let db = state.db.lock().await;
+    let db = state.db_snapshot().await;
     match db.get_tatami_current_match(tatami_num as i32, None).await {
         Ok(Some(m)) => {
             let live = build_live_state_from_match(tatami_num, &m);
