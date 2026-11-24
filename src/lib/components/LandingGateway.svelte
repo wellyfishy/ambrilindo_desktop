@@ -132,7 +132,7 @@
       await invoke("stop_arena_server");
       await refreshIpAvailability();
     } catch (e: any) {
-      alert("Gagal menghentikan server: " + (e?.message || e));
+      hostError = "Gagal menghentikan server: " + (e?.message || e);
     } finally {
       isStoppingServer = false;
     }

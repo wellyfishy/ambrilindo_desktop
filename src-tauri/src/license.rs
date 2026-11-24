@@ -23,6 +23,8 @@ pub const PUBLIC_KEY_B64: &str = "C6tuBXuo0S2FtHQvph26XnVRLKMv2MxEJ7l/VMe+L5Q=";
 
 /// The clock may go back this far (DST, NTP corrections) before we treat it as tampering.
 const CLOCK_TOLERANCE_SECS: i64 = 24 * 3600;
+/// Offline grace period after expiry for scoring Kata/Kumite only (48 hours).
+pub const OFFLINE_GRACE_SECS: i64 = 48 * 3600;
 const LICENSE_FILE: &str = "license.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,8 +180,18 @@ pub fn evaluate(file: &LicenseFile, now: i64, device_id: &str, key: &VerifyingKe
 /// Whether `status` unlocks `module` at time `now`.
 pub fn check(status: &LicenseStatus, module: Module, now: i64) -> Result<(), String> {
     let base = format!("Modul {} terkunci", module.label());
+    let grace_eligible = matches!(module, Module::Kata | Module::Kumite);
     match status.state.as_str() {
         "active" => {}
+        "expired" if grace_eligible => {
+            if !status
+                .expires_at
+                .is_some_and(|exp| now > exp && now <= exp + OFFLINE_GRACE_SECS)
+            {
+                let why = status.message.clone().unwrap_or_else(|| "Masa berlaku lisensi sudah habis.".into());
+                return Err(format!("{base}. {why}"));
+            }
+        }
         "none" => return Err(format!("{base}: belum ada lisensi. Buka menu Lisensi untuk aktivasi.")),
         _ => {
             let why = status.message.clone().unwrap_or_else(|| "lisensi tidak berlaku.".into());
@@ -187,7 +199,13 @@ pub fn check(status: &LicenseStatus, module: Module, now: i64) -> Result<(), Str
         }
     }
     if status.expires_at.is_some_and(|exp| now > exp) {
-        return Err(format!("{base}. Masa berlaku lisensi sudah habis."));
+        let in_grace = grace_eligible
+            && status
+                .expires_at
+                .is_some_and(|exp| now <= exp + OFFLINE_GRACE_SECS);
+        if !in_grace {
+            return Err(format!("{base}. Masa berlaku lisensi sudah habis."));
+        }
     }
     if !status.modules.iter().any(|m| m == module.code()) {
         return Err(format!("{base}: modul ini tidak termasuk dalam lisensi Anda."));
@@ -265,7 +283,17 @@ fn read_file(dir: &Path) -> LicenseFile {
 fn write_file(dir: &Path, file: &LicenseFile) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("Gagal membuat folder lisensi: {e}"))?;
     let json = serde_json::to_string_pretty(file).map_err(|e| e.to_string())?;
-    std::fs::write(dir.join(LICENSE_FILE), json).map_err(|e| format!("Gagal menyimpan lisensi: {e}"))
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = dir.join(format!("{LICENSE_FILE}.tmp.{}.{nanos}", std::process::id()));
+    std::fs::write(&tmp, json).map_err(|e| format!("Gagal menulis file lisensi sementara: {e}"))?;
+    if let Err(e) = std::fs::rename(&tmp, dir.join(LICENSE_FILE)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Gagal menyimpan lisensi: {e}"));
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -293,8 +321,8 @@ fn reload() -> LicenseStatus {
     let mut file = read_file(dir);
     let now = now_secs();
     let st = decorate(evaluate(&file, now, &device_id(), &public_key()));
-    // Never move the mark backwards, and don't overwrite it while tampering is detected.
-    if st.state != "clock_tampered" && now > file.last_seen {
+    // Never move the mark backwards, and throttle disk writes to once every 5 minutes.
+    if st.state != "clock_tampered" && (file.last_seen == 0 || now > file.last_seen + 300) && now > file.last_seen {
         file.last_seen = now;
         let _ = write_file(dir, &file);
     }
@@ -309,13 +337,10 @@ pub fn init(config_dir: PathBuf) -> LicenseStatus {
 }
 
 pub fn current() -> LicenseStatus {
-    let st = status_cell().read().unwrap().clone();
-    // A clock that went back locks the license; once the date/time is corrected it must unlock
-    // again without a restart (the status was only re-read at start-up and on online refresh).
-    if st.state == "clock_tampered" && DIR.get().is_some() {
+    if DIR.get().is_some() {
         return reload();
     }
-    st
+    status_cell().read().unwrap().clone()
 }
 
 /// Credentials for the web sync API: the signed token and this device id, only while the license is
@@ -464,7 +489,12 @@ pub async fn deactivate() -> Result<LicenseStatus, String> {
     let dir = dir()?;
     let file = read_file(dir);
     if !file.key.is_empty() {
-        post("deactivate", &file.key).await?;
+        let (status, reply) = post("deactivate", &file.key).await?;
+        if !(200..300).contains(&status) {
+            return Err(reply
+                .error
+                .unwrap_or_else(|| format!("Server menolak pelepasan lisensi (HTTP {status}).")));
+        }
     }
     let cleared = LicenseFile { last_seen: file.last_seen, ..Default::default() };
     write_file(dir, &cleared)?;
@@ -607,5 +637,42 @@ mod tests {
         assert_eq!(discipline_of(None, Some("KATA PERORANGAN PUTRA")), Some(Module::Kata));
         assert_eq!(discipline_of(Some(""), Some("Kumite +84")), Some(Module::Kumite));
         assert_eq!(discipline_of(None, Some("Festival")), None);
+    }
+
+    #[test]
+    fn offline_grace_48h_for_kata_kumite_only() {
+        let key = test_signing_key().verifying_key();
+        let exp = 10_000_000;
+        let token = sign(&payload(DEV, &["kata", "kumite", "drawing"], Some(exp)));
+
+        // Within 48h after expiry: Kata and Kumite work, Drawing locks immediately.
+        let expired_st = evaluate(&file_with(token, 0), exp + 1, DEV, &key);
+        assert_eq!(expired_st.state, "expired");
+        assert!(check(&expired_st, Module::Kata, exp + 1).is_ok());
+        assert!(check(&expired_st, Module::Kumite, exp + OFFLINE_GRACE_SECS).is_ok());
+        assert!(check(&expired_st, Module::Drawing, exp + 1).is_err());
+
+        // Past 48h: Kata and Kumite lock too.
+        assert!(check(&expired_st, Module::Kata, exp + OFFLINE_GRACE_SECS + 1).is_err());
+        assert!(check(&expired_st, Module::Kumite, exp + OFFLINE_GRACE_SECS + 1).is_err());
+    }
+
+    #[test]
+    fn atomic_write_round_trip() {
+        let dir = std::env::temp_dir().join(format!("ambr_lic_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let f = LicenseFile {
+            key: "AMBR-1234".into(),
+            token: Some("tok".into()),
+            last_seen: 12345,
+            last_checked_at: Some(12340),
+            server_message: None,
+        };
+        write_file(&dir, &f).unwrap();
+        let back = read_file(&dir);
+        assert_eq!(back.key, "AMBR-1234");
+        assert_eq!(back.token.as_deref(), Some("tok"));
+        assert_eq!(back.last_seen, 12345);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

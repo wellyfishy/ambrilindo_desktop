@@ -68,13 +68,25 @@
     }
   }
 
+  let lastLoadedEventId = $state<number | null>(null);
+
   onMount(() => {
+    lastLoadedEventId = eventId;
     Promise.all([loadWasits(), loadPerguruans(), loadSettings()]).finally(() => (isLoading = false));
     // another laptop / tablet changed referees: reload
     return subscribeRefereeUpdates(() => {
       loadWasits();
       loadSettings();
     });
+  });
+
+  $effect(() => {
+    const id = eventId;
+    if (lastLoadedEventId !== null && id !== lastLoadedEventId) {
+      lastLoadedEventId = id;
+      isLoading = true;
+      Promise.all([loadWasits(), loadPerguruans(), loadSettings()]).finally(() => (isLoading = false));
+    }
   });
 
   async function loadWasits() {

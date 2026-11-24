@@ -6,7 +6,7 @@
 <script lang="ts">
   import ResultsBookletView from "$lib/components/ResultsBookletView.svelte";
   import { invoke } from "$lib/api_client";
-  import type { BaganDaysResult, KopSurat, TatamiItem } from "$lib/types";
+  import type { BaganDaysResult, BeritaAcaraConfig, KopSurat, ResultsBookletSignatory, TatamiItem } from "$lib/types";
   import {
     clearCoverSettings,
     defaultCoverSettings,
@@ -85,9 +85,14 @@
   let kopAlamat = $state("");
   let kopKontak = $state("");
   let kopLogo = $state<string | null>(null);
-  let kopSaved = $state({ nama: "", alamat: "", kontak: "" });
+  let kopSaved = $state({ nama: "", alamat: "", kontak: "", logo: null as string | null });
   let isSavingKop = $state(false);
-  let kopDirty = $derived(kopNama !== kopSaved.nama || kopAlamat !== kopSaved.alamat || kopKontak !== kopSaved.kontak);
+  let kopDirty = $derived(
+    kopNama !== kopSaved.nama ||
+    kopAlamat !== kopSaved.alamat ||
+    kopKontak !== kopSaved.kontak ||
+    kopLogo !== kopSaved.logo
+  );
   let bookletKey = $state(0);
 
   $effect(() => {
@@ -99,10 +104,23 @@
         kopAlamat = kop?.alamat ?? "";
         kopKontak = kop?.kontak ?? "";
         kopLogo = kop?.logo ?? null;
-        kopSaved = { nama: kopNama, alamat: kopAlamat, kontak: kopKontak };
+        kopSaved = { nama: kopNama, alamat: kopAlamat, kontak: kopKontak, logo: kopLogo };
       })
       .catch(() => {});
   });
+
+  async function handleKopLogoFile(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      kopLogo = await readImage(file, 900, "image/png");
+    } catch (err: any) {
+      onShowToast?.(`Gagal memuat logo kop surat: ${err?.message || err}`);
+    } finally {
+      input.value = "";
+    }
+  }
 
   async function saveKop() {
     if (isSavingKop) return;
@@ -118,13 +136,77 @@
       kopNama = kopNama.trim();
       kopAlamat = kopAlamat.trim();
       kopKontak = kopKontak.trim();
-      kopSaved = { nama: kopNama, alamat: kopAlamat, kontak: kopKontak };
+      kopSaved = { nama: kopNama, alamat: kopAlamat, kontak: kopKontak, logo: kopLogo };
       bookletKey++; // reload the preview with the new kop surat
       onShowToast?.("Kop surat disimpan.");
     } catch (err: any) {
       onShowToast?.(`Gagal menyimpan kop surat: ${err?.message || err}`);
     } finally {
       isSavingKop = false;
+    }
+  }
+
+  // Berita Acara configuration per event
+  let baNomor = $state("");
+  let baTanggal = $state("");
+  let baCatatan = $state("");
+  let baSignatories = $state<ResultsBookletSignatory[]>([]);
+  let isSavingBa = $state(false);
+
+  $effect(() => {
+    const id = eventId;
+    invoke<BeritaAcaraConfig>("get_berita_acara_config", { eventId: id })
+      .then((cfg) => {
+        if (id !== eventId) return;
+        baNomor = cfg.nomor_surat ?? "";
+        baTanggal = cfg.tanggal_pengesahan ?? "";
+        baCatatan = cfg.catatan_sanksi ?? "";
+        baSignatories = (cfg.signatories ?? []).map((s) => ({ ...s }));
+      })
+      .catch(() => {});
+  });
+
+  function addBaSignatory() {
+    baSignatories = [
+      ...baSignatories,
+      { jabatan: "", peran: "", nama: "", gelar: null, nomor_lisensi: null, instansi: null },
+    ];
+  }
+
+  function removeBaSignatory(idx: number) {
+    baSignatories = baSignatories.filter((_, i) => i !== idx);
+  }
+
+  async function saveBeritaAcara() {
+    if (isSavingBa) return;
+    isSavingBa = true;
+    try {
+      const cleaned: ResultsBookletSignatory[] = baSignatories
+        .map((s) => ({
+          jabatan: s.jabatan.trim(),
+          peran: (s.peran ?? "").trim(),
+          nama: s.nama.trim(),
+          gelar: s.gelar?.trim() || null,
+          nomor_lisensi: s.nomor_lisensi?.trim() || null,
+          instansi: s.instansi?.trim() || null,
+        }))
+        .filter((s) => s.jabatan || s.nama);
+      await invoke<BeritaAcaraConfig>("save_berita_acara_config", {
+        input: {
+          event_id: eventId,
+          nomor_surat: baNomor.trim(),
+          tanggal_pengesahan: baTanggal.trim(),
+          catatan_sanksi: baCatatan.trim(),
+          signatories: cleaned,
+        },
+      });
+      baSignatories = cleaned;
+      bookletKey++;
+      onShowToast?.("Konfigurasi Berita Acara disimpan.");
+    } catch (err: any) {
+      onShowToast?.(`Gagal menyimpan Berita Acara: ${err?.message || err}`);
+    } finally {
+      isSavingBa = false;
     }
   }
 
@@ -278,6 +360,27 @@
           <span class="text-xs text-zinc-400">Kontak / tanggal pelaksanaan</span>
           <input type="text" bind:value={kopKontak} class="mt-1 w-full bg-[#181a20] text-sm text-white px-2.5 py-1.5 rounded-lg border border-white/[0.1] focus:border-white/30 outline-none select-text" />
         </label>
+        <div class="space-y-1.5">
+          <span class="text-xs text-zinc-400 block">Logo kop surat</span>
+          <div class="flex items-center gap-2">
+            {#if kopLogo}
+              <img src={kopLogo} alt="Logo kop surat" class="w-9 h-9 object-contain rounded bg-white p-0.5 shrink-0" />
+            {/if}
+            <label class="flex-1 text-center py-1.5 px-2.5 rounded-lg bg-[#181a20] hover:bg-white/[0.06] border border-white/[0.1] text-xs font-medium text-zinc-200 cursor-pointer transition">
+              {kopLogo ? "Ganti logo" : "Unggah logo"}
+              <input type="file" accept="image/*" onchange={handleKopLogoFile} class="hidden" />
+            </label>
+            {#if kopLogo}
+              <button
+                type="button"
+                onclick={() => (kopLogo = null)}
+                class="py-1.5 px-2.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-xs text-rose-300 transition"
+              >
+                Hapus
+              </button>
+            {/if}
+          </div>
+        </div>
         <button
           type="button"
           onclick={saveKop}
@@ -287,6 +390,50 @@
           {isSavingKop ? "Menyimpan..." : kopDirty ? "Simpan kop surat" : "Tersimpan"}
         </button>
       </div>
+
+      {#if documentKind === "booklet_hasil"}
+        <div class="space-y-3 pb-4 border-b border-white/[0.08]">
+          <span class="text-sm font-semibold text-zinc-200">Berita acara</span>
+          <label class="block">
+            <span class="text-xs text-zinc-400">Nomor surat</span>
+            <input type="text" bind:value={baNomor} placeholder="Contoh: 001/BA-FORKI/XI/2026" class="mt-1 w-full bg-[#181a20] text-sm text-white px-2.5 py-1.5 rounded-lg border border-white/[0.1] focus:border-white/30 outline-none placeholder:text-zinc-500 select-text" />
+          </label>
+          <label class="block">
+            <span class="text-xs text-zinc-400">Tanggal pengesahan</span>
+            <input type="text" bind:value={baTanggal} placeholder="Contoh: 24 November 2026" class="mt-1 w-full bg-[#181a20] text-sm text-white px-2.5 py-1.5 rounded-lg border border-white/[0.1] focus:border-white/30 outline-none placeholder:text-zinc-500 select-text" />
+          </label>
+          <label class="block">
+            <span class="text-xs text-zinc-400">Catatan / sanksi</span>
+            <textarea rows="2" bind:value={baCatatan} placeholder="Opsional" class="mt-1 w-full resize-none bg-[#181a20] text-sm text-white px-2.5 py-1.5 rounded-lg border border-white/[0.1] focus:border-white/30 outline-none placeholder:text-zinc-500 select-text"></textarea>
+          </label>
+          <div class="space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-xs text-zinc-400">Penanda tangan</span>
+              <button type="button" onclick={addBaSignatory} class="text-[11px] font-semibold text-zinc-300 hover:text-white transition">
+                + Tambah
+              </button>
+            </div>
+            {#each baSignatories as sig, idx (idx)}
+              <div class="p-2 rounded-lg bg-[#181a20] border border-white/[0.08] space-y-1.5">
+                <div class="flex items-center gap-1.5">
+                  <input type="text" bind:value={sig.jabatan} placeholder="Jabatan (mis. Technical Delegate)" class="flex-1 min-w-0 bg-[#111215] text-xs text-white px-2 py-1 rounded border border-white/[0.08] outline-none select-text" />
+                  <button type="button" onclick={() => removeBaSignatory(idx)} class="text-xs text-rose-400 hover:text-rose-300 px-1.5" aria-label="Hapus penanda tangan">×</button>
+                </div>
+                <input type="text" bind:value={sig.nama} placeholder="Nama lengkap" class="w-full bg-[#111215] text-xs text-white px-2 py-1 rounded border border-white/[0.08] outline-none select-text" />
+                <input type="text" bind:value={sig.nomor_lisensi} placeholder="No. Lisensi / NIP (opsional)" class="w-full bg-[#111215] text-xs text-white px-2 py-1 rounded border border-white/[0.08] outline-none select-text" />
+              </div>
+            {/each}
+          </div>
+          <button
+            type="button"
+            onclick={saveBeritaAcara}
+            disabled={isSavingBa}
+            class="w-full h-9 px-4 bg-white/[0.08] hover:bg-white/[0.14] text-white font-bold text-xs rounded-xl border border-white/[0.12] transition disabled:opacity-40"
+          >
+            {isSavingBa ? "Menyimpan..." : "Simpan berita acara"}
+          </button>
+        </div>
+      {/if}
 
       {#if documentKind === "roster_bagan"}
         <div class="space-y-3">

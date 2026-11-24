@@ -34,6 +34,7 @@ pub struct ClaimResult {
     pub owner_id: Option<String>,
     pub owner_label: Option<String>,
     pub claimed_at_ms: Option<u64>,
+    pub displaced_owner_id: Option<String>,
 }
 
 fn now_ms() -> u64 {
@@ -64,6 +65,7 @@ fn claim_in(
     force: bool,
     now: Instant,
 ) -> ClaimResult {
+    let mut displaced_owner_id = None;
     if let Some(existing) = claims.get_mut(&tatami) {
         let expired = now.saturating_duration_since(existing.last_seen) > CLAIM_TTL;
         if existing.owner_id == owner_id {
@@ -77,6 +79,7 @@ fn claim_in(
                 owner_id: Some(existing.owner_id.clone()),
                 owner_label: Some(existing.owner_label.clone()),
                 claimed_at_ms: Some(existing.claimed_at_ms),
+                displaced_owner_id: None,
             };
         }
         if !expired && !force {
@@ -86,7 +89,11 @@ fn claim_in(
                 owner_id: Some(existing.owner_id.clone()),
                 owner_label: Some(existing.owner_label.clone()),
                 claimed_at_ms: Some(existing.claimed_at_ms),
+                displaced_owner_id: None,
             };
+        }
+        if !expired && force {
+            displaced_owner_id = Some(existing.owner_id.clone());
         }
     }
 
@@ -106,6 +113,7 @@ fn claim_in(
         owner_id: Some(owner_id.to_string()),
         owner_label: Some(owner_label.to_string()),
         claimed_at_ms: Some(claimed_at_ms),
+        displaced_owner_id,
     }
 }
 
@@ -124,6 +132,18 @@ fn release_in(claims: &mut HashMap<i64, Claim>, tatami: i64, owner_id: &str) -> 
         return true;
     }
     false
+}
+
+/// Returns true if `tatami` currently has a non-expired claim.
+pub fn has_live_claim(tatami: i64) -> bool {
+    let guard = CLAIMS.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(claims) = guard.as_ref() else {
+        return false;
+    };
+    let Some(existing) = claims.get(&tatami) else {
+        return false;
+    };
+    Instant::now().saturating_duration_since(existing.last_seen) <= CLAIM_TTL
 }
 
 /// Drops whoever holds `tatami` (the match there was stopped from the Tatami channel).
@@ -170,7 +190,9 @@ mod tests {
         let t0 = Instant::now();
         assert!(claim_in(&mut map, 9102, "a", "A", false, t0).granted);
         assert!(!claim_in(&mut map, 9102, "b", "B", false, t0 + Duration::from_secs(2)).granted);
-        assert!(claim_in(&mut map, 9102, "b", "B", true, t0 + Duration::from_secs(2)).granted);
+        let forced = claim_in(&mut map, 9102, "b", "B", true, t0 + Duration::from_secs(2));
+        assert!(forced.granted);
+        assert_eq!(forced.displaced_owner_id.as_deref(), Some("a"));
         // "a" lost it: its heartbeat is refused now.
         assert!(!claim_in(&mut map, 9102, "a", "A", false, t0 + Duration::from_secs(3)).granted);
         // After "b" goes silent past the TTL, "a" can take it back without force.

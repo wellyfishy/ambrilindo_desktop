@@ -16,7 +16,7 @@ use std::sync::Arc;
 use tauri::Emitter;
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 use tracing::{error, info, warn};
@@ -27,6 +27,82 @@ use tokio::sync::{Mutex, RwLock};
 use crate::models::*;
 
 pub const DEFAULT_PORT: u16 = 8000;
+
+static VENUE_PIN: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+pub fn get_venue_pin() -> Option<String> {
+    VENUE_PIN.read().ok().and_then(|g| g.clone())
+}
+
+pub fn set_venue_pin(enabled: bool, custom_pin: Option<String>) -> Option<String> {
+    let next = if !enabled {
+        None
+    } else if let Some(p) = custom_pin.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        Some(p)
+    } else {
+        use rand::Rng;
+        let code: u32 = rand::thread_rng().gen_range(100_000..=999_999);
+        Some(code.to_string())
+    };
+    if let Ok(mut g) = VENUE_PIN.write() {
+        *g = next.clone();
+    }
+    next
+}
+
+pub fn is_allowed_lan_origin(origin: &str) -> bool {
+    let o = origin.trim().to_ascii_lowercase();
+    if o.is_empty() {
+        return false;
+    }
+    if o == "tauri://localhost" || o == "http://tauri.localhost" || o == "https://tauri.localhost" {
+        return true;
+    }
+    let after_scheme = o
+        .strip_prefix("http://")
+        .or_else(|| o.strip_prefix("https://"));
+    let Some(rest) = after_scheme else {
+        return false;
+    };
+    let host = if rest.starts_with('[') {
+        rest.split(']').next().unwrap_or("").trim_start_matches('[')
+    } else {
+        rest.split(':').next().unwrap_or("")
+    };
+    if host == "localhost" || host == "127.0.0.1" || host == "::1" || host.ends_with(".local") {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<Ipv4Addr>() {
+        let oct = ip.octets();
+        return oct[0] == 10
+            || (oct[0] == 192 && oct[1] == 168)
+            || (oct[0] == 172 && (16..=31).contains(&oct[1]))
+            || oct[0] == 127;
+    }
+    false
+}
+
+async fn ensure_match_discipline_license(db: &crate::db::DatabaseManager, match_id: i64) -> Result<(), String> {
+    if match_id <= 0 {
+        return crate::license::ensure_discipline(None);
+    }
+    let discipline = match db.get_pool() {
+        Ok(pool) => sqlx::query_as::<_, (Option<String>, Option<String>)>(
+            "SELECT CAST(b.tipe_tanding AS TEXT), b.nama_bagan
+             FROM backend_detailbagan d
+             JOIN backend_bagan b ON b.id = d.bagan_id
+             WHERE d.id = ?",
+        )
+        .bind(match_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|(tt, name)| crate::license::discipline_of(tt.as_deref(), name.as_deref())),
+        Err(_) => None,
+    };
+    crate::license::ensure_discipline(discipline)
+}
 
 #[derive(Clone)]
 pub struct AppState {
@@ -366,6 +442,27 @@ async fn ws_handler(
     ws.on_upgrade(move |socket| handle_socket(socket, channel, tatami_pk, state))
 }
 
+async fn send_ws_text_timeout(socket: &mut WebSocket, text: String) -> bool {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        socket.send(Message::Text(text.into())),
+    )
+    .await
+    .map(|r| r.is_ok())
+    .unwrap_or(false)
+}
+
+fn strip_internal_origin(payload: &serde_json::Value) -> serde_json::Value {
+    if let Some(obj) = payload.as_object() {
+        if obj.contains_key(ORIGIN_KEY) {
+            let mut cloned = obj.clone();
+            cloned.remove(ORIGIN_KEY);
+            return serde_json::Value::Object(cloned);
+        }
+    }
+    payload.clone()
+}
+
 async fn handle_socket(
     mut socket: WebSocket,
     channel: String,
@@ -404,7 +501,9 @@ async fn handle_socket(
                 "payload": cached_state
             });
             let text = serde_json::to_string(&resp).unwrap_or_default();
-            let _ = socket.send(Message::Text(text.into())).await;
+            if !send_ws_text_timeout(&mut socket, text).await {
+                return;
+            }
         }
     }
 
@@ -412,7 +511,10 @@ async fn handle_socket(
         tokio::select! {
             // Server is stopping: close this client so the old server can shut down.
             _ = stop_rx.changed() => {
-                let _ = socket.send(Message::Close(None)).await;
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    socket.send(Message::Close(None)),
+                ).await;
                 break;
             }
             // Receive inbound message from client
@@ -425,54 +527,59 @@ async fn handle_socket(
                                 // Tag with the sender so it is not echoed back to itself.
                                 obj.insert(ORIGIN_KEY.into(), serde_json::json!(socket_id));
                             }
-                            // Cache live state regardless of origin (so mobile tablets can fetch it)
-                            if let Some(msg_type) = parsed.get("type").and_then(|t| t.as_str()) {
-                                if msg_type == "tatami_live_state" {
-                                    let data_payload = parsed.get("payload").unwrap_or(&parsed);
-                                    if let Some(t_num) = data_payload.get("tatami").and_then(|v| v.as_i64()) {
-                                        let cache_arc = state.live_tatami_cache.clone();
-                                        let data_clone = data_payload.clone();
-                                        tokio::spawn(async move {
+                            let msg_type = parsed.get("type").and_then(|t| t.as_str()).map(|s| s.to_string());
+                            if msg_type.as_deref() == Some("request_tatami_state") {
+                                let req_tatami = parsed.get("tatami").and_then(|v| v.as_i64()).unwrap_or(tatami_pk);
+                                let cache_arc = state.live_tatami_cache.clone();
+                                let cached = {
+                                    let cache = cache_arc.lock().await;
+                                    cache.get(&req_tatami).cloned()
+                                };
+                                let state_to_send = match cached {
+                                    Some(c) => Some(c),
+                                    None => {
+                                        let db = state.db_snapshot().await;
+                                        if let Ok(Some(m)) = db.get_tatami_current_match(req_tatami as i32, None).await {
+                                            let live = build_live_state_from_match(req_tatami, &m);
+                                            drop(db);
                                             let mut cache = cache_arc.lock().await;
-                                            cache.insert(t_num, data_clone);
-                                        });
-                                    }
-                                } else if msg_type == "request_tatami_state" {
-                                    let req_tatami = parsed.get("tatami").and_then(|v| v.as_i64()).unwrap_or(tatami_pk);
-                                    let cache_arc = state.live_tatami_cache.clone();
-                                    let cached = {
-                                        let cache = cache_arc.lock().await;
-                                        cache.get(&req_tatami).cloned()
-                                    };
-                                    let state_to_send = match cached {
-                                        Some(c) => Some(c),
-                                        None => {
-                                            let db = state.db_snapshot().await;
-                                            if let Ok(Some(m)) = db.get_tatami_current_match(req_tatami as i32, None).await {
-                                                let live = build_live_state_from_match(req_tatami, &m);
-                                                drop(db);
-                                                let mut cache = cache_arc.lock().await;
-                                                cache.insert(req_tatami, live.clone());
-                                                Some(live)
-                                            } else {
-                                                None
-                                            }
+                                            cache.insert(req_tatami, live.clone());
+                                            Some(live)
+                                        } else {
+                                            None
                                         }
-                                    };
-                                    // Always answer: tablets treat silence as a dead link and reconnect,
-                                    // so an idle tatami (no match yet) still gets a reply.
-                                    let resp = match state_to_send {
-                                        Some(cached_state) => serde_json::json!({
-                                            "type": "tatami_live_state",
-                                            "payload": cached_state
-                                        }),
-                                        None => serde_json::json!({
-                                            "type": "tatami_state_none",
-                                            "tatami": req_tatami
-                                        }),
-                                    };
-                                    let text = serde_json::to_string(&resp).unwrap_or_default();
-                                    let _ = socket.send(Message::Text(text.into())).await;
+                                    }
+                                };
+                                // Always answer: tablets treat silence as a dead link and reconnect,
+                                // so an idle tatami (no match yet) still gets a reply.
+                                let resp = match state_to_send {
+                                    Some(cached_state) => serde_json::json!({
+                                        "type": "tatami_live_state",
+                                        "payload": cached_state
+                                    }),
+                                    None => serde_json::json!({
+                                        "type": "tatami_state_none",
+                                        "tatami": req_tatami
+                                    }),
+                                };
+                                let text = serde_json::to_string(&resp).unwrap_or_default();
+                                if !send_ws_text_timeout(&mut socket, text).await {
+                                    break;
+                                }
+                                continue;
+                            }
+
+                            // Cache live state sequentially (so rapid updates cannot reorder).
+                            if msg_type.as_deref() == Some("tatami_live_state") {
+                                let data_payload = parsed.get("payload").unwrap_or(&parsed);
+                                if let Some(t_num) = data_payload.get("tatami").and_then(|v| v.as_i64()) {
+                                    let reset_cache = data_payload.get("resetCache").and_then(|v| v.as_bool()).unwrap_or(false);
+                                    let mut cache = state.live_tatami_cache.lock().await;
+                                    if reset_cache {
+                                        cache.remove(&t_num);
+                                    } else {
+                                        cache.insert(t_num, data_payload.clone());
+                                    }
                                 }
                             }
 
@@ -487,13 +594,14 @@ async fn handle_socket(
                             if !from_host_ui {
                                 if let Some(app) = &state.app_handle {
                                     let _ = app.emit("tatami_remote_input", &arena_msg);
-                                    if let Some(msg_type) = parsed.get("type").and_then(|t| t.as_str()) {
-                                        if msg_type == "tatami_live_state" {
-                                            let data_payload = parsed.get("payload").unwrap_or(&parsed);
-                                            let _ = app.emit("tatami_live_state", data_payload);
-                                        } else if msg_type == "bracket_updated" {
-                                            let _ = app.emit("bracket_updated", &parsed);
+                                    if msg_type.as_deref() == Some("tatami_live_state") {
+                                        let mut data_payload = parsed.get("payload").unwrap_or(&parsed).clone();
+                                        if let Some(obj) = data_payload.as_object_mut() {
+                                            obj.insert("_from_ws".into(), serde_json::json!(true));
                                         }
+                                        let _ = app.emit("tatami_live_state", &data_payload);
+                                    } else if msg_type.as_deref() == Some("bracket_updated") {
+                                        let _ = app.emit("bracket_updated", &parsed);
                                     }
                                 }
                             }
@@ -513,8 +621,9 @@ async fn handle_socket(
                         if !should_deliver(&msg, tatami_pk, socket_id) {
                             continue;
                         }
-                        let text = serde_json::to_string(&msg.payload).unwrap_or_default();
-                        if socket.send(Message::Text(text.into())).await.is_err() {
+                        let clean = strip_internal_origin(&msg.payload);
+                        let text = serde_json::to_string(&clean).unwrap_or_default();
+                        if !send_ws_text_timeout(&mut socket, text).await {
                             break;
                         }
                     }
@@ -523,6 +632,14 @@ async fn handle_socket(
                             "WebSocket client '{}' (Tatami #{}) is too slow; skipped {} messages",
                             channel, tatami_pk, skipped
                         );
+                        let resync = serde_json::json!({
+                            "type": "resync_required",
+                            "skipped": skipped
+                        });
+                        let text = serde_json::to_string(&resync).unwrap_or_default();
+                        if !send_ws_text_timeout(&mut socket, text).await {
+                            break;
+                        }
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
@@ -602,6 +719,148 @@ mod ws_routing_tests {
         let own = msg(2, serde_json::json!({ "type": "x", "_origin": 10 }));
         assert!(!should_deliver(&own, 2, 10));
         assert!(should_deliver(&own, 2, 11));
+        assert!(strip_internal_origin(&own.payload).get("_origin").is_none());
+    }
+
+    #[tokio::test]
+    async fn immutable_cache_skips_html_fallback() {
+        let app = Router::new()
+            .route(
+                "/_app/immutable/missing.js",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                        "<html></html>",
+                    )
+                }),
+            )
+            .route(
+                "/_app/immutable/chunk.js",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "application/javascript")],
+                        "console.log(1);",
+                    )
+                }),
+            )
+            .layer(axum::middleware::from_fn(static_cache_headers));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let html_res = client
+            .get(format!("http://{}/_app/immutable/missing.js", addr))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            html_res.headers().get(reqwest::header::CACHE_CONTROL).and_then(|v| v.to_str().ok()),
+            Some("no-cache")
+        );
+
+        let js_res = client
+            .get(format!("http://{}/_app/immutable/chunk.js", addr))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            js_res.headers().get(reqwest::header::CACHE_CONTROL).and_then(|v| v.to_str().ok()),
+            Some("public, max-age=31536000, immutable")
+        );
+
+        handle.abort();
+    }
+
+    #[test]
+    fn cors_allows_only_lan_and_localhost() {
+        assert!(is_allowed_lan_origin("http://localhost:1420"));
+        assert!(is_allowed_lan_origin("http://127.0.0.1:8000"));
+        assert!(is_allowed_lan_origin("http://192.168.1.42:8000"));
+        assert!(is_allowed_lan_origin("http://10.0.0.5:8000"));
+        assert!(is_allowed_lan_origin("http://172.16.5.2:8000"));
+        assert!(is_allowed_lan_origin("tauri://localhost"));
+        assert!(!is_allowed_lan_origin("https://evil.example.com"));
+        assert!(!is_allowed_lan_origin("http://172.32.0.1:8000"));
+        assert!(!is_allowed_lan_origin(""));
+    }
+
+    #[tokio::test]
+    async fn venue_pin_middleware_enforces_when_enabled() {
+        set_venue_pin(true, Some("654321".into()));
+        let app = Router::new()
+            .route("/api/health", get(|| async { StatusCode::OK }))
+            .route("/api/events", get(|| async { StatusCode::OK }))
+            .layer(axum::middleware::from_fn(venue_pin_middleware));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        // Health is exempt
+        let health = client.get(format!("http://{}/api/health", addr)).send().await.unwrap();
+        assert_eq!(health.status(), StatusCode::OK);
+
+        // Protected route without PIN -> 401
+        let unauth = client.get(format!("http://{}/api/events", addr)).send().await.unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // Protected route with header PIN -> 200
+        let auth_hdr = client
+            .get(format!("http://{}/api/events", addr))
+            .header("X-Venue-Pin", "654321")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(auth_hdr.status(), StatusCode::OK);
+
+        // Protected route with query PIN -> 200
+        let auth_q = client
+            .get(format!("http://{}/api/events?pin=654321", addr))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(auth_q.status(), StatusCode::OK);
+
+        set_venue_pin(false, None);
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn host_only_destructive_commands_return_403() {
+        let (tx, _rx) = broadcast::channel(16);
+        let state = Arc::new(AppState {
+            broadcast_tx: tx,
+            db: Arc::new(RwLock::new(crate::db::DatabaseManager::new())),
+            app_handle: None,
+            live_tatami_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        });
+        let app = create_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for cmd in ["delete_all_bagans", "delete_all_athletes", "reset_total_tournament", "set_venue_pin"] {
+            let res = client
+                .post(format!("http://{}/api/command/{}", addr, cmd))
+                .json(&serde_json::json!({ "eventId": 1 }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::FORBIDDEN, "expected 403 for {cmd}");
+        }
+        handle.abort();
     }
 }
 
@@ -1064,6 +1323,33 @@ pub struct SaveKopSuratHttpInput {
     pub logo: Option<String>,
 }
 
+async fn invalidate_cache_for_tatami(state: &AppState, tatami: i64) {
+    if tatami > 0 {
+        state.live_tatami_cache.lock().await.remove(&tatami);
+    }
+}
+
+async fn invalidate_cache_for_match(state: &AppState, pool_opt: Option<&sqlx::Pool<sqlx::Sqlite>>, match_id: i64) {
+    if match_id <= 0 {
+        return;
+    }
+    let Some(pool) = pool_opt else { return };
+    if let Ok(Some(tatami_num)) = sqlx::query_scalar::<_, i64>(
+        "SELECT COALESCE(t.tatami_number, d.assigned_tatami_id)
+         FROM backend_detailbagan d
+         LEFT JOIN backend_tatami t ON t.id = d.assigned_tatami_id
+         WHERE d.id = ?"
+    )
+    .bind(match_id)
+    .fetch_optional(pool)
+    .await
+    {
+        if tatami_num > 0 {
+            state.live_tatami_cache.lock().await.remove(&tatami_num);
+        }
+    }
+}
+
 async fn perform_match_save_effects(
     state: &AppState,
     pool_opt: Option<sqlx::Pool<sqlx::Sqlite>>,
@@ -1383,13 +1669,18 @@ async fn save_match_result_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<SaveMatchInput>,
 ) -> impl IntoResponse {
+    let match_id = payload.match_id;
     let db = state.db_snapshot().await;
+    if let Err(e) = ensure_match_discipline_license(&db, match_id).await {
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "status": "error", "message": e }))).into_response();
+    }
     let res = db.save_match_result(payload).await;
     let (pool_opt, db_path_opt) = (db.get_pool_cloned(), db.get_active_db_path_cloned());
     drop(db);
 
     match res {
         Ok(()) => {
+            invalidate_cache_for_match(&state, pool_opt.as_ref(), match_id).await;
             perform_match_save_effects(&state, pool_opt, db_path_opt).await;
             (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response()
         },
@@ -1401,17 +1692,18 @@ async fn update_bagan_details_api(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<UpdateBaganDetailsHttpInput>,
 ) -> impl IntoResponse {
+    let bagan_id = payload.bagan_id;
     let db = state.db_snapshot().await;
-    match db.update_bagan_details(payload.bagan_id, payload.nama_bagan, payload.matchups).await {
+    let res = db.update_bagan_details(bagan_id, payload.nama_bagan, payload.matchups).await;
+    let (pool_opt, db_path_opt) = (db.get_pool_cloned(), db.get_active_db_path_cloned());
+    drop(db);
+    match res {
         Ok(()) => {
-            if let Some(app) = &state.app_handle {
-                let _ = app.emit("bracket_updated", ());
+            if let Some(ref pool) = pool_opt {
+                let cat = crate::sync::SyncService::category_of(pool, bagan_id).await;
+                let _ = crate::sync::SyncService::queue_category_push(pool, db_path_opt.as_ref(), cat).await;
             }
-            let _ = state.broadcast_tx.send(ArenaMessage {
-                tatami_pk: 0,
-                channel: "bracket".into(),
-                payload: serde_json::json!({ "type": "bracket_updated" }),
-            });
+            perform_match_save_effects(&state, pool_opt, db_path_opt).await;
             (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response()
         },
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1425,11 +1717,19 @@ async fn execute_drawing_bagan_api(
     let db = state.db_snapshot().await;
     let shuffle = payload.shuffle_type.unwrap_or_else(|| "random".into());
     let vr_cats = payload.vr_category_ids.unwrap_or_default();
-    match db.execute_drawing_bagan(payload.event_id, payload.category_ids, &shuffle, vr_cats).await {
+    let ev_id = payload.event_id;
+    let cat_ids = payload.category_ids.clone();
+    let res = db.execute_drawing_bagan(ev_id, payload.category_ids, &shuffle, vr_cats).await;
+    let (pool_opt, db_path_opt) = (db.get_pool_cloned(), db.get_active_db_path_cloned());
+    drop(db);
+    match res {
         Ok(v) => {
-            if let Some(app) = &state.app_handle {
-                let _ = app.emit("bracket_updated", ());
+            if let Some(ref pool) = pool_opt {
+                for cat_id in &cat_ids {
+                    let _ = crate::sync::SyncService::queue_category_push(pool, db_path_opt.as_ref(), Some((ev_id, *cat_id))).await;
+                }
             }
+            perform_match_save_effects(&state, pool_opt, db_path_opt).await;
             (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response()
         },
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1442,11 +1742,19 @@ async fn execute_drawing_festival_bagan_api(
 ) -> impl IntoResponse {
     let db = state.db_snapshot().await;
     let shuffle = payload.shuffle_type.unwrap_or_else(|| "random".into());
-    match db.execute_drawing_festival_bagan(payload.event_id, payload.category_ids, &shuffle).await {
+    let ev_id = payload.event_id;
+    let cat_ids = payload.category_ids.clone();
+    let res = db.execute_drawing_festival_bagan(ev_id, payload.category_ids, &shuffle).await;
+    let (pool_opt, db_path_opt) = (db.get_pool_cloned(), db.get_active_db_path_cloned());
+    drop(db);
+    match res {
         Ok(v) => {
-            if let Some(app) = &state.app_handle {
-                let _ = app.emit("bracket_updated", ());
+            if let Some(ref pool) = pool_opt {
+                for cat_id in &cat_ids {
+                    let _ = crate::sync::SyncService::queue_category_push(pool, db_path_opt.as_ref(), Some((ev_id, *cat_id))).await;
+                }
             }
+            perform_match_save_effects(&state, pool_opt, db_path_opt).await;
             (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response()
         },
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1458,11 +1766,16 @@ async fn delete_category_bagans_api(
     Json(payload): Json<DeleteCategoryBagansHttpInput>,
 ) -> impl IntoResponse {
     let db = state.db_snapshot().await;
-    match db.delete_category_bagans(payload.event_id, payload.category_id, payload.force).await {
+    let ev_id = payload.event_id;
+    let res = db.delete_category_bagans(ev_id, payload.category_id, payload.force).await;
+    let (pool_opt, db_path_opt) = (db.get_pool_cloned(), db.get_active_db_path_cloned());
+    drop(db);
+    match res {
         Ok(()) => {
-            if let Some(app) = &state.app_handle {
-                let _ = app.emit("bracket_updated", ());
+            if let Some(ref pool) = pool_opt {
+                crate::sync::SyncService::queue_prune_deleted_bagans(pool, db_path_opt.as_ref(), ev_id).await;
             }
+            perform_match_save_effects(&state, pool_opt, db_path_opt).await;
             (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response()
         },
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -1470,46 +1783,45 @@ async fn delete_category_bagans_api(
 }
 
 async fn delete_all_bagans_api(
-    State(state): State<Arc<AppState>>,
-    Json(payload): Json<EventIdHttpInput>,
+    State(_state): State<Arc<AppState>>,
+    Json(_payload): Json<EventIdHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db_snapshot().await;
-    match db.delete_all_bagans(payload.event_id).await {
-        Ok(()) => {
-            if let Some(app) = &state.app_handle {
-                let _ = app.emit("bracket_updated", ());
-            }
-            (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response()
-        },
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
-    }
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({
+            "status": "error",
+            "message": "Perintah destruktif massal hanya bisa dijalankan langsung dari laptop Host / Solo."
+        })),
+    )
+        .into_response()
 }
 
 async fn delete_all_festival_bagans_api(
-    State(state): State<Arc<AppState>>,
-    Json(payload): Json<EventIdHttpInput>,
+    State(_state): State<Arc<AppState>>,
+    Json(_payload): Json<EventIdHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db_snapshot().await;
-    match db.delete_all_festival_bagans(payload.event_id).await {
-        Ok(count) => {
-            if let Some(app) = &state.app_handle {
-                let _ = app.emit("bracket_updated", ());
-            }
-            (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": count }))).into_response()
-        },
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
-    }
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({
+            "status": "error",
+            "message": "Perintah destruktif massal hanya bisa dijalankan langsung dari laptop Host / Solo."
+        })),
+    )
+        .into_response()
 }
 
 async fn delete_all_athletes_api(
-    State(state): State<Arc<AppState>>,
-    Json(payload): Json<EventIdHttpInput>,
+    State(_state): State<Arc<AppState>>,
+    Json(_payload): Json<EventIdHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db_snapshot().await;
-    match db.delete_all_athletes(payload.event_id).await {
-        Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
-    }
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({
+            "status": "error",
+            "message": "Perintah destruktif massal hanya bisa dijalankan langsung dari laptop Host / Solo."
+        })),
+    )
+        .into_response()
 }
 
 async fn create_category_api(
@@ -1590,14 +1902,17 @@ async fn delete_timetable_day_api(
 }
 
 async fn reset_timetable_api(
-    State(state): State<Arc<AppState>>,
-    Json(payload): Json<EventIdHttpInput>,
+    State(_state): State<Arc<AppState>>,
+    Json(_payload): Json<EventIdHttpInput>,
 ) -> impl IntoResponse {
-    let db = state.db_snapshot().await;
-    match db.reset_timetable_data(payload.event_id).await {
-        Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
-    }
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({
+            "status": "error",
+            "message": "Perintah destruktif massal hanya bisa dijalankan langsung dari laptop Host / Solo."
+        })),
+    )
+        .into_response()
 }
 
 async fn save_festival_roster_api(
@@ -1812,6 +2127,18 @@ async fn dispatch_command_api(
             let list = check_ip_availability(true).await;
             return (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": list }))).into_response();
         },
+        "get_network_info" => {
+            return (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": get_network_info() }))).into_response();
+        },
+        "get_available_ips" => {
+            return (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": get_available_ips() }))).into_response();
+        },
+        "generate_qr_svg" => {
+            let Some(url) = get_str_val(&payload, &["url"]).filter(|u| !u.trim().is_empty()) else {
+                return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "status": "error", "message": "url wajib diisi" }))).into_response();
+            };
+            return (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": generate_qr_svg(&url) }))).into_response();
+        },
         // Only the host laptop itself may stop its server (via Tauri IPC). A LAN
         // device stopping it would cut off every other operator and tablet.
         "stop_arena_server" | "start_arena_server" => return (
@@ -1827,6 +2154,25 @@ async fn dispatch_command_api(
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "status": "error", "message": "Lisensi hanya bisa diatur dari laptop host / solo." })),
         ).into_response(),
+        "get_venue_pin" | "set_venue_pin" => return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "status": "error", "message": "PIN Venue hanya bisa diatur dari laptop host / solo." })),
+        ).into_response(),
+        "delete_all_bagans"
+        | "delete_all_festival_bagans"
+        | "delete_all_athletes"
+        | "reset_total_tournament"
+        | "delete_event"
+        | "delete_all_categories"
+        | "delete_all_contingents"
+        | "delete_all_perguruans"
+        | "reset_timetable" => return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "status": "error",
+                "message": "Perintah destruktif massal hanya bisa dijalankan langsung dari laptop Host / Solo."
+            })),
+        ).into_response(),
         "claim_tatami" => {
             let tatami = get_i64_val(&payload, &["tatami", "tatamiNumber", "tatami_number"]).unwrap_or(0);
             let owner_id = get_str_val(&payload, &["ownerId", "owner_id"]).unwrap_or_default();
@@ -1836,6 +2182,18 @@ async fn dispatch_command_api(
                 return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "status": "error", "message": "tatami dan ownerId wajib diisi" }))).into_response();
             }
             let res = crate::tatami_claim::claim(tatami, &owner_id, &owner_label, force);
+            if res.granted {
+                if let Some(prev) = res.displaced_owner_id.as_deref() {
+                    announce_tatami_displaced(
+                        state.app_handle.as_ref(),
+                        &state.broadcast_tx,
+                        tatami,
+                        prev,
+                        &owner_id,
+                        &owner_label,
+                    );
+                }
+            }
             return (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": res }))).into_response();
         },
         _ => {}
@@ -1879,11 +2237,15 @@ async fn dispatch_command_api(
             if match_id <= 0 {
                 (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": null }))).into_response()
             } else {
+                if let Err(e) = ensure_match_discipline_license(&db, match_id).await {
+                    return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "status": "error", "message": e }))).into_response();
+                }
                 let res = db.notify_match_running(match_id, tatami).await;
                 let (pool_opt, db_path_opt) = (db.get_pool_cloned(), db.get_active_db_path_cloned());
                 drop(db);
                 match res {
                     Ok(_) => {
+                        invalidate_cache_for_tatami(&state, tatami as i64).await;
                         // Send the "match running" status now, not on the next 12 s worker tick.
                         perform_match_save_effects(&state, pool_opt, db_path_opt).await;
                         (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": null }))).into_response()
@@ -2046,9 +2408,12 @@ async fn dispatch_command_api(
             let pool_count = get_i64_val(&payload, &["poolCount", "pool_count"]).unwrap_or(1).clamp(0, 255) as u8;
             match db.execute_manual_drawing_bagan(ev_id, cat_id, slots, has_vr, pool_count).await {
                 Ok(v) => {
-                    if let Some(app) = &state.app_handle {
-                        let _ = app.emit("bracket_updated", ());
+                    let (pool_opt, db_path_opt) = (db.get_pool_cloned(), db.get_active_db_path_cloned());
+                    drop(db);
+                    if let Some(ref pool) = pool_opt {
+                        let _ = crate::sync::SyncService::queue_category_push(pool, db_path_opt.as_ref(), Some((ev_id, cat_id))).await;
                     }
+                    perform_match_save_effects(&state, pool_opt, db_path_opt).await;
                     (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response()
                 },
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -2059,11 +2424,16 @@ async fn dispatch_command_api(
             let cat_ids = serde_json::from_value::<Vec<i64>>(payload.get("categoryIds").or(payload.get("category_ids")).cloned().unwrap_or(serde_json::Value::Array(vec![]))).unwrap_or_default();
             let shuffle_type = get_str_val(&payload, &["shuffleType", "shuffle_type"]).unwrap_or_else(|| "random".into());
             let vr_cat_ids = serde_json::from_value::<Vec<i64>>(payload.get("vrCategoryIds").or(payload.get("vr_category_ids")).cloned().unwrap_or(serde_json::Value::Array(vec![]))).unwrap_or_default();
-            match db.execute_drawing_bagan(ev_id, cat_ids, &shuffle_type, vr_cat_ids).await {
+            match db.execute_drawing_bagan(ev_id, cat_ids.clone(), &shuffle_type, vr_cat_ids).await {
                 Ok(v) => {
-                    if let Some(app) = &state.app_handle {
-                        let _ = app.emit("bracket_updated", ());
+                    let (pool_opt, db_path_opt) = (db.get_pool_cloned(), db.get_active_db_path_cloned());
+                    drop(db);
+                    if let Some(ref pool) = pool_opt {
+                        for cat_id in &cat_ids {
+                            let _ = crate::sync::SyncService::queue_category_push(pool, db_path_opt.as_ref(), Some((ev_id, *cat_id))).await;
+                        }
                     }
+                    perform_match_save_effects(&state, pool_opt, db_path_opt).await;
                     (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response()
                 },
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -2073,11 +2443,16 @@ async fn dispatch_command_api(
             let ev_id = match required_event_id(&payload) { Ok(v) => v, Err(r) => return r };
             let cat_ids = serde_json::from_value::<Vec<i64>>(payload.get("categoryIds").or(payload.get("category_ids")).cloned().unwrap_or(serde_json::Value::Array(vec![]))).unwrap_or_default();
             let shuffle_type = get_str_val(&payload, &["shuffleType", "shuffle_type"]).unwrap_or_else(|| "random".into());
-            match db.execute_drawing_festival_bagan(ev_id, cat_ids, &shuffle_type).await {
+            match db.execute_drawing_festival_bagan(ev_id, cat_ids.clone(), &shuffle_type).await {
                 Ok(v) => {
-                    if let Some(app) = &state.app_handle {
-                        let _ = app.emit("bracket_updated", ());
+                    let (pool_opt, db_path_opt) = (db.get_pool_cloned(), db.get_active_db_path_cloned());
+                    drop(db);
+                    if let Some(ref pool) = pool_opt {
+                        for cat_id in &cat_ids {
+                            let _ = crate::sync::SyncService::queue_category_push(pool, db_path_opt.as_ref(), Some((ev_id, *cat_id))).await;
+                        }
                     }
+                    perform_match_save_effects(&state, pool_opt, db_path_opt).await;
                     (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response()
                 },
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -2112,14 +2487,9 @@ async fn dispatch_command_api(
             let force = payload.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
             match db.delete_repechage_and_queue(bagan_id, force).await {
                 Ok(()) => {
-                    if let Some(app) = &state.app_handle {
-                        let _ = app.emit("bracket_updated", ());
-                    }
-                    let _ = state.broadcast_tx.send(ArenaMessage {
-                        tatami_pk: 0,
-                        channel: "bracket".into(),
-                        payload: serde_json::json!({ "type": "bracket_updated" }),
-                    });
+                    let (pool_opt, db_path_opt) = (db.get_pool_cloned(), db.get_active_db_path_cloned());
+                    drop(db);
+                    perform_match_save_effects(&state, pool_opt, db_path_opt).await;
                     (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response()
                 },
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -2127,18 +2497,16 @@ async fn dispatch_command_api(
         },
         "delete_category_bagans" => {
             let ev_id = match required_event_id(&payload) { Ok(v) => v, Err(r) => return r };
-            let cat_id = get_i64_val(&payload, &["categoryId", "category_id"]).unwrap_or(0);
+            let cat_id = match required_id(&payload, &["categoryId", "category_id"]) { Ok(v) => v, Err(r) => return r };
             let force = payload.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
             match db.delete_category_bagans(ev_id, cat_id, force).await {
                 Ok(()) => {
-                    if let Some(app) = &state.app_handle {
-                        let _ = app.emit("bracket_updated", ());
+                    let (pool_opt, db_path_opt) = (db.get_pool_cloned(), db.get_active_db_path_cloned());
+                    drop(db);
+                    if let Some(ref pool) = pool_opt {
+                        crate::sync::SyncService::queue_prune_deleted_bagans(pool, db_path_opt.as_ref(), ev_id).await;
                     }
-                    let _ = state.broadcast_tx.send(ArenaMessage {
-                        tatami_pk: 0,
-                        channel: "bracket".into(),
-                        payload: serde_json::json!({ "type": "bracket_updated" }),
-                    });
+                    perform_match_save_effects(&state, pool_opt, db_path_opt).await;
                     (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response()
                 },
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -2159,14 +2527,14 @@ async fn dispatch_command_api(
             }
         },
         "get_bagan_by_id" => {
-            let b_id = get_i64_val(&payload, &["baganId", "bagan_id", "id"]).unwrap_or(0);
+            let b_id = match required_id(&payload, &["baganId", "bagan_id", "id"]) { Ok(v) => v, Err(r) => return r };
             match db.get_bagan_by_id(b_id).await {
                 Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
             }
         },
         "update_bagan_layout_type" => {
-            let b_id = get_i64_val(&payload, &["baganId", "bagan_id", "id"]).unwrap_or(0);
+            let b_id = match required_id(&payload, &["baganId", "bagan_id", "id"]) { Ok(v) => v, Err(r) => return r };
             let lt = payload.get("layoutType").or(payload.get("layout_type")).and_then(|v| v.as_str()).unwrap_or("quadrant").to_string();
             match db.update_bagan_layout_type(b_id, lt).await {
                 Ok(_) => (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response(),
@@ -2174,53 +2542,61 @@ async fn dispatch_command_api(
             }
         },
         "get_bagan_podium" => {
-            let b_id = get_i64_val(&payload, &["baganId", "bagan_id", "id"]).unwrap_or(0);
+            let b_id = match required_id(&payload, &["baganId", "bagan_id", "id"]) { Ok(v) => v, Err(r) => return r };
             match db.get_bagan_podium(b_id).await {
                 Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
             }
         },
         "get_repechage_info" => {
-            let b_id = get_i64_val(&payload, &["baganId", "bagan_id", "id"]).unwrap_or(0);
+            let b_id = match required_id(&payload, &["baganId", "bagan_id", "id"]) { Ok(v) => v, Err(r) => return r };
             match db.get_repechage_info(b_id).await {
                 Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
             }
         },
         "generate_repechage_bracket" => {
-            let main_bagan_id = get_i64_val(&payload, &["mainBaganId", "main_bagan_id", "baganId", "bagan_id", "id"]).unwrap_or(0);
+            let main_bagan_id = match required_id(&payload, &["mainBaganId", "main_bagan_id", "baganId", "bagan_id", "id"]) { Ok(v) => v, Err(r) => return r };
             match db.generate_repechage_and_queue(main_bagan_id).await {
                 Ok(v) => {
-                    if let Some(app) = &state.app_handle {
-                        let _ = app.emit("bracket_updated", ());
-                    }
+                    let (pool_opt, db_path_opt) = (db.get_pool_cloned(), db.get_active_db_path_cloned());
+                    drop(db);
+                    perform_match_save_effects(&state, pool_opt, db_path_opt).await;
                     (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response()
                 },
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
             }
         },
         "get_round_robin_data" => {
-            let b_id = get_i64_val(&payload, &["baganId", "bagan_id", "id"]).unwrap_or(0);
+            let b_id = match required_id(&payload, &["baganId", "bagan_id", "id"]) { Ok(v) => v, Err(r) => return r };
             match db.get_round_robin_data(b_id).await {
                 Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
             }
         },
         "create_round_robin_bagan" => {
-            let event_id = get_i64_val(&payload, &["eventId", "event_id"]).unwrap_or(0);
-            let nomor_tanding_id = get_i64_val(&payload, &["nomorTandingId", "nomor_tanding_id", "categoryId", "category_id"]).unwrap_or(0);
+            let event_id = match required_event_id(&payload) { Ok(v) => v, Err(r) => return r };
+            let nomor_tanding_id = match required_id(&payload, &["nomorTandingId", "nomor_tanding_id", "categoryId", "category_id"]) { Ok(v) => v, Err(r) => return r };
             match db.create_round_robin_bagan(event_id, nomor_tanding_id).await {
                 Ok(v) => {
-                    if let Some(app) = &state.app_handle {
-                        let _ = app.emit("bracket_updated", ());
+                    let (pool_opt, db_path_opt) = (db.get_pool_cloned(), db.get_active_db_path_cloned());
+                    drop(db);
+                    if let Some(ref pool) = pool_opt {
+                        let _ = crate::sync::SyncService::queue_category_push(
+                            pool,
+                            db_path_opt.as_ref(),
+                            Some((event_id, nomor_tanding_id)),
+                        )
+                        .await;
                     }
+                    perform_match_save_effects(&state, pool_opt, db_path_opt).await;
                     (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response()
                 },
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
             }
         },
         "get_detail_bagan" => {
-            let b_id = get_i64_val(&payload, &["baganId", "bagan_id", "id"]).unwrap_or(0);
+            let b_id = match required_id(&payload, &["baganId", "bagan_id", "id"]) { Ok(v) => v, Err(r) => return r };
             match db.get_detail_bagan(b_id).await {
                 Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -2253,14 +2629,13 @@ async fn dispatch_command_api(
             };
             match db.update_bagan_details(b_id, nama, matchups).await {
                 Ok(()) => {
-                    if let Some(app) = &state.app_handle {
-                        let _ = app.emit("bracket_updated", ());
+                    let (pool_opt, db_path_opt) = (db.get_pool_cloned(), db.get_active_db_path_cloned());
+                    drop(db);
+                    if let Some(ref pool) = pool_opt {
+                        let cat = crate::sync::SyncService::category_of(pool, b_id).await;
+                        let _ = crate::sync::SyncService::queue_category_push(pool, db_path_opt.as_ref(), cat).await;
                     }
-                    let _ = state.broadcast_tx.send(ArenaMessage {
-                        tatami_pk: 0,
-                        channel: "bracket".into(),
-                        payload: serde_json::json!({ "type": "bracket_updated" }),
-                    });
+                    perform_match_save_effects(&state, pool_opt, db_path_opt).await;
                     (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response()
                 },
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -2284,6 +2659,9 @@ async fn dispatch_command_api(
             match serde_json::from_value::<SaveMatchInput>(payload.get("input").unwrap_or(&payload).clone()) {
                 Ok(inp) => {
                     let (finished_id, finished) = (inp.match_id, inp.selesai);
+                    if let Err(e) = ensure_match_discipline_license(&db, finished_id).await {
+                        return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "status": "error", "message": e }))).into_response();
+                    }
                     let res = db.save_match_result(inp).await;
                     // history: who officiated a finished bout (its tatami team, unless set per bout)
                     if res.is_ok() && finished {
@@ -2293,6 +2671,7 @@ async fn dispatch_command_api(
                     drop(db);
                     match res {
                         Ok(()) => {
+                            invalidate_cache_for_match(&state, pool_opt.as_ref(), finished_id).await;
                             perform_match_save_effects(&state, pool_opt, db_path_opt).await;
                             (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response()
                         },
@@ -2725,18 +3104,18 @@ async fn dispatch_command_api(
         },
         "finish_team_match" => {
             let p_id = get_i64_val(&payload, &["parentMatchId", "parent_match_id"]).unwrap_or(0);
+            if p_id <= 0 {
+                return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "status": "error", "message": "parentMatchId wajib diisi" }))).into_response();
+            }
             let winner = get_str_val(&payload, &["winnerOverride", "winner_override"]);
             let allow_unplayed = payload.get("allowUnplayed").or_else(|| payload.get("allow_unplayed")).and_then(|v| v.as_bool()).unwrap_or(false);
-            match db.finish_team_match(p_id, winner, allow_unplayed).await {
+            let res = db.finish_team_match(p_id, winner, allow_unplayed).await;
+            let (pool_opt, db_path_opt) = (db.get_pool_cloned(), db.get_active_db_path_cloned());
+            drop(db);
+            match res {
                 Ok(_) => {
-                    if let Some(app) = &state.app_handle {
-                        let _ = app.emit("bracket_updated", ());
-                    }
-                    let _ = state.broadcast_tx.send(ArenaMessage {
-                        tatami_pk: 0,
-                        channel: "bracket".into(),
-                        payload: serde_json::json!({ "type": "bracket_updated" }),
-                    });
+                    invalidate_cache_for_match(&state, pool_opt.as_ref(), p_id).await;
+                    perform_match_save_effects(&state, pool_opt, db_path_opt).await;
                     (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response()
                 },
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -2929,7 +3308,7 @@ async fn dispatch_command_api(
             }
         },
         "set_bout_judges" => {
-            let m = get_i64_val(&payload, &["matchId", "match_id"]).unwrap_or(0);
+            let m = match required_id(&payload, &["matchId", "match_id"]) { Ok(v) => v, Err(r) => return r };
             let t = get_i32_val(&payload, &["tatamiNumber", "tatami_number"]).unwrap_or(1);
             let j = get_i64_val(&payload, &["judges"]).unwrap_or(0);
             let kata = payload.get("kata").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -2940,7 +3319,7 @@ async fn dispatch_command_api(
             }
         },
         "reset_bout_panel" => {
-            let m = get_i64_val(&payload, &["matchId", "match_id"]).unwrap_or(0);
+            let m = match required_id(&payload, &["matchId", "match_id"]) { Ok(v) => v, Err(r) => return r };
             match db.reset_bout_panel(m).await {
                 Ok(()) => { let _ = state.broadcast_tx.send(ArenaMessage { tatami_pk: 0, channel: "bracket".into(), payload: serde_json::json!({ "type": "referee_updated" }) }); (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response() },
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -2963,7 +3342,7 @@ async fn dispatch_command_api(
             }
         },
         "delete_wasit" => {
-            let wasit_id = get_i64_val(&payload, &["wasitId", "wasit_id", "id"]).unwrap_or(0);
+            let wasit_id = match required_id(&payload, &["wasitId", "wasit_id", "id"]) { Ok(v) => v, Err(r) => return r };
             match db.delete_wasit(wasit_id).await {
                 Ok(()) => { let _ = state.broadcast_tx.send(ArenaMessage { tatami_pk: 0, channel: "bracket".into(), payload: serde_json::json!({ "type": "referee_updated" }) }); (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response() },
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -2987,14 +3366,14 @@ async fn dispatch_command_api(
             }
         },
         "remove_wasit_tatami" => {
-            let assign_id = get_i64_val(&payload, &["assignmentId", "assignment_id", "id"]).unwrap_or(0);
+            let assign_id = match required_id(&payload, &["assignmentId", "assignment_id", "id"]) { Ok(v) => v, Err(r) => return r };
             match db.remove_wasit_tatami(assign_id).await {
                 Ok(()) => { let _ = state.broadcast_tx.send(ArenaMessage { tatami_pk: 0, channel: "bracket".into(), payload: serde_json::json!({ "type": "referee_updated" }) }); (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response() },
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
             }
         },
         "clear_tatami_panel" => {
-            let tatami_id = get_i64_val(&payload, &["tatamiId", "tatami_id"]).unwrap_or(0);
+            let tatami_id = match required_id(&payload, &["tatamiId", "tatami_id"]) { Ok(v) => v, Err(r) => return r };
             match db.clear_tatami_panel(tatami_id).await {
                 Ok(()) => { let _ = state.broadcast_tx.send(ArenaMessage { tatami_pk: 0, channel: "bracket".into(), payload: serde_json::json!({ "type": "referee_updated" }) }); (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response() },
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
@@ -3052,6 +3431,22 @@ async fn dispatch_command_api(
             match db.get_results_booklet_data(ev_id).await {
                 Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
+            }
+        },
+        "get_berita_acara_config" => {
+            let ev_id = match required_event_id(&payload) { Ok(v) => v, Err(r) => return r };
+            match db.get_berita_acara_config(ev_id).await {
+                Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
+                Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
+            }
+        },
+        "save_berita_acara_config" => {
+            match serde_json::from_value::<BeritaAcaraConfig>(payload.get("input").unwrap_or(&payload).clone()) {
+                Ok(input) => match db.save_berita_acara_config(input).await {
+                    Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
+                    Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
+                },
+                Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "status": "error", "message": format!("Invalid payload: {}", e) }))).into_response(),
             }
         },
         "get_bob_candidates" => {
@@ -3148,15 +3543,22 @@ async fn media_file_api(
             return (StatusCode::FORBIDDEN, "Forbidden").into_response();
         }
         let full_path = media_dir.join(clean_path);
-        if full_path.exists() && full_path.is_file() {
-            if let Ok(bytes) = tokio::fs::read(&full_path).await {
-                let mime = if clean_path.ends_with(".png") {
+        let (Ok(canon_media), Ok(canon_full)) = (media_dir.canonicalize(), full_path.canonicalize()) else {
+            return (StatusCode::NOT_FOUND, "Media not found").into_response();
+        };
+        if !canon_full.starts_with(&canon_media) {
+            return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+        }
+        if canon_full.is_file() {
+            if let Ok(bytes) = tokio::fs::read(&canon_full).await {
+                let lower = clean_path.to_ascii_lowercase();
+                let mime = if lower.ends_with(".png") {
                     "image/png"
-                } else if clean_path.ends_with(".webp") {
+                } else if lower.ends_with(".webp") {
                     "image/webp"
-                } else if clean_path.ends_with(".jpg") || clean_path.ends_with(".jpeg") {
+                } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
                     "image/jpeg"
-                } else if clean_path.ends_with(".svg") {
+                } else if lower.ends_with(".svg") {
                     "image/svg+xml"
                 } else {
                     "application/octet-stream"
@@ -3189,7 +3591,13 @@ async fn save_wasit_api(
 ) -> impl IntoResponse {
     let db = state.db_snapshot().await;
     match db.save_wasit(payload).await {
-        Ok(id) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": id }))).into_response(),
+        Ok(id) => {
+            if let Some(app) = &state.app_handle {
+                let _ = app.emit("referee_updated", ());
+            }
+            let _ = state.broadcast_tx.send(ArenaMessage { tatami_pk: 0, channel: "bracket".into(), payload: serde_json::json!({ "type": "referee_updated" }) });
+            (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": id }))).into_response()
+        }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
     }
 }
@@ -3205,7 +3613,13 @@ async fn delete_wasit_api(
 ) -> impl IntoResponse {
     let db = state.db_snapshot().await;
     match db.delete_wasit(payload.id).await {
-        Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response(),
+        Ok(()) => {
+            if let Some(app) = &state.app_handle {
+                let _ = app.emit("referee_updated", ());
+            }
+            let _ = state.broadcast_tx.send(ArenaMessage { tatami_pk: 0, channel: "bracket".into(), payload: serde_json::json!({ "type": "referee_updated" }) });
+            (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response()
+        }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
     }
 }
@@ -3215,7 +3629,17 @@ async fn tatami_panel_overview_api(
     Path(tatami_id): Path<i64>,
 ) -> impl IntoResponse {
     let db = state.db_snapshot().await;
-    match db.get_tatami_panel_overview(1, tatami_id).await {
+    let event_id = match db.get_pool() {
+        Ok(pool) => sqlx::query_scalar::<_, i64>("SELECT event_id FROM backend_tatami WHERE id = ?")
+            .bind(tatami_id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(0),
+        Err(_) => 0,
+    };
+    match db.get_tatami_panel_overview(event_id, tatami_id).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
     }
@@ -3227,7 +3651,13 @@ async fn assign_wasit_tatami_api(
 ) -> impl IntoResponse {
     let db = state.db_snapshot().await;
     match db.assign_wasit_tatami(payload).await {
-        Ok(id) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": id }))).into_response(),
+        Ok(id) => {
+            if let Some(app) = &state.app_handle {
+                let _ = app.emit("referee_updated", ());
+            }
+            let _ = state.broadcast_tx.send(ArenaMessage { tatami_pk: 0, channel: "bracket".into(), payload: serde_json::json!({ "type": "referee_updated" }) });
+            (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": id }))).into_response()
+        }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
     }
 }
@@ -3238,7 +3668,13 @@ async fn remove_wasit_tatami_api(
 ) -> impl IntoResponse {
     let db = state.db_snapshot().await;
     match db.remove_wasit_tatami(payload.id).await {
-        Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response(),
+        Ok(()) => {
+            if let Some(app) = &state.app_handle {
+                let _ = app.emit("referee_updated", ());
+            }
+            let _ = state.broadcast_tx.send(ArenaMessage { tatami_pk: 0, channel: "bracket".into(), payload: serde_json::json!({ "type": "referee_updated" }) });
+            (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response()
+        }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
     }
 }
@@ -3254,7 +3690,13 @@ async fn clear_tatami_panel_api(
 ) -> impl IntoResponse {
     let db = state.db_snapshot().await;
     match db.clear_tatami_panel(payload.tatami_id).await {
-        Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response(),
+        Ok(()) => {
+            if let Some(app) = &state.app_handle {
+                let _ = app.emit("referee_updated", ());
+            }
+            let _ = state.broadcast_tx.send(ArenaMessage { tatami_pk: 0, channel: "bracket".into(), payload: serde_json::json!({ "type": "referee_updated" }) });
+            (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response()
+        }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
     }
 }
@@ -3265,7 +3707,13 @@ async fn auto_assign_tatami_panel_api(
 ) -> impl IntoResponse {
     let db = state.db_snapshot().await;
     match db.auto_assign_tatami_panel(payload).await {
-        Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response(),
+        Ok(()) => {
+            if let Some(app) = &state.app_handle {
+                let _ = app.emit("referee_updated", ());
+            }
+            let _ = state.broadcast_tx.send(ArenaMessage { tatami_pk: 0, channel: "bracket".into(), payload: serde_json::json!({ "type": "referee_updated" }) });
+            (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response()
+        }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
     }
 }
@@ -3280,15 +3728,39 @@ pub struct ExportHtmlPdfInput {
     pub assets: std::collections::HashMap<String, String>,
 }
 
+fn sanitize_pdf_filename(raw: Option<&str>) -> String {
+    let base = raw.unwrap_or("Buku_Hasil_Turnamen.pdf").trim();
+    let cleaned: String = base
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '))
+        .collect();
+    let cleaned = cleaned.trim().trim_start_matches('.').to_string();
+    let mut name = if cleaned.is_empty() {
+        "Buku_Hasil_Turnamen.pdf".to_string()
+    } else {
+        cleaned
+    };
+    if !name.to_ascii_lowercase().ends_with(".pdf") {
+        name.push_str(".pdf");
+    }
+    name
+}
+
 async fn export_html_to_pdf_api(
     axum::Json(payload): axum::Json<ExportHtmlPdfInput>,
 ) -> impl IntoResponse {
+    if payload.html_content.trim().is_empty() {
+        return (StatusCode::BAD_REQUEST, "html_content wajib diisi").into_response();
+    }
+    if payload.assets.len() > 2000 {
+        return (StatusCode::BAD_REQUEST, "Terlalu banyak aset gambar (maksimal 2000)").into_response();
+    }
     let pdf_path = crate::pdf_export::temp_pdf_path();
     match crate::pdf_export::render_html_to_pdf(&payload.html_content, &payload.assets, &pdf_path).await {
         Ok(()) => {
             let pdf_bytes = std::fs::read(&pdf_path).unwrap_or_default();
             let _ = std::fs::remove_file(&pdf_path);
-            let fname = payload.filename.unwrap_or_else(|| "Buku_Hasil_Turnamen.pdf".to_string());
+            let fname = sanitize_pdf_filename(payload.filename.as_deref());
             (
                 StatusCode::OK,
                 [
@@ -3423,6 +3895,31 @@ pub fn is_kata_name(name: Option<&str>) -> bool {
         .any(|w| w == "KATA")
 }
 
+pub fn announce_tatami_displaced(
+    app: Option<&tauri::AppHandle>,
+    bcast: &broadcast::Sender<ArenaMessage>,
+    tatami: i64,
+    previous_owner_id: &str,
+    new_owner_id: &str,
+    new_owner_label: &str,
+) {
+    let payload = serde_json::json!({
+        "type": "tatami_displaced",
+        "tatami": tatami,
+        "previousOwnerId": previous_owner_id,
+        "newOwnerId": new_owner_id,
+        "newOwnerLabel": new_owner_label,
+    });
+    if let Some(app) = app {
+        let _ = app.emit("tatami_displaced", &payload);
+    }
+    let _ = bcast.send(ArenaMessage {
+        tatami_pk: tatami,
+        channel: "admin-control".into(),
+        payload,
+    });
+}
+
 /// A tatami no longer runs a match: every window and LAN device drops its LIVE badge, the
 /// cached live state is replaced, and (when stopped from the Tatami channel) the control
 /// panel still holding that tatami is told to close.
@@ -3446,18 +3943,21 @@ pub async fn announce_tatami_cleared(
         crate::tatami_claim::clear(tatami);
     }
     if let Some(app) = app {
-        let _ = app.emit("tatami_live_state", &close_payload);
+        let mut ipc_payload = close_payload.clone();
+        if let Some(obj) = ipc_payload.as_object_mut() {
+            obj.insert("_from_ws".into(), serde_json::json!(true));
+        }
+        let _ = app.emit("tatami_live_state", &ipc_payload);
         let _ = app.emit("bracket_updated", serde_json::json!({ "type": "bracket_updated" }));
         if stopped {
             let _ = app.emit("tatami_stopped", serde_json::json!({ "tatami": tatami }));
         }
-    } else {
-        let _ = bcast.send(ArenaMessage {
-            tatami_pk: 0,
-            channel: "bracket".into(),
-            payload: serde_json::json!({ "type": "tatami_live_state", "payload": close_payload }),
-        });
     }
+    let _ = bcast.send(ArenaMessage {
+        tatami_pk: 0,
+        channel: "bracket".into(),
+        payload: serde_json::json!({ "type": "tatami_live_state", "payload": close_payload }),
+    });
     let _ = bcast.send(ArenaMessage {
         tatami_pk: 0,
         channel: "bracket".into(),
@@ -3505,15 +4005,18 @@ pub async fn announce_database_switched(
             "resetCache": true
         });
         if let Some(app) = app {
-            let _ = app.emit("tatami_live_state", &close_payload);
+            let mut ipc_payload = close_payload.clone();
+            if let Some(obj) = ipc_payload.as_object_mut() {
+                obj.insert("_from_ws".into(), serde_json::json!(true));
+            }
+            let _ = app.emit("tatami_live_state", &ipc_payload);
             let _ = app.emit("tatami_stopped", serde_json::json!({ "tatami": tatami }));
-        } else {
-            let _ = bcast.send(ArenaMessage {
-                tatami_pk: 0,
-                channel: "bracket".into(),
-                payload: serde_json::json!({ "type": "tatami_live_state", "payload": close_payload }),
-            });
         }
+        let _ = bcast.send(ArenaMessage {
+            tatami_pk: 0,
+            channel: "bracket".into(),
+            payload: serde_json::json!({ "type": "tatami_live_state", "payload": close_payload }),
+        });
         let _ = bcast.send(ArenaMessage {
             tatami_pk: tatami,
             channel: "admin-control".into(),
@@ -3522,9 +4025,15 @@ pub async fn announce_database_switched(
     }
 
     if let Some(app) = app {
+        let _ = app.emit("database_switched", serde_json::json!({ "type": "database_switched" }));
         let _ = app.emit("bracket_updated", serde_json::json!({ "type": "bracket_updated" }));
         let _ = app.emit("sync_queue_changed", ());
     }
+    let _ = bcast.send(ArenaMessage {
+        tatami_pk: 0,
+        channel: "bracket".into(),
+        payload: serde_json::json!({ "type": "database_switched" }),
+    });
     let _ = bcast.send(ArenaMessage {
         tatami_pk: 0,
         channel: "bracket".into(),
@@ -3624,7 +4133,13 @@ async fn static_cache_headers(req: axum::extract::Request, next: axum::middlewar
     if path.starts_with("/api/") || path.starts_with("/ws/") || path.starts_with("/media/") {
         return res;
     }
-    let value = if path.starts_with("/_app/immutable/") {
+    let is_html = res
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|ct| ct.to_ascii_lowercase().starts_with("text/html"))
+        .unwrap_or(false);
+    let value = if path.starts_with("/_app/immutable/") && res.status().is_success() && !is_html {
         "public, max-age=31536000, immutable"
     } else {
         "no-cache"
@@ -3635,9 +4150,62 @@ async fn static_cache_headers(req: axum::extract::Request, next: axum::middlewar
     res
 }
 
+fn extract_pin_query(query: Option<&str>) -> Option<String> {
+    let q = query?;
+    for pair in q.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == "pin" {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
+}
+
+async fn venue_pin_middleware(req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    let Some(expected) = get_venue_pin() else {
+        return next.run(req).await;
+    };
+    let path = req.uri().path();
+    let is_protected = (path.starts_with("/api/") || path.starts_with("/ws/"))
+        && path != "/api/health"
+        && path != "/api/network-info";
+    if !is_protected {
+        return next.run(req).await;
+    }
+    let header_pin = req
+        .headers()
+        .get("x-venue-pin")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let query_pin = extract_pin_query(req.uri().query());
+    let provided = header_pin.or(query_pin).unwrap_or_default();
+    let matches = provided.len() == expected.len()
+        && provided
+            .as_bytes()
+            .iter()
+            .zip(expected.as_bytes())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0;
+    if !matches {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "status": "error",
+                "code": "venue_pin_required",
+                "message": "PIN Venue diperlukan atau tidak sesuai."
+            })),
+        )
+            .into_response();
+    }
+    next.run(req).await
+}
+
 pub fn create_router(state: Arc<AppState>) -> Router {
     let cors = CorsLayer::new()
-        .allow_origin(Any)
+        .allow_origin(AllowOrigin::predicate(|origin, _| {
+            is_allowed_lan_origin(origin.to_str().unwrap_or(""))
+        }))
         .allow_methods(Any)
         .allow_headers(Any);
 
@@ -3756,7 +4324,10 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/api/bob/candidates/:event_id", get(get_bob_candidates_api))
         .route("/api/bob/create", post(create_bob_bagan_api))
         // Universal RPC Dispatcher
-        .route("/api/command/:cmd", post(dispatch_command_api))
+        .route(
+            "/api/command/:cmd",
+            post(dispatch_command_api).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
         // Static and WebSocket
         .route("/media/*file_path", get(media_file_api))
         .route("/ws/:channel/:tatami_pk", get(ws_handler));
@@ -3789,6 +4360,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
     }
 
     router
+        .layer(axum::middleware::from_fn(venue_pin_middleware))
         .layer(axum::middleware::from_fn(static_cache_headers))
         .layer(cors)
         .layer(TraceLayer::new_for_http())

@@ -8,23 +8,49 @@
 use base64::Engine;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Edge gets this long to print; a hung Edge is killed instead of blocking forever.
 const EDGE_TIMEOUT_SECS: u64 = 300;
+static JOB_COUNTER: AtomicU64 = AtomicU64::new(1);
+static PDF_SEMAPHORE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
-fn edge_exe() -> Result<&'static str, String> {
-    [
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-    ]
-    .into_iter()
-    .find(|p| Path::new(p).exists())
-    .ok_or_else(|| "Microsoft Edge tidak ditemukan di sistem ini untuk rendering PDF.".to_string())
+fn edge_exe() -> Result<PathBuf, String> {
+    let mut candidates: Vec<PathBuf> = vec![
+        PathBuf::from(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+        PathBuf::from(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
+        PathBuf::from(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+        PathBuf::from(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
+    ];
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        let base = PathBuf::from(local_app);
+        candidates.push(base.join(r"Microsoft\Edge\Application\msedge.exe"));
+        candidates.push(base.join(r"Google\Chrome\Application\chrome.exe"));
+    }
+    candidates
+        .into_iter()
+        .find(|p| p.exists())
+        .ok_or_else(|| "Microsoft Edge / Google Chrome tidak ditemukan di sistem ini untuk rendering PDF.".to_string())
 }
 
-/// Only plain file names inside the job folder (no paths, no "..").
+fn percent_encode_file_url(path: &Path) -> String {
+    let slash_path = path.to_string_lossy().replace('\\', "/");
+    let mut out = String::from("file:///");
+    for (idx, b) in slash_path.bytes().enumerate() {
+        let keep_colon = idx == 1 && b == b':';
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/') || keep_colon {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+/// Only plain file names inside the job folder (no paths, no "..", no leading dot).
 fn safe_asset_name(name: &str) -> Option<&str> {
     let ok = !name.is_empty()
+        && !name.starts_with('.')
         && name.len() <= 64
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
         && !name.contains("..");
@@ -39,28 +65,48 @@ fn decode_data_url(data_url: &str) -> Option<Vec<u8>> {
 /// Renders `html` (+ its assets) to a PDF at `target`. Uses its own temp folder and its own Edge
 /// profile, so an Edge window the user has open never makes the headless print wait.
 pub async fn render_html_to_pdf(html: &str, assets: &HashMap<String, String>, target: &Path) -> Result<(), String> {
+    let _permit = PDF_SEMAPHORE
+        .acquire()
+        .await
+        .map_err(|e| format!("Gagal memperoleh antrean PDF: {}", e))?;
     let edge = edge_exe()?;
+    let seq = JOB_COUNTER.fetch_add(1, Ordering::Relaxed);
     let job = std::env::temp_dir().join(format!(
-        "ambrilindo_pdf_{}_{}",
+        "ambrilindo_pdf_{}_{}_{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis(),
+        seq
     ));
     let asset_dir = job.join("assets");
-    std::fs::create_dir_all(&asset_dir).map_err(|e| format!("Gagal membuat folder sementara: {}", e))?;
-    let result = async {
-        for (name, data) in assets {
-            let (Some(name), Some(bytes)) = (safe_asset_name(name), decode_data_url(data)) else { continue };
-            std::fs::write(asset_dir.join(name), bytes).map_err(|e| format!("Gagal menulis gambar sementara: {}", e))?;
+    let html_owned = html.to_string();
+    let decoded_assets: Vec<(String, Vec<u8>)> = assets
+        .iter()
+        .filter_map(|(k, v)| Some((safe_asset_name(k)?.to_string(), decode_data_url(v)?)))
+        .collect();
+    let html_path = job.join("index.html");
+    let asset_dir_clone = asset_dir.clone();
+    let html_path_clone = html_path.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        std::fs::create_dir_all(&asset_dir_clone)
+            .map_err(|e| format!("Gagal membuat folder sementara: {}", e))?;
+        for (name, bytes) in decoded_assets {
+            std::fs::write(asset_dir_clone.join(name), bytes)
+                .map_err(|e| format!("Gagal menulis gambar sementara: {}", e))?;
         }
-        let html_path = job.join("index.html");
-        std::fs::write(&html_path, html).map_err(|e| format!("Gagal menulis temporary HTML: {}", e))?;
+        std::fs::write(&html_path_clone, html_owned)
+            .map_err(|e| format!("Gagal menulis temporary HTML: {}", e))?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Task persiapan PDF gagal: {}", e))??;
 
+    let result = async {
         // Edge prints into the job folder (a plain temp path it can always write); the app then
         // copies the PDF to the chosen place, so a refused or locked target gives a real error
         // (access denied, file open in a viewer, protected folder) instead of a silent no-PDF.
         let job_pdf = job.join("out.pdf");
-        let file_url = format!("file:///{}", html_path.to_string_lossy().replace('\\', "/"));
-        let mut cmd = tokio::process::Command::new(edge);
+        let file_url = percent_encode_file_url(&html_path);
+        let mut cmd = tokio::process::Command::new(&edge);
         cmd.arg("--headless")
             .arg("--disable-gpu")
             .arg("--no-first-run")
@@ -95,7 +141,8 @@ pub async fn render_html_to_pdf(html: &str, assets: &HashMap<String, String>, ta
             String::from_utf8_lossy(&output.stderr),
             String::from_utf8_lossy(&output.stdout)
         );
-        let _ = std::fs::write(job.join("edge_log.txt"), &log);
+        let log_path = job.join("edge_log.txt");
+        let _ = tokio::fs::write(&log_path, &log).await;
         if !job_pdf.exists() {
             let tail: String = String::from_utf8_lossy(&output.stderr).lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | ");
             return Err(format!(
@@ -105,32 +152,44 @@ pub async fn render_html_to_pdf(html: &str, assets: &HashMap<String, String>, ta
                 job.to_string_lossy()
             ));
         }
-        if let Some(parent) = target.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        std::fs::copy(&job_pdf, target).map_err(|e| {
-            format!(
-                "PDF sudah dibuat, tetapi gagal disalin ke {}: {}. Tutup file PDF itu bila sedang terbuka, atau pilih folder lain.",
-                target.to_string_lossy(),
-                e
-            )
-        })?;
+        let target_buf = target.to_path_buf();
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            if let Some(parent) = target_buf.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            std::fs::copy(&job_pdf, &target_buf).map_err(|e| {
+                format!(
+                    "PDF sudah dibuat, tetapi gagal disalin ke {}: {}. Tutup file PDF itu bila sedang terbuka, atau pilih folder lain.",
+                    target_buf.to_string_lossy(),
+                    e
+                )
+            })?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| format!("Task salin PDF gagal: {}", e))??;
         Ok(())
     }
     .await;
     // Keep the job folder when Edge made nothing, so the run can be checked; else clean up.
     let keep = matches!(&result, Err(e) if e.contains("File kerja disimpan"));
     if !keep {
-        let _ = std::fs::remove_dir_all(&job);
+        let job_cleanup = job.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = std::fs::remove_dir_all(&job_cleanup);
+        })
+        .await;
     }
     result
 }
 
 /// A temp PDF path for the LAN API (the bytes go back over HTTP).
 pub fn temp_pdf_path() -> PathBuf {
+    let seq = JOB_COUNTER.fetch_add(1, Ordering::Relaxed);
     std::env::temp_dir().join(format!(
-        "ambrilindo_api_booklet_{}.pdf",
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()
+        "ambrilindo_api_booklet_{}_{}.pdf",
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis(),
+        seq
     ))
 }
 
@@ -141,10 +200,22 @@ mod tests {
     #[test]
     fn asset_names_stay_inside_the_job_folder() {
         assert_eq!(safe_asset_name("img_3.png"), Some("img_3.png"));
+        assert_eq!(safe_asset_name(".hidden.png"), None);
         assert_eq!(safe_asset_name("../x.png"), None);
         assert_eq!(safe_asset_name("a/b.png"), None);
         assert_eq!(safe_asset_name("C:\\x.png"), None);
         assert_eq!(safe_asset_name(""), None);
+    }
+
+    #[test]
+    fn file_url_percent_encodes_special_chars() {
+        let p = Path::new(r"C:\Temp\my folder\file #1?.html");
+        assert_eq!(percent_encode_file_url(p), "file:///C:/Temp/my%20folder/file%20%231%3F.html");
+    }
+
+    #[test]
+    fn temp_pdf_paths_are_unique() {
+        assert_ne!(temp_pdf_path(), temp_pdf_path());
     }
 
     /// Real Edge print with one image asset (Windows with Edge only; run with --ignored).

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
-  import { invoke } from "@tauri-apps/api/core";
+  import { invoke, isClientMode } from "$lib/api_client";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import type {
     EventItem,
@@ -165,6 +165,7 @@
   }
 
   async function loadAllSyncData() {
+    if (isClientMode()) return;
     if (!eventId) return;
     try {
       const cfg = await invoke<SyncConfig>("get_sync_config");
@@ -232,6 +233,7 @@
   });
 
   onMount(async () => {
+    if (isClientMode()) return;
     unlistenSync = await listen<{ retry_at?: number } | null>("sync_queue_changed", (e) => {
       if (e.payload && typeof e.payload.retry_at === "number") retryAt = e.payload.retry_at;
       scheduleReload();
@@ -240,7 +242,7 @@
 
   // First load, and again when the event or the filter changes.
   $effect(() => {
-    if (eventId && statusFilter) loadAllSyncData();
+    if (!isClientMode() && eventId && statusFilter) loadAllSyncData();
   });
 
   async function handleToggleAutoSend() {
@@ -563,6 +565,14 @@
 </script>
 
 <div class="h-full flex flex-col p-6 overflow-y-auto select-none bg-[#14161b] text-zinc-200 font-sans scrollbar-thin">
+  {#if isClientMode()}
+    <div class="max-w-xl mx-auto my-auto bg-[#181a20] border border-white/[0.08] rounded-2xl p-6 text-center space-y-2">
+      <h2 class="text-lg font-black text-white uppercase tracking-tight">Sinkronisasi Web (Host Only)</h2>
+      <p class="text-xs text-zinc-400 leading-relaxed">
+        Pengaturan sinkronisasi web hanya tersedia di laptop Host / Solo.
+      </p>
+    </div>
+  {:else}
   <!-- Header -->
   <div class="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-white/[0.08] gap-4 shrink-0">
     <div class="min-w-0">
@@ -965,6 +975,7 @@
       </tbody>
     </table>
   </div>
+  {/if}
 </div>
 
 <!-- ================= MODALS ================= -->

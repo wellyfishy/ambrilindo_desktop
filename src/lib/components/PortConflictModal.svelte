@@ -9,6 +9,8 @@
   let { errorMessage, isRetrying, onRetry, onClose }: Props = $props();
 </script>
 
+<svelte:window onkeydown={(e) => { if (e.key === "Escape" && !isRetrying) onClose(); }} />
+
 <div class="fixed inset-0 bg-black/90 backdrop-blur-md z-50 flex items-center justify-center p-4 select-none font-sans">
   <div class="bg-[#181a20] border border-red-500/30 rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-4 animate-in zoom-in-95 duration-150">
     <div class="flex items-start space-x-3.5">
@@ -48,7 +50,7 @@
         Abaikan Sementara
       </button>
       <button
-        onclick={onRetry}
+        onclick={() => onRetry()}
         disabled={isRetrying}
         class="px-5 py-2 bg-red-600 hover:bg-red-500 text-white font-bold text-xs rounded-xl shadow transition active:scale-95 disabled:opacity-50"
       >

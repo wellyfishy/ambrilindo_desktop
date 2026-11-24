@@ -134,6 +134,7 @@
   let isJumpMenuOpen = $state(false);
   let isExportingPdf = $state(false);
   let exportSuccessMessage = $state<string | null>(null);
+  let exportErrorMessage = $state<string | null>(null);
 
   // Editable local overrides for sign-off & header
   let editableOrganisasi = $state("FEDERASI OLAHRAGA KARATE-DO INDONESIA KALIMANTAN TIMUR");
@@ -624,7 +625,8 @@ ${inlinedCss}
       }
     } catch (err: any) {
       console.error("Gagal export PDF:", err);
-      alert("Gagal menyimpan PDF: " + (err?.message || err));
+      exportErrorMessage = "Gagal menyimpan PDF: " + (err?.message || err);
+      setTimeout(() => { exportErrorMessage = null; }, 8000);
     } finally {
       isExportingPdf = false;
     }
@@ -878,6 +880,14 @@ ${inlinedCss}
       <button type="button" onclick={() => (exportSuccessMessage = null)} class="text-emerald-400 hover:text-white cursor-pointer">✕</button>
     </div>
   {/if}
+  {#if exportErrorMessage}
+    <div class="no-print bg-rose-950/90 border-b border-rose-500/40 px-4 py-2 flex items-center justify-between text-xs text-rose-200 shadow-md">
+      <div class="flex items-center space-x-2">
+        <span class="font-bold">{exportErrorMessage}</span>
+      </div>
+      <button type="button" onclick={() => (exportErrorMessage = null)} class="text-rose-400 hover:text-white cursor-pointer">✕</button>
+    </div>
+  {/if}
 
 
   <!-- ================= IN-APP DOCUMENT WORKSPACE CANVAS ================= -->
@@ -985,32 +995,6 @@ ${inlinedCss}
                 />
               </div>
             </section>
-            {/if}
-
-            
-<!-- ================= HALAMAN 4: SAMPUL PENUTUP (replaces the old closing sheet; same design as the front cover) ================= -->
-            {#if cover.penutupEnabled && mode === "hasil"}
-              <section id="page-back-cover" class="booklet-page booklet-page-cover">
-                <div class="no-print max-w-[297mm] mx-auto mb-2 flex items-center justify-between px-1 text-[11px] font-mono text-zinc-400">
-                  <span class="inline-flex items-center px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20 font-bold">
-                    SAMPUL 16:9 (297 × 167 mm)
-                  </span>
-                  <span class="text-zinc-500">Halaman 4 • Sampul penutup</span>
-                </div>
-                <div class="paper-sheet paper-sheet-cover">
-                  <ResultCoverSheet
-                    federasi={coverText.federasi}
-                    badge={coverText.badge}
-                    judul={coverText.penutupJudul}
-                    namaEvent={coverText.namaEvent}
-                    tempat={coverText.penutupPesan}
-                    tanggal={coverText.tanggal}
-                    showSupportedBy={cover.showSupportedBy}
-                    logoUrl={coverLogoUrl}
-                    backgroundUrl={cover.customBackground}
-                  />
-                </div>
-              </section>
             {/if}
 
           </div>
@@ -1132,6 +1116,31 @@ ${inlinedCss}
               {/each}
             {/if}
           </div>
+        {/if}
+
+        <!-- ================= SAMPUL PENUTUP (at the very end of the booklet) ================= -->
+        {#if cover.penutupEnabled && mode === "hasil" && (viewFilter === "all" || viewFilter === "portrait")}
+          <section id="page-back-cover" class="booklet-page booklet-page-cover" style="break-after: auto; page-break-after: auto;">
+            <div class="no-print max-w-[297mm] mx-auto mb-2 flex items-center justify-between px-1 text-[11px] font-mono text-zinc-400">
+              <span class="inline-flex items-center px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20 font-bold">
+                SAMPUL 16:9 (297 × 167 mm)
+              </span>
+              <span class="text-zinc-500">Sampul penutup</span>
+            </div>
+            <div class="paper-sheet paper-sheet-cover">
+              <ResultCoverSheet
+                federasi={coverText.federasi}
+                badge={coverText.badge}
+                judul={coverText.penutupJudul}
+                namaEvent={coverText.namaEvent}
+                tempat={coverText.penutupPesan}
+                tanggal={coverText.tanggal}
+                showSupportedBy={cover.showSupportedBy}
+                logoUrl={coverLogoUrl}
+                backgroundUrl={cover.customBackground}
+              />
+            </div>
+          </section>
         {/if}
 
       </main>

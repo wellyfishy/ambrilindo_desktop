@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
-  import { invoke } from "$lib/api_client";
+  import { invoke, isHostUi } from "$lib/api_client";
   import type { NetworkInfo } from "$lib/types";
 
   interface Props {
@@ -60,8 +60,31 @@
     if (pollInterval) clearInterval(pollInterval);
   });
 
+  let venuePin = $state<string | null>(null);
+  let isTogglingPin = $state(false);
+
+  async function refreshVenuePin() {
+    if (isHostUi()) {
+      try {
+        venuePin = await invoke<string | null>("get_venue_pin");
+      } catch (_) {}
+    }
+  }
+
+  async function toggleVenuePin(enable: boolean) {
+    if (!isHostUi() || isTogglingPin) return;
+    isTogglingPin = true;
+    try {
+      venuePin = await invoke<string | null>("set_venue_pin", { enabled: enable, customPin: null });
+    } catch (err: any) {
+      actionError = "Gagal mengatur PIN Venue: " + (err?.message || err);
+    } finally {
+      isTogglingPin = false;
+    }
+  }
+
   async function handleOpenModal() {
-    await checkServerStatus();
+    await Promise.all([checkServerStatus(), refreshVenuePin()]);
     showModal = true;
   }
 
@@ -94,33 +117,38 @@
     }
   }
 
-  async function handleStopServer() {
-    const confirmStop = confirm(
-      "Apakah Anda yakin ingin mematikan server arena?\n\nSemua perangkat tablet juri, wasit VR, dan layar scoreboard yang terhubung ke laptop ini akan terputus."
-    );
-    if (!confirmStop) return;
+  let confirmStop = $state(false);
+  let actionError = $state<string | null>(null);
 
+  async function handleStopServer() {
+    if (!confirmStop) {
+      confirmStop = true;
+      return;
+    }
+    actionError = null;
     isStopping = true;
     try {
       await invoke("stop_arena_server");
       isServerRunning = false;
+      confirmStop = false;
       showModal = false;
       onServerStopped();
     } catch (err: any) {
-      alert("Gagal mematikan server: " + (err?.message || err));
+      actionError = "Gagal mematikan server: " + (err?.message || err);
     } finally {
       isStopping = false;
     }
   }
 
   async function handleStartServer() {
+    actionError = null;
     isStarting = true;
     try {
       const info = await invoke<NetworkInfo>("start_arena_server", { selectedIp: null });
       networkInfo = info;
       isServerRunning = true;
     } catch (err: any) {
-      alert("Gagal menyalakan server: " + (err?.message || err));
+      actionError = "Gagal menyalakan server: " + (err?.message || err);
     } finally {
       isStarting = false;
     }
@@ -345,6 +373,53 @@
             </div>
           {/if}
 
+          <!-- Optional Venue PIN -->
+          {#if isHostUi()}
+            <div class="pt-3 border-t border-white/[0.08] mt-4">
+              <div class="bg-[#181a22] border border-white/[0.08] p-3 rounded-xl flex items-center justify-between gap-3">
+                <div>
+                  <span class="text-xs font-bold text-white block">PIN Venue (Opsional)</span>
+                  <span class="text-[10px] text-zinc-400 block mt-0.5">
+                    {#if venuePin}
+                      Aktif — PIN: <span class="font-mono font-bold text-amber-300 select-all">{venuePin}</span> (otomatis tersemat di QR)
+                    {:else}
+                      Mati — semua perangkat di Wi-Fi lokal bisa langsung terhubung
+                    {/if}
+                  </span>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  {#if venuePin}
+                    <button
+                      type="button"
+                      onclick={() => toggleVenuePin(true)}
+                      disabled={isTogglingPin}
+                      class="px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-zinc-200 font-semibold text-[11px] transition cursor-pointer disabled:opacity-50"
+                    >
+                      Acak Ulang
+                    </button>
+                    <button
+                      type="button"
+                      onclick={() => toggleVenuePin(false)}
+                      disabled={isTogglingPin}
+                      class="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 font-semibold text-[11px] transition cursor-pointer disabled:opacity-50"
+                    >
+                      Matikan
+                    </button>
+                  {:else}
+                    <button
+                      type="button"
+                      onclick={() => toggleVenuePin(true)}
+                      disabled={isTogglingPin}
+                      class="px-3 py-1.5 rounded-lg bg-white text-black hover:bg-zinc-200 font-bold text-[11px] transition cursor-pointer disabled:opacity-50"
+                    >
+                      Aktifkan PIN
+                    </button>
+                  {/if}
+                </div>
+              </div>
+            </div>
+          {/if}
+
           <!-- Danger Section: Stop Server -->
           <div class="pt-3 border-t border-white/[0.08] mt-4">
             <div class="bg-rose-500/10 border border-rose-500/25 p-3 rounded-xl flex items-center justify-between gap-3">
@@ -354,15 +429,39 @@
                   Melepaskan port 8000 &amp; memutuskan koneksi perangkat lapangan
                 </span>
               </div>
-              <button
-                type="button"
-                onclick={handleStopServer}
-                disabled={isStopping}
-                class="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 active:scale-95 text-white font-bold text-xs shadow-md transition cursor-pointer shrink-0 disabled:opacity-50"
-              >
-                {isStopping ? "Mematikan..." : "Matikan Server"}
-              </button>
+              {#if confirmStop}
+                <div class="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onclick={() => (confirmStop = false)}
+                    disabled={isStopping}
+                    class="px-3 py-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300 font-semibold text-xs transition cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="button"
+                    onclick={handleStopServer}
+                    disabled={isStopping}
+                    class="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 active:scale-95 text-white font-bold text-xs shadow-md transition cursor-pointer disabled:opacity-50"
+                  >
+                    {isStopping ? "Mematikan..." : "Ya, Matikan"}
+                  </button>
+                </div>
+              {:else}
+                <button
+                  type="button"
+                  onclick={handleStopServer}
+                  disabled={isStopping}
+                  class="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 active:scale-95 text-white font-bold text-xs shadow-md transition cursor-pointer shrink-0 disabled:opacity-50"
+                >
+                  Matikan Server
+                </button>
+              {/if}
             </div>
+            {#if actionError}
+              <p class="mt-2 text-xs text-rose-400">{actionError}</p>
+            {/if}
           </div>
 
         {:else}

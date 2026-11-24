@@ -1,50 +1,8 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import type { AppMode } from "./types";
+import { connectionState, servedByHost, type AppConnectionState } from "./connectionState.svelte";
 
-export interface AppConnectionState {
-  mode: AppMode;
-  hostUrl: string;
-}
-
-function getInitialMode(): AppMode {
-  if (typeof window !== "undefined" && window.sessionStorage) {
-    const saved = window.sessionStorage.getItem("ambrilindo_app_mode");
-    if (saved === "client" || saved === "host" || saved === "solo") {
-      return saved as AppMode;
-    }
-  }
-  return "solo";
-}
-
-/**
- * A browser device (tablet, TV) that opened this page from the host itself, e.g.
- * http://192.168.1.5:8000/scoreboard: the host is wherever the page came from.
- * (Port 1420 is the Vite dev server, which has no API.)
- */
-function servedByHost(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    !(window as any).__TAURI_INTERNALS__ &&
-    /^https?:$/.test(window.location.protocol) &&
-    window.location.port !== "1420"
-  );
-}
-
-function getInitialHostUrl(): string {
-  // Never a saved address here: the portal page used to store http://127.0.0.1:8000,
-  // which on a tablet is the tablet itself (every request failed, "menyambung ulang").
-  if (servedByHost()) return window.location.origin;
-  if (typeof window !== "undefined" && window.sessionStorage) {
-    const saved = window.sessionStorage.getItem("ambrilindo_host_url");
-    if (saved) return saved;
-  }
-  return "http://127.0.0.1:8000";
-}
-
-export const connectionState: AppConnectionState = {
-  mode: getInitialMode(),
-  hostUrl: getInitialHostUrl(),
-};
+export { connectionState, type AppConnectionState };
 
 export function setConnectionConfig(mode: AppMode, hostUrl?: string) {
   connectionState.mode = mode;
@@ -105,6 +63,7 @@ const LOCAL_WINDOW_COMMANDS = new Set([
   "close_scoreboard",
   "get_available_monitors",
   "get_running_scoreboards",
+  "play_buzzer",
   // "Simpan PDF": the save dialog and Edge run on this computer, not on the host
   "choose_pdf_save_path",
   "export_html_to_pdf",
@@ -139,30 +98,70 @@ export async function apiCall<T = any>(
   }
 
   // Operator tambahan with the desktop app: window/monitor commands run locally.
+  // Note: notify_match_running is deferred until ControlPanelView claims the tatami.
   if (hasTauri() && LOCAL_WINDOW_COMMANDS.has(command)) {
-    if (command === "open_control_panel_window" && Number(args?.matchId) > 0) {
-      // The host's DB records which match runs on which tatami.
-      await remoteCall("notify_match_running", { matchId: args.matchId, tatami: args.tatami });
-    }
     return await tauriInvoke<T>(command, { ...args, hostUrl: getHostBaseUrl() });
   }
 
   return remoteCall<T>(command, args);
 }
 
-/** Calls the host's universal RPC dispatcher over HTTP. */
+/** Reads the optional Venue PIN (from `?pin=` URL query or sessionStorage). */
+export function getVenuePin(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const fromUrl = params.get("pin")?.trim();
+    if (fromUrl) {
+      window.sessionStorage?.setItem("ambrilindo_venue_pin", fromUrl);
+      return fromUrl;
+    }
+    return window.sessionStorage?.getItem("ambrilindo_venue_pin") || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setVenuePin(pin: string | null) {
+  if (typeof window === "undefined" || !window.sessionStorage) return;
+  if (pin && pin.trim()) {
+    window.sessionStorage.setItem("ambrilindo_venue_pin", pin.trim());
+  } else {
+    window.sessionStorage.removeItem("ambrilindo_venue_pin");
+  }
+}
+
+/** Calls the host's universal RPC dispatcher over HTTP with a 15-second timeout. */
 async function remoteCall<T = any>(command: string, args: Record<string, any> = {}): Promise<T> {
   const base = getHostBaseUrl();
   const url = `${base}/api/command/${command}`;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 15000);
+  const pin = getVenuePin();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+  };
+  if (pin) {
+    headers["X-Venue-Pin"] = pin;
+  }
 
-  const res = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-    },
-    body: JSON.stringify(args || {}),
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(args || {}),
+      signal: ctrl.signal,
+    });
+  } catch (err: any) {
+    if (err?.name === "AbortError") {
+      throw new Error(`Permintaan ke host timeout (15 dtk): ${command}`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 
   if (!res.ok) {
     let errMsg = `HTTP ${res.status}: ${res.statusText}`;

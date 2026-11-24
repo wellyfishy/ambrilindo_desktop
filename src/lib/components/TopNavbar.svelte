@@ -23,7 +23,7 @@
       onShowToast(`Cadangan database berhasil dibuat: ${filename}`);
     } catch (err: any) {
       const msg = typeof err === "string" ? err : err?.message || "Gagal mencadangkan database.";
-      alert(msg);
+      onShowToast(msg);
     } finally {
       isBackingUp = false;
     }

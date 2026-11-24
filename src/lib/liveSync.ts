@@ -1,6 +1,8 @@
 import { emit as tauriEmit, listen as tauriListen } from "@tauri-apps/api/event";
 import type { TatamiItem } from "./types";
-import { getConnectionConfig, getHostBaseUrl, isHostUi } from "./api_client";
+import { getConnectionConfig, getHostBaseUrl, getVenuePin, isHostUi } from "./api_client";
+import { clearMediaLogoCache } from "./media_helper";
+import { setDraftDbScope } from "./liveDraft";
 
 export interface TatamiLiveMatchPayload {
   tatami: number;
@@ -37,8 +39,21 @@ let liveBroadcastChannel: BroadcastChannel | null = null;
 let wsClient: WebSocket | null = null;
 let wsReconnectTimer: any = null;
 let currentHostUrl: string = "";
+let wsConnectedHostUrl: string = "";
 let isInitialized = false;
 let lastBroadcastPayload: TatamiLiveMatchPayload | null = null;
+
+function handleDatabaseSwitched() {
+  activeLiveTatamis = {};
+  for (const k of Object.keys(closedOnTatami)) {
+    delete closedOnTatami[Number(k)];
+  }
+  clearMediaLogoCache();
+  setDraftDbScope("");
+  notifyListeners();
+  notifyBracketListeners();
+  notifyRefereeListeners();
+}
 
 type LiveStateListener = (activeTatamis: Record<number, TatamiLiveMatchPayload>) => void;
 const listeners = new Set<LiveStateListener>();
@@ -175,9 +190,19 @@ export function initLiveSync(hostUrl?: string) {
     tauriListen("tatami_live_state", (event: any) => {
       applyLiveMatchPayload(event.payload);
     }).catch(() => {});
+    tauriListen("database_switched", () => {
+      handleDatabaseSwitched();
+    }).catch(() => {});
   }
 
-  // 3. Connect / Reconnect LAN WebSocket to Axum Server
+  // 3. Connect / Reconnect LAN WebSocket to Axum Server (close old socket if host URL changed)
+  if (wsClient && wsConnectedHostUrl && wsConnectedHostUrl !== currentHostUrl) {
+    try {
+      wsClient.close();
+    } catch (_) {}
+    wsClient = null;
+    wsEverOpened = false;
+  }
   connectWebSocket();
 
   isInitialized = true;
@@ -202,12 +227,17 @@ function connectWebSocket() {
   }
 
   try {
-    const rawHost = (currentHostUrl || getConnectionConfig().hostUrl || "http://127.0.0.1:8000")
+    const targetUrl = currentHostUrl || getConnectionConfig().hostUrl || "http://127.0.0.1:8000";
+    const isSecure = targetUrl.startsWith("https://");
+    const rawHost = targetUrl
       .replace(/^http:\/\//, "")
       .replace(/^https:\/\//, "")
       .replace(/\/$/, "");
 
-    const wsUrl = `ws://${rawHost}/ws/bracket/0`;
+    const pin = getVenuePin();
+    const pinSuffix = pin ? `?pin=${encodeURIComponent(pin)}` : "";
+    const wsUrl = `${isSecure ? "wss" : "ws"}://${rawHost}/ws/bracket/0${pinSuffix}`;
+    wsConnectedHostUrl = targetUrl;
     wsClient = new WebSocket(wsUrl);
 
     wsClient.onopen = () => {
@@ -240,6 +270,12 @@ function connectWebSocket() {
           notifyBracketListeners();
         } else if (msg.type === "referee_updated") {
           notifyRefereeListeners();
+        } else if (msg.type === "resync_required") {
+          notifyListeners();
+          notifyBracketListeners();
+          notifyRefereeListeners();
+        } else if (msg.type === "database_switched") {
+          handleDatabaseSwitched();
         } else if (msg.tatami !== undefined) {
           applyLiveMatchPayload(msg);
         }
@@ -289,14 +325,12 @@ export function broadcastLiveMatch(payload: TatamiLiveMatchPayload) {
   }
 
   // 3. Send over WebSocket to Axum Server so all other laptops receive it
-  if (wsClient && wsClient.readyState === WebSocket.OPEN) {
+  // (Host UI already relays via Tauri IPC -> lib.rs -> Axum broadcast_tx, so skip WS on host to avoid double-broadcast.)
+  if (!isHostUi() && wsClient && wsClient.readyState === WebSocket.OPEN) {
     try {
       wsClient.send(
         JSON.stringify({
           type: "tatami_live_state",
-          // The host app already delivered this to its own windows over Tauri IPC;
-          // tell the relay not to re-emit it there.
-          origin: isHostUi() ? "host" : undefined,
           payload,
         })
       );
@@ -468,9 +502,11 @@ export function connectTatamiSocket(
     if (closed || typeof window === "undefined") return;
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
     const base = getHostBaseUrl().replace(/^http/, "ws");
+    const pin = getVenuePin();
+    const pinSuffix = pin ? `?pin=${encodeURIComponent(pin)}` : "";
     let sock: WebSocket;
     try {
-      sock = new WebSocket(`${base}/ws/${role}/${tatami}`);
+      sock = new WebSocket(`${base}/ws/${role}/${tatami}${pinSuffix}`);
     } catch (_) {
       scheduleRetry();
       return;

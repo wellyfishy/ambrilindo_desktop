@@ -166,7 +166,21 @@
   let claimHolderLabel = $state<string>("");
   let claimHolderSince = $state<number | null>(null);
   let isTakingOver = $state<boolean>(false);
+  let confirmTakeover = $state<boolean>(false);
   let tatamiSocket: TatamiSocket | null = null;
+
+  function handleTatamiDisplaced(payload: any) {
+    if (!payload) return;
+    const t = Number(payload.tatami);
+    const prevOwner = String(payload.previousOwnerId || "");
+    if (t === activeTatami && prevOwner && prevOwner === claimOwnerId) {
+      claimStatus = "blocked";
+      claimHolderLabel = payload.newOwnerLabel || "operator lain";
+      claimHolderSince = Date.now();
+      confirmTakeover = false;
+      if (isTimerRunning) pauseTimer();
+    }
+  }
 
   async function requestClaim(tatami: number, force = false) {
     try {
@@ -180,6 +194,7 @@
       if (res.granted) {
         const wasOwned = claimStatus === "owned";
         claimStatus = "owned";
+        confirmTakeover = false;
         if (!wasOwned) {
           broadcastLiveState();
           recordRunningMatch();
@@ -187,6 +202,7 @@
       } else {
         // Mark as blocked first so pausing the timer does not broadcast.
         claimStatus = "blocked";
+        confirmTakeover = false;
         claimHolderLabel = res.owner_label || "operator lain";
         claimHolderSince = res.claimed_at_ms ?? null;
         if (isTimerRunning) pauseTimer();
@@ -216,7 +232,7 @@
     if (claimStatus === "owned") recordRunningMatch();
   });
   function recordRunningMatch() {
-    if (isHostUi() || !match?.id || match.id <= 0) return;
+    if (!match?.id || match.id <= 0) return;
     const key = `${activeTatami}:${match.id}`;
     if (recordedRunning === key) return;
     recordedRunning = key;
@@ -2172,7 +2188,12 @@
   // Messages from the host over this tatami's socket. The host's own windows already
   // receive device input over Tauri IPC, so they ignore the socket copy.
   function handleSocketMessage(msg: any) {
-    if (!msg || isHostUi()) return;
+    if (!msg) return;
+    if (msg.type === "tatami_displaced") {
+      handleTatamiDisplaced(msg);
+      return;
+    }
+    if (isHostUi()) return;
     if (msg.type === "tatami_stopped") {
       handleStoppedByAdmin(Number(msg.tatami));
       return;
@@ -2279,6 +2300,14 @@
       else unlistenStopped = unsub;
     }).catch(() => {});
 
+    let unlistenDisplaced: (() => void) | undefined;
+    listen("tatami_displaced", (event: any) => {
+      handleTatamiDisplaced(event.payload);
+    }).then((unsub) => {
+      if (unmounted) unsub();
+      else unlistenDisplaced = unsub;
+    }).catch(() => {});
+
     const handleKeyDown = (e: KeyboardEvent) => {
       // Ignore OS key-repeat to prevent rapid bouncing
       if (e.repeat) return;
@@ -2363,6 +2392,7 @@
       if (unlistenRequest) unlistenRequest();
       if (unlistenRemote) unlistenRemote();
       if (unlistenStopped) unlistenStopped();
+      if (unlistenDisplaced) unlistenDisplaced();
       if (claimStatus === "owned") broadcastLiveMatch({
         tatami: activeTatami,
         matchId: match.id,
@@ -2500,15 +2530,34 @@
           </select>
         </label>
       {/if}
-      <div class="mt-5 flex justify-end">
-        <button
-          type="button"
-          onclick={takeOverTatami}
-          disabled={isTakingOver}
-          class="px-3.5 py-2 rounded-lg bg-rose-500/10 text-rose-400 border border-rose-500/20 hover:border-rose-500/40 hover:text-rose-300 text-xs font-bold transition disabled:opacity-50"
-        >
-          {isTakingOver ? "Mengambil alih…" : `Ambil alih kembali Tatami ${activeTatami}`}
-        </button>
+      <div class="mt-5 flex justify-end gap-2">
+        {#if !confirmTakeover}
+          <button
+            type="button"
+            onclick={() => (confirmTakeover = true)}
+            disabled={isTakingOver}
+            class="px-3.5 py-2 rounded-lg bg-rose-500/10 text-rose-400 border border-rose-500/20 hover:border-rose-500/40 hover:text-rose-300 text-xs font-bold transition disabled:opacity-50"
+          >
+            Ambil alih kembali Tatami {activeTatami}
+          </button>
+        {:else}
+          <button
+            type="button"
+            onclick={() => (confirmTakeover = false)}
+            disabled={isTakingOver}
+            class="px-3 py-2 rounded-lg bg-white/[0.04] text-zinc-400 border border-white/[0.08] hover:text-white text-xs font-bold transition disabled:opacity-50"
+          >
+            Batal
+          </button>
+          <button
+            type="button"
+            onclick={takeOverTatami}
+            disabled={isTakingOver}
+            class="px-3.5 py-2 rounded-lg bg-rose-600 text-white hover:bg-rose-500 text-xs font-bold transition disabled:opacity-50"
+          >
+            {isTakingOver ? "Mengambil alih…" : `Konfirmasi Ambil Alih Tatami ${activeTatami}`}
+          </button>
+        {/if}
       </div>
     </div>
   </div>

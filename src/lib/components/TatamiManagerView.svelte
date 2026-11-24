@@ -2,7 +2,7 @@
   import { onMount, onDestroy } from "svelte";
   import { invoke } from "$lib/api_client";
   import { listen } from "@tauri-apps/api/event";
-  import { initLiveSync, subscribeLiveSync } from "$lib/liveSync";
+  import { initLiveSync, subscribeLiveSync, subscribeBracketUpdates, subscribeRefereeUpdates } from "$lib/liveSync";
   import type { TatamiItem } from "$lib/types";
 
   interface Props {
@@ -226,12 +226,21 @@
     if (qrRole === "lo-kata") {
       targetUrl = `${baseHost}/lo-kata/${tNum}/`;
     } else if (qrRole === "coach-supervisor") {
-      targetUrl = `${baseHost}/coach-supervisor/${tNum}/`;
+      targetUrl = `${baseHost}/coach-supervisor/${tNum}`;
     } else if (qrRole === "wasit-vr") {
-      targetUrl = `${baseHost}/wasit-vr/${tNum}/`;
+      targetUrl = `${baseHost}/wasit-vr/${tNum}`;
     } else if (qrRole === "operator") {
       targetUrl = `${baseHost}/control-panel?tatami=${tNum}`;
     }
+
+    try {
+      if (typeof window !== "undefined" && (window as any).__TAURI_INTERNALS__) {
+        const pin = await invoke<string | null>("get_venue_pin");
+        if (pin) {
+          targetUrl += (targetUrl.includes("?") ? "&" : "?") + `pin=${encodeURIComponent(pin)}`;
+        }
+      }
+    } catch (_) {}
 
     isLoadingQr = true;
     try {
@@ -247,7 +256,7 @@
     }
   }
 
-  function copyTargetUrl() {
+  async function copyTargetUrl() {
     if (!qrModalTatami) return;
     const tNum = qrModalTatami.tatami_number ?? 1;
     const baseHost = currentQrHost || hostAddress;
@@ -257,15 +266,23 @@
       targetUrl = `${baseHost}/lo-kata/${tNum}/`;
       label = "LO / Guide";
     } else if (qrRole === "coach-supervisor") {
-      targetUrl = `${baseHost}/coach-supervisor/${tNum}/`;
+      targetUrl = `${baseHost}/coach-supervisor/${tNum}`;
       label = "Coach Supervisor (VR)";
     } else if (qrRole === "wasit-vr") {
-      targetUrl = `${baseHost}/wasit-vr/${tNum}/`;
+      targetUrl = `${baseHost}/wasit-vr/${tNum}`;
       label = "Meja Wasit VR";
     } else if (qrRole === "operator") {
       targetUrl = `${baseHost}/control-panel?tatami=${tNum}`;
       label = "Operator Meja";
     }
+    try {
+      if (typeof window !== "undefined" && (window as any).__TAURI_INTERNALS__) {
+        const pin = await invoke<string | null>("get_venue_pin");
+        if (pin) {
+          targetUrl += (targetUrl.includes("?") ? "&" : "?") + `pin=${encodeURIComponent(pin)}`;
+        }
+      }
+    } catch (_) {}
     navigator.clipboard.writeText(targetUrl);
     showToast(`URL ${label} Tatami ${tNum} disalin!`);
   }
@@ -301,6 +318,12 @@
     const unsubLive = subscribeLiveSync(() => {
       onRefreshTatamis();
     });
+    const unsubBracket = subscribeBracketUpdates(() => {
+      onRefreshTatamis();
+    });
+    const unsubReferee = subscribeRefereeUpdates(() => {
+      onRefreshTatamis();
+    });
 
     // Instant sync on tatami state events
     listen("tatami_live_state", () => {
@@ -318,13 +341,10 @@
       }
     } catch (_) {}
 
-    // Real-time synchronization: Auto-refresh tatami state every 3 seconds
-    syncInterval = setInterval(() => {
-      onRefreshTatamis();
-    }, 3000);
-
     return () => {
       unsubLive();
+      unsubBracket();
+      unsubReferee();
       if (unlistenLiveState) unlistenLiveState();
       if (liveBroadcastChannel) liveBroadcastChannel.close();
     };

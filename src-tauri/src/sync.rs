@@ -165,6 +165,45 @@ static AUTH_BLOCK_REASON: std::sync::Mutex<Option<String>> = std::sync::Mutex::n
 /// A 403 `event_not_granted` pauses only that event: (local event id, 0 for rows without one;
 /// paused until; reason). The other events' rows keep going.
 static EVENT_BLOCKS: std::sync::Mutex<Vec<(i64, i64, String)>> = std::sync::Mutex::new(Vec::new());
+/// Per-event transient failure backoff: (local_event_id, next_try_secs, fail_count).
+static EVENT_BACKOFF: std::sync::Mutex<Vec<(i64, i64, u32)>> = std::sync::Mutex::new(Vec::new());
+static CONFIG_IO_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn atomic_write_json(path: &Path, val: &serde_json::Value) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let content = serde_json::to_string_pretty(val).map_err(|e| e.to_string())?;
+    let tmp_name = format!(
+        "{}.tmp.{}.{}",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("config"),
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    std::fs::write(&tmp_path, content)
+        .map_err(|e| format!("Gagal menulis file sementara {}: {}", tmp_path.display(), e))?;
+    if let Err(e) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Gagal menyimpan {}: {}", path.display(), e));
+    }
+    Ok(())
+}
+
+fn custom_url_scope_key(url: &str) -> String {
+    let trimmed = url.trim().trim_end_matches('/').to_ascii_lowercase();
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(&trimmed);
+    without_scheme
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
+}
 
 fn now_secs() -> i64 {
     std::time::SystemTime::now()
@@ -322,6 +361,12 @@ impl SyncService {
         if let Some((token, device_id)) = crate::license::sync_credentials() {
             return Ok(SyncAuth { authorization: format!("License {token}"), device_id: Some(device_id), mode: "license" });
         }
+        let st = crate::license::current();
+        if matches!(st.state.as_str(), "expired" | "invalid" | "clock_tampered") {
+            return Err(st.message.unwrap_or_else(|| {
+                "Lisensi tidak aktif atau kedaluwarsa. Sinkron web dikunci.".to_string()
+            }));
+        }
         if let Some(token) = Self::legacy_api_token() {
             return Ok(SyncAuth { authorization: format!("Bearer {token}"), device_id: None, mode: "legacy" });
         }
@@ -367,6 +412,9 @@ impl SyncService {
             *g = None;
         }
         if let Ok(mut g) = EVENT_BLOCKS.lock() {
+            g.clear();
+        }
+        if let Ok(mut g) = EVENT_BACKOFF.lock() {
             g.clear();
         }
     }
@@ -515,11 +563,11 @@ impl SyncService {
             "auto_send": Self::get_auto_send(db_path),
         });
 
-        std::fs::write(
-            &config_file,
-            serde_json::to_string_pretty(&json_val).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| format!("Gagal menyimpan sync_target.json: {}", e))?;
+        {
+            let _lock = CONFIG_IO_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            atomic_write_json(&config_file, &json_val)?;
+        }
+        Self::clear_auth_block();
 
         info!("Target sync berhasil diubah ke: {:?}", cfg);
         Ok(cfg)
@@ -656,8 +704,17 @@ impl SyncService {
         if let Some(p) = path_to_read {
             if let Ok(content) = std::fs::read_to_string(&p) {
                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
-                    let key = format!("local_{}_{}", local_event_id, target_mode);
-                    let entry = val.get(&key);
+                    let scoped_key = if target_mode == "custom" {
+                        let url = Self::get_sync_config(db_path).url;
+                        Some(format!("local_{}_{}_{}", local_event_id, target_mode, custom_url_scope_key(&url)))
+                    } else {
+                        None
+                    };
+                    let fallback_key = format!("local_{}_{}", local_event_id, target_mode);
+                    let entry = scoped_key
+                        .as_deref()
+                        .and_then(|k| val.get(k))
+                        .or_else(|| val.get(&fallback_key));
                     if let Some(e) = entry {
                         hosted_id = e.get("hosted_event_id").and_then(|v| v.as_i64());
                         hosted_name = e
@@ -690,6 +747,7 @@ impl SyncService {
     /// the event was deleted, so a stale mapping cannot be picked up again.
     pub fn remove_event_mapping(db_path: Option<&PathBuf>, local_event_id: i64) -> Result<(), String> {
         let mapping_file = Self::get_config_dir(db_path).join("event_mapping.json");
+        let _lock = CONFIG_IO_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         if !mapping_file.exists() {
             return Ok(());
         }
@@ -704,8 +762,7 @@ impl SyncService {
             changed = obj.len() != before;
         }
         if changed {
-            std::fs::write(&mapping_file, serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?)
-                .map_err(|e| format!("Gagal menyimpan event_mapping.json: {}", e))?;
+            atomic_write_json(&mapping_file, &data)?;
         }
         Ok(())
     }
@@ -721,32 +778,37 @@ impl SyncService {
         let dir = Self::get_config_dir(db_path);
         let _ = std::fs::create_dir_all(&dir);
         let mapping_file = dir.join("event_mapping.json");
-
-        let mut data = if mapping_file.exists() {
-            let content = std::fs::read_to_string(&mapping_file).unwrap_or_default();
-            serde_json::from_str::<serde_json::Value>(&content)
-                .unwrap_or_else(|_| serde_json::json!({}))
+        let key = if target_mode == "custom" {
+            let url = Self::get_sync_config(db_path).url;
+            format!("local_{}_{}_{}", local_event_id, target_mode, custom_url_scope_key(&url))
         } else {
-            serde_json::json!({})
+            format!("local_{}_{}", local_event_id, target_mode)
         };
 
-        let key = format!("local_{}_{}", local_event_id, target_mode);
-        if let Some(obj) = data.as_object_mut() {
-            obj.insert(
-                key,
-                serde_json::json!({
-                    "hosted_event_id": hosted_event_id,
-                    "hosted_event_name": hosted_event_name.trim(),
-                    "target_mode": target_mode,
-                }),
-            );
-        }
+        {
+            let _lock = CONFIG_IO_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            let mut data = if mapping_file.exists() {
+                let content = std::fs::read_to_string(&mapping_file).unwrap_or_default();
+                serde_json::from_str::<serde_json::Value>(&content)
+                    .unwrap_or_else(|_| serde_json::json!({}))
+            } else {
+                serde_json::json!({})
+            };
 
-        std::fs::write(
-            &mapping_file,
-            serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| format!("Gagal menyimpan event_mapping.json: {}", e))?;
+            if let Some(obj) = data.as_object_mut() {
+                obj.insert(
+                    key,
+                    serde_json::json!({
+                        "hosted_event_id": hosted_event_id,
+                        "hosted_event_name": hosted_event_name.trim(),
+                        "target_mode": target_mode,
+                    }),
+                );
+            }
+
+            atomic_write_json(&mapping_file, &data)?;
+        }
+        Self::clear_auth_block();
 
         info!(
             "Event mapping saved: local #{} -> hosted #{} ({})",
@@ -1316,6 +1378,7 @@ impl SyncService {
             let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
             format!(
                 "SELECT b.id, b.nama_bagan, b.tipe_tanding, b.pool, b.kode, b.is_bob, \
+                 COALESCE(b.bagan_kind, '') AS bagan_kind, COALESCE(b.pool_index, 0) AS pool_index, \
                  nt.nama_nomor_tanding \
                  FROM backend_bagan b \
                  LEFT JOIN backend_nomortanding nt ON b.nomor_tanding_id = nt.id \
@@ -1324,6 +1387,7 @@ impl SyncService {
             )
         } else {
             "SELECT b.id, b.nama_bagan, b.tipe_tanding, b.pool, b.kode, b.is_bob, \
+             COALESCE(b.bagan_kind, '') AS bagan_kind, COALESCE(b.pool_index, 0) AS pool_index, \
              nt.nama_nomor_tanding \
              FROM backend_bagan b \
              LEFT JOIN backend_nomortanding nt ON b.nomor_tanding_id = nt.id \
@@ -1355,6 +1419,8 @@ impl SyncService {
             let b_pool: i32 = b_row.get("pool");
             let b_kode: Option<String> = b_row.get("kode");
             let b_is_bob: bool = b_row.get("is_bob");
+            let b_kind: String = b_row.get("bagan_kind");
+            let b_pool_index: i32 = b_row.get("pool_index");
             let nt_name: Option<String> = b_row.get("nama_nomor_tanding");
 
             // Fetch details for this bagan
@@ -1447,6 +1513,9 @@ impl SyncService {
                 "is_bob": b_is_bob,
                 "tipe_tanding": b_tipe,
                 "pool": b_pool,
+                "bagan_kind": b_kind,
+                "pool_index": b_pool_index,
+                "round_robin": b_kind == "round_robin",
                 "detail_bagans": dbs_payload,
             });
             if let Some(podium) = Self::podium_of(pool, b_id).await? {
@@ -1551,6 +1620,43 @@ impl SyncService {
                 warn!("Antrean kirim bagan gagal: {e}");
                 format!("Bagan belum masuk antrean web: {e}")
             }
+        }
+    }
+
+    /// Queues a prune-only `push-bagan` after category brackets were deleted so the web drops
+    /// any brackets no longer in `known_kodes` when live sync is enabled.
+    pub async fn queue_prune_deleted_bagans(pool: &Pool<Sqlite>, db_path: Option<&PathBuf>, local_event_id: i64) {
+        let live: bool = sqlx::query_scalar("SELECT COALESCE(is_live_sync_enabled, 0) FROM backend_event WHERE id = ?")
+            .bind(local_event_id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(false);
+        let mode = Self::get_sync_config(db_path).mode;
+        let Some(hosted_event_id) = Self::get_event_mapping(db_path, local_event_id, None, &mode).hosted_event_id else {
+            return;
+        };
+        if !live {
+            return;
+        }
+        let known_kodes: Vec<String> = sqlx::query_scalar(
+            "SELECT kode FROM backend_bagan WHERE event_id = ? AND kode IS NOT NULL AND kode <> ''"
+        )
+        .bind(local_event_id)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+        let payload = serde_json::json!({
+            "event_pk": hosted_event_id,
+            "bagans": [],
+            "is_full_sync": true,
+            "known_kodes": known_kodes,
+            "mirror": false,
+        });
+        if let Ok(mut conn) = pool.acquire().await {
+            crate::db::DatabaseManager::enqueue_live_sync(&mut conn, Some(local_event_id), "api/sync/push-bagan/", payload).await;
+            WORKER_KICK.store(true, Ordering::SeqCst);
         }
     }
 
@@ -1773,6 +1879,8 @@ impl SyncService {
         local_event_id: i64,
     ) -> Result<String, String> {
         let _bulk_guard = try_acquire_bulk_sync(db_path)?;
+        let run = queue_run_for(db_path);
+        let _queue_guard = run.lock.lock().await;
         // "Kirim ulang semua hasil" makes the web match this laptop exactly: every bracket,
         // bout, score, winner and champion, with stale bouts, brackets and champions removed.
         // A web without mirror support does a plain full push (brackets still pruned).
@@ -2360,10 +2468,22 @@ impl SyncService {
         };
         let base_url = Self::get_sync_config(db_path).url.trim_end_matches('/').to_string();
         let client = TimedClient::new(std::time::Duration::from_secs(6));
+        let bagan_client = TimedClient::new(std::time::Duration::from_secs(30));
 
         // Strict FIFO per event: an event whose head the web refused (or that is paused after a
         // 403 `event_not_granted`) waits, the other events' rows go on. Key 0 = rows without an event.
         let mut held: Vec<i64> = Self::active_event_blocks().into_iter().map(|(e, _, _)| e).collect();
+        {
+            let now = now_secs();
+            if let Ok(mut g) = EVENT_BACKOFF.lock() {
+                g.retain(|(_, until, _)| *until > now);
+                for (eid, _, _) in g.iter() {
+                    if !held.contains(eid) {
+                        held.push(*eid);
+                    }
+                }
+            }
+        }
 
         loop {
             // Oldest pending or failed item of an event with is_live_sync_enabled = 1 (or no
@@ -2419,8 +2539,8 @@ impl SyncService {
 
             // Rows are queued with the local event: the web needs its own event id. Live bout
             // messages carry it too, because `kode_realtime` is only unique within one web event.
+            let local_event: Option<i64> = r.get("event_id");
             let payload_str = if Self::needs_web_event_id(&endpoint) {
-                let local_event: Option<i64> = r.get("event_id");
                 match (serde_json::from_str::<serde_json::Value>(&payload_str), local_event) {
                     (Ok(mut v), Some(local)) if v.get("event_id").is_none() => {
                         let mode = Self::get_sync_config(db_path).mode;
@@ -2431,13 +2551,26 @@ impl SyncService {
                     }
                     _ => payload_str,
                 }
+            } else if endpoint.contains("push-bagan") {
+                match (serde_json::from_str::<serde_json::Value>(&payload_str), local_event) {
+                    (Ok(mut v), Some(local)) => {
+                        let mode = Self::get_sync_config(db_path).mode;
+                        if let Some(hosted) = Self::get_event_mapping(db_path, local, None, &mode).hosted_event_id {
+                            v["event_pk"] = serde_json::json!(hosted);
+                        }
+                        v.to_string()
+                    }
+                    _ => payload_str,
+                }
             } else {
                 payload_str
             };
 
+            let req_client = if endpoint.contains("push-bagan") { &bagan_client } else { &client };
+
             // The payload is stored as JSON already: send it as is (no parse + re-serialize).
             match auth
-                .apply(client.post(&url))
+                .apply(req_client.post(&url))
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(payload_str)
                 .send()
@@ -2450,6 +2583,9 @@ impl SyncService {
                     .bind(item_id)
                     .execute(pool)
                     .await;
+                    if let Ok(mut g) = EVENT_BACKOFF.lock() {
+                        g.retain(|(eid, _, _)| *eid != event_key);
+                    }
                     synced_count += 1;
                     info!("SyncQueue #{} to {} synced successfully", item_id, endpoint);
                     // Strict FIFO: continue immediately to next item
@@ -2509,6 +2645,13 @@ impl SyncService {
                     .await;
                     failed_count += 1;
                     warn!("SyncQueue #{} to {} returned {}, event {} held: {}", item_id, endpoint, status, event_key, err_msg);
+                    if let Ok(mut g) = EVENT_BACKOFF.lock() {
+                        let prev = g.iter().find(|(eid, _, _)| *eid == event_key).map(|(_, _, c)| *c).unwrap_or(0);
+                        let next_c = (prev + 1).min(6);
+                        let until = now_secs() + Self::retry_delay_secs(next_c);
+                        g.retain(|(eid, _, _)| *eid != event_key);
+                        g.push((event_key, until, next_c));
+                    }
                     held.push(event_key);
                     continue;
                 }
@@ -2571,10 +2714,14 @@ impl SyncService {
                 if WORKER_KICK.swap(false, Ordering::SeqCst) {
                     fails = 0;
                     next_try = 0;
+                    if let Ok(mut g) = EVENT_BACKOFF.lock() {
+                        g.clear();
+                    }
                 }
                 if Self::get_auto_send(path) && now_secs() >= next_try {
                     if let Ok((synced, failed)) = Self::process_sync_queue(&pool, path).await {
-                        if failed > 0 {
+                        let global_halted = AUTH_BLOCKED_UNTIL.load(Ordering::Relaxed) > now_secs();
+                        if failed > 0 && global_halted {
                             fails = (fails + 1).min(6);
                             next_try = now_secs() + Self::retry_delay_secs(fails);
                         } else if synced > 0 {
@@ -2629,14 +2776,16 @@ impl SyncService {
         let dir = Self::get_config_dir(db_path);
         let _ = std::fs::create_dir_all(&dir);
         let file = dir.join("sync_target.json");
-        let mut val = std::fs::read_to_string(&file)
-            .ok()
-            .and_then(|c| serde_json::from_str::<serde_json::Value>(&c).ok())
-            .filter(|v| v.is_object())
-            .unwrap_or_else(|| serde_json::json!({}));
-        val["auto_send"] = serde_json::Value::Bool(on);
-        std::fs::write(&file, serde_json::to_string_pretty(&val).map_err(|e| e.to_string())?)
-            .map_err(|e| format!("Gagal menyimpan pengaturan kirim otomatis: {}", e))?;
+        {
+            let _lock = CONFIG_IO_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            let mut val = std::fs::read_to_string(&file)
+                .ok()
+                .and_then(|c| serde_json::from_str::<serde_json::Value>(&c).ok())
+                .filter(|v| v.is_object())
+                .unwrap_or_else(|| serde_json::json!({}));
+            val["auto_send"] = serde_json::Value::Bool(on);
+            atomic_write_json(&file, &val)?;
+        }
         if on {
             WORKER_KICK.store(true, Ordering::SeqCst);
         }
@@ -2719,5 +2868,43 @@ mod scope_tests {
             assert!(SyncService::needs_web_event_id(e), "{e}");
         }
         assert!(!SyncService::needs_web_event_id("api/sync/push-bagan/"));
+    }
+
+    #[test]
+    fn custom_url_mapping_and_atomic_config_round_trip() {
+        let dir = std::env::temp_dir().join(format!("ambr_cfg_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("db.sqlite3");
+
+        SyncService::set_sync_config(Some(&db), "custom", Some("https://a.example.com".into())).unwrap();
+        SyncService::set_event_mapping(Some(&db), 1, 101, "Event A", "custom").unwrap();
+        assert_eq!(SyncService::get_event_mapping(Some(&db), 1, None, "custom").hosted_event_id, Some(101));
+
+        SyncService::set_sync_config(Some(&db), "custom", Some("https://b.example.com".into())).unwrap();
+        assert_eq!(SyncService::get_event_mapping(Some(&db), 1, None, "custom").hosted_event_id, None);
+        SyncService::set_event_mapping(Some(&db), 1, 202, "Event B", "custom").unwrap();
+        assert_eq!(SyncService::get_event_mapping(Some(&db), 1, None, "custom").hosted_event_id, Some(202));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn push_bagan_payload_includes_a3_a4_fields() {
+        let Some(t) = crate::test_support::real_db_copy().await else { return };
+        let pool = t.db.get_pool_cloned().unwrap();
+        let path = Some(&t.path);
+        let event_id: i64 = sqlx::query_scalar("SELECT event_id FROM backend_bagan LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        SyncService::set_sync_config(path, "local", None).unwrap();
+        SyncService::set_event_mapping(path, event_id, 999, "Test", "local").unwrap();
+
+        let payload = SyncService::build_bagan_push_payload(&pool, path, event_id, None, false).await.unwrap();
+        let first = payload["bagans"].as_array().unwrap().first().unwrap();
+        assert!(first.get("bagan_kind").is_some());
+        assert!(first.get("pool_index").is_some());
+        assert!(first.get("round_robin").is_some());
     }
 }

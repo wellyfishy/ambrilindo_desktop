@@ -447,7 +447,7 @@
   async function handleGenerateRepechage(regenerate = false) {
     if (!baganId) return;
     if (!repechageInfo?.can_generate) {
-      if (repechageInfo?.blocked_reason) alert(repechageInfo.blocked_reason);
+      if (repechageInfo?.blocked_reason) onShowToast(repechageInfo.blocked_reason, "info");
       return;
     }
     const a = repechageInfo.pool_a_losers.length;
@@ -461,9 +461,9 @@
       const res = await invoke<RepechageResult>("generate_repechage_bracket", { mainBaganId: baganId });
       await loadRepechageInfo();
       if (onBaganUpdated) onBaganUpdated();
-      alert(res.message);
+      onShowToast(res.message, "success");
     } catch (err: any) {
-      alert(typeof err === "string" ? err : err.message || "Gagal membuat bagan referchange.");
+      onShowToast(typeof err === "string" ? err : err.message || "Gagal membuat bagan referchange.", "error");
     } finally {
       isGeneratingRepechage = false;
     }
@@ -479,7 +479,6 @@
       console.error("Gagal menyimpan hasil partai:", err);
       // Never show an unsaved result as saved: the operator must see that it was refused.
       onShowToast?.(`Hasil partai tidak tersimpan: ${err?.message || err}`, "error");
-      alert(`Hasil partai tidak tersimpan. ${err?.message || err}`);
     }
   }
 
@@ -597,6 +596,15 @@
     editedMatchups = {};
   }
 
+  let lastEditBaganId = $state<number | null>(null);
+  $effect(() => {
+    const id = baganId ?? null;
+    if (lastEditBaganId !== null && id !== lastEditBaganId && isEditMode) {
+      cancelEditMode();
+    }
+    lastEditBaganId = id;
+  });
+
   async function saveEditMode() {
     isSavingEdit = true;
     try {
@@ -630,7 +638,6 @@
     } catch (err: any) {
       // Stay in edit mode with the operator's changes; nothing was saved.
       onShowToast(`Perubahan bagan tidak tersimpan: ${err?.message || err}`, "error");
-      alert(`Perubahan bagan tidak tersimpan. ${err?.message || err}`);
     } finally {
       isSavingEdit = false;
     }
@@ -1615,7 +1622,7 @@
             class="match-card festival-match-card w-full {isWaitingFinalists ? 'cursor-not-allowed opacity-85' : isByeMatch ? 'cursor-default' : 'cursor-pointer hover:ring-2 hover:ring-amber-500/80'} transition-all {isDarkMode ? 'bg-[#181a20] border-zinc-700 hover:border-zinc-500' : 'bg-white border-slate-400/90 hover:border-slate-800'} border rounded-md overflow-hidden shadow-xs relative z-10 {isFinal ? (isDarkMode ? 'border-amber-500/80 shadow-[0_0_10px_rgba(245,158,11,0.15)]' : 'border-amber-500 shadow-xs') : ''}"
             onclick={() => {
               if (isWaitingFinalists) {
-                alert('Pertandingan final belum dapat dibuka karena pemenang semifinal belum ditentukan.');
+                onShowToast('Pertandingan final belum dapat dibuka karena pemenang semifinal belum ditentukan.', 'info');
                 return;
               }
               if (!isByeMatch) handleOpenMatchControl(m);
@@ -1625,7 +1632,7 @@
             onkeydown={(e) => {
               if (e.key === 'Enter') {
                 if (isWaitingFinalists) {
-                  alert('Pertandingan final belum dapat dibuka karena pemenang semifinal belum ditentukan.');
+                  onShowToast('Pertandingan final belum dapat dibuka karena pemenang semifinal belum ditentukan.', 'info');
                   return;
                 }
                 if (!isByeMatch) handleOpenMatchControl(m);

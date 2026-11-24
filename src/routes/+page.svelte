@@ -274,7 +274,7 @@
       }
       showToast("Terhubung ke Host Turnamen");
     } catch (e: any) {
-      alert("Gagal memuat data dari host: " + (e.message || e));
+      showToast("Gagal memuat data dari host: " + (e.message || e));
       appMode = "landing";
       setConnectionConfig("solo");
     }
@@ -328,7 +328,7 @@
         showToast("Database berhasil dimuat");
       }
     } catch (err: any) {
-      alert("Gagal memuat database: " + err);
+      showToast("Gagal memuat database: " + err);
     }
   }
 
@@ -454,7 +454,7 @@
       addEventModal = false;
       showToast(`Event "${newEv.nama_event}" berhasil dibuat!`);
     } catch (err: any) {
-      alert("Gagal menambahkan event: " + err);
+      showToast("Gagal menambahkan event: " + err);
     } finally {
       isCreatingEvent = false;
     }
@@ -516,7 +516,7 @@
       selectedMonitorId = secondary ? secondary.id : (monitors[0]?.id ?? 0);
       monitorPickerModal = true;
     } catch (err) {
-      alert("Gagal mendeteksi monitor: " + err);
+      showToast("Gagal mendeteksi monitor: " + err);
     }
   }
 
@@ -530,7 +530,7 @@
       monitorPickerModal = false;
       showToast(`Scoreboard Tatami ${selectedTatamiForProjection} diproyeksikan!`);
     } catch (err: any) {
-      alert("Gagal membuka proyeksi scoreboard: " + err);
+      showToast("Gagal membuka proyeksi scoreboard: " + err);
     } finally {
       isProjecting = false;
     }
@@ -641,7 +641,7 @@
     hostOfflineWaiting = false;
     appMode = "landing";
     setConnectionConfig("solo");
-    alert("Host LAN offline. Laptop ini keluar dari host. Sambungkan lagi setelah host aktif.");
+    showToast("Host LAN offline. Laptop ini keluar dari host. Sambungkan lagi setelah host aktif.");
   }
 
   async function checkHost() {

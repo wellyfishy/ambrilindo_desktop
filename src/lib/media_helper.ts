@@ -2,6 +2,13 @@ import { invoke } from "$lib/api_client";
 
 const memoryLogoCache: Record<string, string> = {};
 
+/** Clears the in-memory logo cache (e.g. when switching tournament databases). */
+export function clearMediaLogoCache() {
+  for (const key of Object.keys(memoryLogoCache)) {
+    delete memoryLogoCache[key];
+  }
+}
+
 /**
  * Resolves a list of relative media paths to base64 Data URLs via Tauri IPC.
  * Results are cached in memory so subsequent views don't re-read from disk.

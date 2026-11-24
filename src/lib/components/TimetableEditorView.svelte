@@ -131,9 +131,8 @@
         });
         activeDayIndex = Math.max(0, Math.min(activeDayIndex, days.length - 1));
         markDirty();
-        notify("Hari berhasil dihapus dan urutan hari diperbarui.");
+        notify("Hari berhasil dihapus dan urutan hari diperbarui. Klik Simpan untuk menerapkan.");
         showConfirmModal = false;
-        await loadTimetable();
       } else if (confirmModalConfig.action === "delete_tatami") {
         const tid = confirmModalConfig.tatamiId;
         if (tid) {
@@ -893,7 +892,7 @@
   async function handleAddTatami() {
     if (!eventId) return;
     try {
-      const nextNum = tatamis.length + 1;
+      const nextNum = Math.max(0, ...tatamis.map((t) => t.tatami_number || 0)) + 1;
       const created = await invoke<TatamiItem>("create_tatami", {
         eventId,
         tatamiNumber: nextNum,

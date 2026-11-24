@@ -69,6 +69,7 @@ async fn swap_mounted_database(
     if remember {
         remember_database(app, path);
     }
+    sync::SyncService::clear_auth_block();
     if had_previous {
         server::announce_database_switched(Some(app), &state.server_broadcast, &state.live_tatami_cache).await;
     }
@@ -158,11 +159,32 @@ async fn start_arena_server(
 }
 
 #[tauri::command]
-fn claim_tatami(tatami: i64, owner_id: String, owner_label: Option<String>, force: Option<bool>) -> Result<tatami_claim::ClaimResult, String> {
+fn claim_tatami(
+    tatami: i64,
+    owner_id: String,
+    owner_label: Option<String>,
+    force: Option<bool>,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, DesktopState>,
+) -> Result<tatami_claim::ClaimResult, String> {
     if tatami <= 0 || owner_id.is_empty() {
         return Err("tatami dan ownerId wajib diisi".into());
     }
-    Ok(tatami_claim::claim(tatami, &owner_id, owner_label.as_deref().unwrap_or(""), force.unwrap_or(false)))
+    let label = owner_label.as_deref().unwrap_or("");
+    let res = tatami_claim::claim(tatami, &owner_id, label, force.unwrap_or(false));
+    if res.granted {
+        if let Some(prev) = res.displaced_owner_id.as_deref() {
+            server::announce_tatami_displaced(
+                Some(&app),
+                &state.server_broadcast,
+                tatami,
+                prev,
+                &owner_id,
+                label,
+            );
+        }
+    }
+    Ok(res)
 }
 
 /// Stop from the Tatami channel (no match_id), or a control panel closing without a finished
@@ -193,6 +215,16 @@ async fn clear_tatami_running(
 #[tauri::command]
 fn release_tatami(tatami: i64, owner_id: String) -> bool {
     tatami_claim::release(tatami, &owner_id)
+}
+
+#[tauri::command]
+fn get_venue_pin() -> Option<String> {
+    server::get_venue_pin()
+}
+
+#[tauri::command]
+fn set_venue_pin(enabled: bool, custom_pin: Option<String>) -> Option<String> {
+    server::set_venue_pin(enabled, custom_pin)
 }
 
 #[tauri::command]
@@ -429,8 +461,14 @@ async fn execute_drawing_bagan(
     state: tauri::State<'_, DesktopState>,
 ) -> Result<DrawingSummary, String> {
     let db = state.db_snapshot().await;
-    let res = db.execute_drawing_bagan(event_id, category_ids, &shuffle_type, vr_category_ids).await;
+    let res = db.execute_drawing_bagan(event_id, category_ids.clone(), &shuffle_type, vr_category_ids).await;
     if res.is_ok() {
+        if let Some(pool) = db.get_pool_cloned() {
+            let db_path = db.get_active_db_path_cloned();
+            for cat_id in &category_ids {
+                let _ = sync::SyncService::queue_category_push(&pool, db_path.as_ref(), Some((event_id, *cat_id))).await;
+            }
+        }
         notify_bracket_changed(&state);
     }
     res
@@ -468,6 +506,10 @@ async fn execute_manual_drawing_bagan(
     let db = state.db_snapshot().await;
     let res = db.execute_manual_drawing_bagan(event_id, category_id, slots, has_vr, pool_count.unwrap_or(1)).await;
     if res.is_ok() {
+        if let Some(pool) = db.get_pool_cloned() {
+            let db_path = db.get_active_db_path_cloned();
+            let _ = sync::SyncService::queue_category_push(&pool, db_path.as_ref(), Some((event_id, category_id))).await;
+        }
         notify_bracket_changed(&state);
     }
     res
@@ -490,8 +532,14 @@ async fn execute_drawing_festival_bagan(
     state: tauri::State<'_, DesktopState>,
 ) -> Result<DrawingSummary, String> {
     let db = state.db_snapshot().await;
-    let res = db.execute_drawing_festival_bagan(event_id, category_ids, &shuffle_type).await;
+    let res = db.execute_drawing_festival_bagan(event_id, category_ids.clone(), &shuffle_type).await;
     if res.is_ok() {
+        if let Some(pool) = db.get_pool_cloned() {
+            let db_path = db.get_active_db_path_cloned();
+            for cat_id in &category_ids {
+                let _ = sync::SyncService::queue_category_push(&pool, db_path.as_ref(), Some((event_id, *cat_id))).await;
+            }
+        }
         notify_bracket_changed(&state);
     }
     res
@@ -548,6 +596,10 @@ async fn delete_category_bagans(
     let db = state.db_snapshot().await;
     let res = db.delete_category_bagans(event_id, category_id, force.unwrap_or(false)).await;
     if res.is_ok() {
+        if let Some(pool) = db.get_pool_cloned() {
+            let db_path = db.get_active_db_path_cloned();
+            sync::SyncService::queue_prune_deleted_bagans(&pool, db_path.as_ref(), event_id).await;
+        }
         notify_bracket_changed(&state);
     }
     res
@@ -705,6 +757,11 @@ async fn update_bagan_details(
 ) -> Result<(), String> {
     let db = state.db_snapshot().await;
     db.update_bagan_details(bagan_id, nama_bagan, matchups).await?;
+    if let Some(pool) = db.get_pool_cloned() {
+        let db_path = db.get_active_db_path_cloned();
+        let cat = sync::SyncService::category_of(&pool, bagan_id).await;
+        let _ = sync::SyncService::queue_category_push(&pool, db_path.as_ref(), cat).await;
+    }
     let _ = app.emit("bracket_updated", ());
     notify_bracket_changed(&state);
     Ok(())
@@ -828,9 +885,9 @@ async fn open_control_panel_window(
     // and the host (not this laptop's DB) records the running match.
     let host_param = host_query_param(host_url.as_deref());
 
-    // Notify match is running on this tatami and enqueue to sync
+    // Notify match is running on this tatami and enqueue to sync (only when no other live owner holds the tatami)
     let t_num_i32 = t_num as i32;
-    if match_id > 0 && host_param.is_empty() {
+    if match_id > 0 && host_param.is_empty() && !tatami_claim::has_live_claim(t_num) {
         let (pool_opt, db_path_opt) = {
             let db = state.db_snapshot().await;
             let _ = db.notify_match_running(match_id, t_num_i32).await;
@@ -865,7 +922,11 @@ async fn open_control_panel_window(
                     "payload": live_payload
                 }),
             });
-            let _ = app.emit("tatami_live_state", &live_payload);
+            let mut ipc_payload = live_payload.clone();
+            if let Some(obj) = ipc_payload.as_object_mut() {
+                obj.insert("_from_ws".into(), serde_json::json!(true));
+            }
+            let _ = app.emit("tatami_live_state", &ipc_payload);
         }
     }
 
@@ -946,6 +1007,7 @@ async fn get_license_status() -> Result<license::LicenseStatus, String> {
 #[tauri::command]
 async fn activate_license(key: String, app: tauri::AppHandle) -> Result<license::LicenseStatus, String> {
     let st = license::activate(&key).await?;
+    sync::SyncService::clear_auth_block();
     let _ = app.emit("license_changed", &st);
     Ok(st)
 }
@@ -953,6 +1015,7 @@ async fn activate_license(key: String, app: tauri::AppHandle) -> Result<license:
 #[tauri::command]
 async fn refresh_license(app: tauri::AppHandle) -> Result<license::LicenseStatus, String> {
     let res = license::refresh().await;
+    sync::SyncService::clear_auth_block();
     let st = license::current();
     let _ = app.emit("license_changed", &st);
     match res {
@@ -964,6 +1027,7 @@ async fn refresh_license(app: tauri::AppHandle) -> Result<license::LicenseStatus
 #[tauri::command]
 async fn deactivate_license(app: tauri::AppHandle) -> Result<license::LicenseStatus, String> {
     let st = license::deactivate().await?;
+    sync::SyncService::clear_auth_block();
     let _ = app.emit("license_changed", &st);
     Ok(st)
 }
@@ -1023,7 +1087,7 @@ async fn open_festival_control_panel(
     let t_num = tatami.unwrap_or(1);
 
     for (label, existing_win) in app.webview_windows() {
-        if label.starts_with("control-panel") {
+        if label.starts_with("control-panel") && label != win_label {
             let _ = existing_win.close();
         }
     }
@@ -1052,6 +1116,15 @@ async fn open_festival_control_panel(
     let url = format!("/control-panel?{}", query);
     let title = format!("Ambrilindo - Control Panel Festival (Bagan 000) - Tatami {}", t_num);
 
+    if let Some(win) = app.get_webview_window(&win_label) {
+        let _ = win.set_title(&title);
+        let js_url = serde_json::to_string(&url).unwrap_or_else(|_| "\"/control-panel\"".to_string());
+        let _ = win.eval(&format!("window.location.assign({});", js_url));
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+
     let _win = WebviewWindowBuilder::new(&app, &win_label, WebviewUrl::App(url.into()))
         .title(title)
         .inner_size(1366.0, 768.0)
@@ -1073,24 +1146,32 @@ async fn get_media_data_url(
     let db = state.db_snapshot().await;
     if let Some(media_dir) = db.get_media_dir() {
         let clean_path = relative_path.trim_start_matches('/').trim_start_matches('\\');
+        if clean_path.split(['/', '\\']).any(|part| part == ".." || part.contains(':')) {
+            return Err("Path media tidak valid.".into());
+        }
         let full_path = media_dir.join(clean_path);
-        if full_path.exists() && full_path.is_file() {
-            if let Ok(bytes) = std::fs::read(&full_path) {
-                let ext = full_path
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("png")
-                    .to_lowercase();
-                let mime = match ext.as_str() {
-                    "png" => "image/png",
-                    "webp" => "image/webp",
-                    "jpg" | "jpeg" => "image/jpeg",
-                    "svg" => "image/svg+xml",
-                    _ => "application/octet-stream",
-                };
-                use base64::Engine;
-                let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                return Ok(Some(format!("data:{};base64,{}", mime, b64)));
+        if let (Ok(canon_media), Ok(canon_full)) = (media_dir.canonicalize(), full_path.canonicalize()) {
+            if !canon_full.starts_with(&canon_media) {
+                return Err("Akses media di luar folder diizinkan ditolak.".into());
+            }
+            if canon_full.is_file() {
+                if let Ok(bytes) = std::fs::read(&canon_full) {
+                    let ext = canon_full
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("png")
+                        .to_lowercase();
+                    let mime = match ext.as_str() {
+                        "png" => "image/png",
+                        "webp" => "image/webp",
+                        "jpg" | "jpeg" => "image/jpeg",
+                        "svg" => "image/svg+xml",
+                        _ => "application/octet-stream",
+                    };
+                    use base64::Engine;
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                    return Ok(Some(format!("data:{};base64,{}", mime, b64)));
+                }
             }
         }
     }
@@ -1553,14 +1634,18 @@ async fn get_running_scoreboards(
 ) -> Result<Vec<u32>, String> {
     use tauri::Manager;
     let mut running = Vec::new();
-    for i in 1..=10 {
-        let win_label = format!("scoreboard-tatami-{}", i);
-        if let Some(win) = app.get_webview_window(&win_label) {
-            if win.is_visible().unwrap_or(false) {
-                running.push(i);
+    for (label, win) in app.webview_windows() {
+        if let Some(rest) = label.strip_prefix("scoreboard-") {
+            let num_str = rest.strip_prefix("tatami-").unwrap_or(rest);
+            if let Ok(num) = num_str.parse::<u32>() {
+                if win.is_visible().unwrap_or(false) {
+                    running.push(num);
+                }
             }
         }
     }
+    running.sort_unstable();
+    running.dedup();
     Ok(running)
 }
 
@@ -2408,12 +2493,133 @@ async fn create_bob_bagan(
     input: models::CreateBobBaganInput,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::BobBaganResult, String> {
+    let event_id = input.event_id;
     let db = state.db_snapshot().await;
     let res = db.create_bob_bagan(input).await;
-    if res.is_ok() {
+    if let Ok(ref bob) = res {
+        if let Some(pool) = db.get_pool_cloned() {
+            let db_path = db.get_active_db_path_cloned();
+            let _ = sync::SyncService::queue_bagan_push(&pool, db_path.as_ref(), event_id, vec![bob.bagan_id]).await;
+        }
         notify_bracket_changed(&state);
     }
     res
+}
+
+#[tauri::command]
+async fn create_round_robin_bagan(
+    event_id: i64,
+    nomor_tanding_id: i64,
+    state: tauri::State<'_, DesktopState>,
+) -> Result<i64, String> {
+    let db = state.db_snapshot().await;
+    let res = db.create_round_robin_bagan(event_id, nomor_tanding_id).await;
+    if res.is_ok() {
+        let (pool_opt, db_path_opt) = (db.get_pool_cloned(), db.get_active_db_path_cloned());
+        if let Some(pool) = pool_opt {
+            let _ = sync::SyncService::queue_category_push(
+                &pool,
+                db_path_opt.as_ref(),
+                Some((event_id, nomor_tanding_id)),
+            )
+            .await;
+        }
+        notify_bracket_changed(&state);
+    }
+    res
+}
+
+#[tauri::command]
+async fn get_round_robin_data(
+    bagan_id: i64,
+    state: tauri::State<'_, DesktopState>,
+) -> Result<models::RoundRobinData, String> {
+    let db = state.db_snapshot().await;
+    db.get_round_robin_data(bagan_id).await
+}
+
+#[tauri::command]
+fn get_available_ips() -> Vec<server::NetworkInterfaceInfo> {
+    server::get_available_ips()
+}
+
+#[tauri::command]
+fn generate_qr_svg(url: String) -> String {
+    server::generate_qr_svg(&url)
+}
+
+#[tauri::command]
+async fn get_berita_acara_config(
+    event_id: i64,
+    state: tauri::State<'_, DesktopState>,
+) -> Result<models::BeritaAcaraConfig, String> {
+    let db = state.db_snapshot().await;
+    db.get_berita_acara_config(event_id).await
+}
+
+#[tauri::command]
+async fn save_berita_acara_config(
+    input: models::BeritaAcaraConfig,
+    state: tauri::State<'_, DesktopState>,
+) -> Result<models::BeritaAcaraConfig, String> {
+    let db = state.db_snapshot().await;
+    db.save_berita_acara_config(input).await
+}
+
+#[tauri::command]
+async fn notify_match_running(
+    match_id: i64,
+    tatami: i32,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, DesktopState>,
+) -> Result<(), String> {
+    if match_id <= 0 {
+        return Ok(());
+    }
+    let t_num = tatami.max(1) as i64;
+    let (pool_opt, db_path_opt, current_m) = {
+        let db = state.db_snapshot().await;
+        db.notify_match_running(match_id, tatami.max(1)).await?;
+        let current = db.get_tatami_current_match(tatami.max(1), None).await.ok().flatten();
+        (db.get_pool_cloned(), db.get_active_db_path_cloned(), current)
+    };
+    if let Some(m) = current_m {
+        let live_payload = server::build_live_state_from_match(t_num, &m);
+        {
+            let mut cache = state.live_tatami_cache.lock().await;
+            cache.insert(t_num, live_payload.clone());
+        }
+        let _ = state.server_broadcast.send(server::ArenaMessage {
+            tatami_pk: t_num,
+            channel: "bracket".to_string(),
+            payload: serde_json::json!({
+                "type": "tatami_live_state",
+                "payload": live_payload
+            }),
+        });
+        let mut ipc_payload = live_payload;
+        if let Some(obj) = ipc_payload.as_object_mut() {
+            obj.insert("_from_ws".into(), serde_json::json!(true));
+        }
+        let _ = app.emit("tatami_live_state", &ipc_payload);
+    } else {
+        state.live_tatami_cache.lock().await.remove(&t_num);
+    }
+    if let Some(pool) = pool_opt {
+        let app_handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Ok((synced, failed)) = sync::SyncService::process_sync_queue(&pool, db_path_opt.as_ref()).await {
+                if synced > 0 || failed > 0 {
+                    let _ = app_handle.emit("sync_queue_changed", serde_json::json!({
+                        "synced": synced,
+                        "failed": failed
+                    }));
+                }
+            }
+        });
+    }
+    notify_bracket_changed(&state);
+    Ok(())
 }
 
 /// "Simpan PDF", step 1: the save dialog opens at once, before the (slow) page is prepared.
@@ -2461,6 +2667,13 @@ async fn export_html_to_pdf(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info".into()),
+        )
+        .try_init();
+
     let (broadcast_tx, _rx) = broadcast::channel(server::BROADCAST_CAPACITY);
     let live_cache_arc = Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new()));
 
@@ -2499,32 +2712,39 @@ pub fn run() {
                 }
             });
 
-            // Native IPC bridge: forward tatami_live_state from any webview to Axum server & cache
+            // Native IPC bridge: forward tatami_live_state from any host webview to Axum server & cache.
+            // Events that originated from WS carry `_from_ws: true` and are skipped here so they are
+            // not re-broadcast back to the WS relay.
             let bcast_tx = bcast_tx_for_setup.clone();
             let cache_arc = live_cache_for_setup.clone();
             app.listen("tatami_live_state", move |event| {
                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(event.payload()) {
                     let data = val.get("payload").unwrap_or(&val).clone();
+                    if data.get("_from_ws").and_then(|v| v.as_bool()).unwrap_or(false) {
+                        return;
+                    }
                     if let Some(t_num) = data.get("tatami").and_then(|v| v.as_i64()) {
                         let reset_cache = data.get("resetCache").and_then(|v| v.as_bool()).unwrap_or(false);
                         let cache_clone = cache_arc.clone();
                         let data_clone = data.clone();
-                        tokio::spawn(async move {
-                            let mut cache = cache_clone.lock().await;
-                            if reset_cache {
-                                cache.remove(&t_num);
-                            } else {
-                                cache.insert(t_num, data_clone);
+                        let bcast_clone = bcast_tx.clone();
+                        tauri::async_runtime::spawn(async move {
+                            {
+                                let mut cache = cache_clone.lock().await;
+                                if reset_cache {
+                                    cache.remove(&t_num);
+                                } else {
+                                    cache.insert(t_num, data_clone);
+                                }
                             }
-                        });
-
-                        let _ = bcast_tx.send(server::ArenaMessage {
-                            tatami_pk: t_num,
-                            channel: "bracket".to_string(),
-                            payload: serde_json::json!({
-                                "type": "tatami_live_state",
-                                "payload": data
-                            }),
+                            let _ = bcast_clone.send(server::ArenaMessage {
+                                tatami_pk: t_num,
+                                channel: "bracket".to_string(),
+                                payload: serde_json::json!({
+                                    "type": "tatami_live_state",
+                                    "payload": data
+                                }),
+                            });
                         });
                     }
                 }
@@ -2539,12 +2759,17 @@ pub fn run() {
             refresh_license,
             deactivate_license,
             get_network_info,
+            get_available_ips,
+            generate_qr_svg,
+            get_venue_pin,
+            set_venue_pin,
             check_ip_availability,
             start_arena_server,
             stop_arena_server,
             get_server_status,
             claim_tatami,
             release_tatami,
+            notify_match_running,
             pick_and_mount_database,
             mount_database_path,
             auto_mount_default_database,
@@ -2697,8 +2922,12 @@ pub fn run() {
             get_marshalling_overview,
             broadcast_urgent_call,
             get_results_booklet_data,
+            get_berita_acara_config,
+            save_berita_acara_config,
             get_bob_candidates,
             create_bob_bagan,
+            create_round_robin_bagan,
+            get_round_robin_data,
             export_html_to_pdf,
             choose_pdf_save_path
         ])
@@ -2713,6 +2942,13 @@ pub fn run() {
                                 let _ = win.close();
                             }
                         }
+                        let _ = tauri::async_runtime::block_on(async {
+                            let _ = tokio::time::timeout(
+                                std::time::Duration::from_secs(2),
+                                server::stop_server(),
+                            )
+                            .await;
+                        });
                         app.exit(0);
                     } else if window.label().starts_with("control-panel-") {
                         let state = app.state::<DesktopState>();
@@ -2738,6 +2974,7 @@ pub fn run() {
                                 })
                             };
                             if let Some((tatami, running)) = cleared {
+                                tatami_claim::clear(tatami as i64);
                                 server::announce_tatami_cleared(
                                     Some(&app_clone),
                                     &server_bcast,

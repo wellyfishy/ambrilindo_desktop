@@ -57,8 +57,12 @@ export async function saveAndLeave(): Promise<void> {
   const { guard, proceed } = leaveRequest;
   if (!guard || !proceed) return cancelLeave();
   leaveRequest.saving = true;
-  const ok = await guard.save();
-  leaveRequest.saving = false;
+  let ok = false;
+  try {
+    ok = await guard.save();
+  } finally {
+    leaveRequest.saving = false;
+  }
   if (!ok) return; // keep the dialog open; the editor already showed the error
   cancelLeave();
   await proceed();

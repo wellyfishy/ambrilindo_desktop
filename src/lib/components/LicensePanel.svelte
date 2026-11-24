@@ -24,6 +24,27 @@
   const st = $derived(license.status);
   const modules: LicenseModule[] = ["kata", "kumite", "drawing"];
 
+  const expiryBanner = $derived.by(() => {
+    if (!st?.expiresAt) return null;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const diffSecs = st.expiresAt - nowSec;
+    if (st.state === "active" && diffSecs > 0 && diffSecs <= 7 * 86_400) {
+      const days = Math.ceil(diffSecs / 86_400);
+      return {
+        kind: days <= 3 ? "urgent" : "warn",
+        text: `Lisensi akan berakhir dalam ${days} hari (${fmtDate(st.expiresAt)}). Segera perpanjang sebelum masa aktif habis.`,
+      };
+    }
+    if (st.state === "expired" && diffSecs <= 0 && -diffSecs <= 48 * 3600) {
+      const hrsLeft = Math.max(1, Math.ceil((48 * 3600 + diffSecs) / 3600));
+      return {
+        kind: "grace",
+        text: `Masa tenggang offline aktif (${hrsLeft} jam tersisa): scoring Kata/Kumite tetap berjalan, Drawing & Sinkron Web terkunci.`,
+      };
+    }
+    return null;
+  });
+
   const stateLabel: Record<string, { text: string; cls: string }> = {
     active: { text: "AKTIF", cls: "bg-emerald-500/10 text-emerald-300 border-emerald-500/30" },
     expired: { text: "EXPIRED", cls: "bg-amber-500/10 text-amber-300 border-amber-500/30" },
@@ -83,6 +104,12 @@
   }
 </script>
 
+<svelte:window
+  onkeydown={(e) => {
+    if (license.panelOpen && e.key === "Escape" && busy === "") close();
+  }}
+/>
+
 {#if license.panelOpen}
   <div
     class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs"
@@ -129,6 +156,17 @@
           <dt class="text-zinc-500">Komputer ini</dt><dd class="font-mono text-zinc-400">{st.deviceName}</dd>
           <dt class="text-zinc-500">Cek online</dt><dd class="text-zinc-400">{fmtDateTime(st.lastCheckedAt)}</dd>
         </dl>
+      {/if}
+
+      {#if expiryBanner}
+        <p
+          role="status"
+          class="text-[11px] rounded-xl px-3 py-2 mb-4 border {expiryBanner.kind === 'urgent'
+            ? 'text-rose-200 bg-rose-500/10 border-rose-500/30'
+            : 'text-amber-200 bg-amber-500/[0.08] border-amber-500/25'}"
+        >
+          {expiryBanner.text}
+        </p>
       {/if}
 
       {#if st?.message && st.state !== "active"}
