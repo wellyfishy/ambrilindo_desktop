@@ -35,6 +35,9 @@
 
   // Decision sent, waiting for the control panel to confirm it
   let sending = $state<{ aka: { decision: string; at: number } | null; ao: { decision: string; at: number } | null }>({ aka: null, ao: null });
+  let sendError = $state<{ aka: string; ao: string }>({ aka: "", ao: "" });
+  let acceptPoints = $state<{ aka: number; ao: number }>({ aka: 1, ao: 1 });
+  const lastInProgressTs: Record<VrSide, number> = { aka: 0, ao: 0 };
 
   // Review log for this match
   interface LogRow {
@@ -57,6 +60,9 @@
       // New match on this tatami: start clean
       log = [];
       sending = { aka: null, ao: null };
+      sendError = { aka: "", ao: "" };
+      lastInProgressTs.aka = 0;
+      lastInProgressTs.ao = 0;
       seenAt.aka = null;
       seenAt.ao = null;
     }
@@ -66,6 +72,11 @@
         if (!seenAt[side] || seenAt[side]!.ts !== req.timestamp) {
           seenAt[side] = { ts: req.timestamp, at: Date.now() };
           seenTick++;
+        }
+        if (lastInProgressTs[side] !== req.timestamp) {
+          lastInProgressTs[side] = req.timestamp;
+          acceptPoints = { ...acceptPoints, [side]: req.points && req.points >= 1 && req.points <= 3 ? req.points : 1 };
+          sendError = { ...sendError, [side]: "" };
         }
       }
       if (req && req.status !== "in_progress") {
@@ -91,12 +102,18 @@
     }
   }
 
-  function decide(side: VrSide, decision: "accepted" | "rejected" | "minai") {
+  async function decide(side: VrSide, decision: "accepted" | "rejected" | "minai", chosenPoints?: number) {
     const req = view.requests[side];
     if (!req || req.status !== "in_progress" || sending[side]) return;
+    const pts = decision === "accepted" ? (chosenPoints ?? acceptPoints[side] ?? req.points ?? 1) : undefined;
+    sendError = { ...sendError, [side]: "" };
     sending = { ...sending, [side]: { decision, at: Date.now() } };
-    sendVrDecision(tatamiNumber, side, decision, decision === "accepted" ? req.points : undefined);
     navigator.vibrate?.(decision === "accepted" ? [100, 50, 100] : [200]);
+    const ok = await sendVrDecision(tatamiNumber, side, decision, pts, view.matchId);
+    if (!ok) {
+      sending = { ...sending, [side]: null };
+      sendError = { ...sendError, [side]: "Gagal mengirim keputusan ke control panel. Periksa jaringan lalu coba lagi." };
+    }
   }
 
   function elapsed(side: VrSide): string {
@@ -217,13 +234,29 @@
                   <div class="text-xl font-black font-mono">{elapsed(side)}</div>
                 </div>
               </div>
+              <!-- Open request: choose +1 / +2 / +3 and Accept, or Decline / Minai -->
+              <div class="grid grid-cols-3 gap-2">
+                {#each [1, 2, 3] as pts}
+                  {@const chosen = acceptPoints[side] === pts}
+                  {@const requested = req.points === pts}
+                  <button
+                    type="button"
+                    onclick={() => (acceptPoints = { ...acceptPoints, [side]: pts })}
+                    disabled={!!send}
+                    class="py-2 rounded-xl border-2 font-black transition active:scale-95 disabled:opacity-50 {chosen ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200 ring-1 ring-emerald-400/50' : 'bg-white/[0.03] border-white/10 text-zinc-300 hover:border-white/30'}"
+                  >
+                    <div class="text-lg font-mono leading-none">+{pts}</div>
+                    <div class="text-[10px] tracking-wider uppercase mt-0.5">{POINT_NAME[pts]}{requested ? " •" : ""}</div>
+                  </button>
+                {/each}
+              </div>
               <button
                 type="button"
-                onclick={() => decide(side, "accepted")}
+                onclick={() => decide(side, "accepted", acceptPoints[side])}
                 disabled={!!send}
-                class="flex-1 min-h-[4.5rem] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-black text-xl transition active:scale-[0.98]"
+                class="flex-1 min-h-[4.25rem] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-black text-xl transition active:scale-[0.98]"
               >
-                ✓ ACCEPT{req.points ? ` (+${req.points} ${POINT_NAME[req.points]})` : ""}
+                ✓ ACCEPT (+{acceptPoints[side]} {POINT_NAME[acceptPoints[side]]})
               </button>
               <div class="grid grid-cols-2 gap-2">
                 <button
@@ -243,7 +276,11 @@
                   MINAI (TIDAK TERLIHAT)
                 </button>
               </div>
-              {#if send}
+              {#if sendError[side]}
+                <div class="text-center text-xs font-bold text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-1.5">
+                  {sendError[side]}
+                </div>
+              {:else if send}
                 <div class="text-center text-xs font-bold {now - send.at > 4000 ? 'text-rose-300' : 'text-zinc-400'}">
                   {now - send.at > 4000 ? "Belum dikonfirmasi control panel, periksa koneksi…" : "Mengirim keputusan…"}
                 </div>

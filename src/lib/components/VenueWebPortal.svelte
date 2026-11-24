@@ -5,13 +5,14 @@
 
   let events = $state<EventItem[]>([]);
   let selectedEventId = $state<number | null>(null);
-  let tatamis = $state<number[]>([1, 2, 3, 4]);
+  let tatamis = $state<number[]>([]);
   let selectedTatami = $state<number>(1);
   let selectedRole = $state<string>("wasit_vr");
   let isLoading = $state(true);
   let hostUrl = $state("");
   let loadError = $state("");
-  let hostOnline = $derived(events.length > 0 && !loadError);
+  let serverReachable = $state(false);
+  let hostOnline = $derived(serverReachable && !loadError);
 
   interface RoleOption {
     id: string;
@@ -118,22 +119,32 @@
   // Newest event first (the host lists them that way). Retries until the host answers,
   // so a tablet switched on before the host (or on a flaky LAN) still gets the list.
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let portalUnmounted = false;
   async function loadEvents() {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
     try {
-      const res = await fetch(`${getHostBaseUrl()}/api/events`);
+      const res = await fetch(`${getHostBaseUrl()}/api/events`, { cache: "no-store", signal: controller.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
-      const evList: EventItem[] = json.data || [];
+      const rawList: EventItem[] = json.data || [];
+      const evList = [...rawList].sort((a, b) => b.id - a.id);
       events = evList;
-      loadError = evList.length ? "" : "Belum ada event di meja utama";
+      serverReachable = true;
+      loadError = "";
       if (evList.length > 0 && !evList.some((e) => e.id === selectedEventId)) {
         selectedEventId = evList[0].id;
         await loadTatamisForEvent(evList[0].id);
+      } else if (evList.length === 0) {
+        selectedEventId = null;
+        tatamis = [];
       }
     } catch (err) {
+      serverReachable = false;
       loadError = "Meja utama belum terhubung, mencoba lagi…";
-      retryTimer = setTimeout(loadEvents, 4000);
+      if (!portalUnmounted) retryTimer = setTimeout(loadEvents, 4000);
     } finally {
+      clearTimeout(timeout);
       isLoading = false;
     }
   }
@@ -144,6 +155,7 @@
     }
     loadEvents();
     return () => {
+      portalUnmounted = true;
       if (retryTimer) clearTimeout(retryTimer);
     };
   });
@@ -158,8 +170,10 @@
   }
 
   async function loadTatamisForEvent(eventId: number) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
     try {
-      const res = await fetch(`${getHostBaseUrl()}/api/tatamis/${eventId}`);
+      const res = await fetch(`${getHostBaseUrl()}/api/tatamis/${eventId}`, { cache: "no-store", signal: controller.signal });
       if (res.ok) {
         const json = await res.json();
         const list: TatamiItem[] = json.data || [];
@@ -168,9 +182,14 @@
           if (!tatamis.includes(selectedTatami)) {
             selectedTatami = tatamis[0];
           }
+        } else {
+          tatamis = [];
         }
       }
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 
   function handleNavigate() {
@@ -225,7 +244,7 @@
             class="w-full bg-[#181a22] border border-white/[0.12] focus:border-white text-white text-xs font-medium px-3 py-2 pr-8 rounded-xl outline-none appearance-none cursor-pointer"
           >
             {#if events.length === 0}
-              <option disabled selected value="">{loadError || "Memuat event turnamen…"}</option>
+              <option disabled selected value="">{loadError || (serverReachable ? "Belum ada event di meja utama" : "Memuat event turnamen…")}</option>
             {:else}
               {#each events as ev}
                 <option value={ev.id}>
@@ -248,17 +267,21 @@
           Pilih Tatami / Matras
         </label>
         <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-          {#each tatamis as tNum}
-            <button
-              type="button"
-              onclick={() => (selectedTatami = tNum)}
-              class="flex-1 min-w-[50px] py-2 rounded-xl text-xs font-bold font-mono transition-all {selectedTatami === tNum
-                ? 'bg-white text-black shadow-md scale-[1.02]'
-                : 'bg-[#181a22] hover:bg-white/[0.08] text-zinc-300 border border-white/[0.08]'}"
-            >
-              T.{tNum}
-            </button>
-          {/each}
+          {#if tatamis.length === 0}
+            <div class="py-2 text-xs text-zinc-500">{serverReachable ? "Belum ada tatami di event ini." : "Menunggu data tatami…"}</div>
+          {:else}
+            {#each tatamis as tNum}
+              <button
+                type="button"
+                onclick={() => (selectedTatami = tNum)}
+                class="flex-1 min-w-[50px] py-2 rounded-xl text-xs font-bold font-mono transition-all {selectedTatami === tNum
+                  ? 'bg-white text-black shadow-md scale-[1.02]'
+                  : 'bg-[#181a22] hover:bg-white/[0.08] text-zinc-300 border border-white/[0.08]'}"
+              >
+                T.{tNum}
+              </button>
+            {/each}
+          {/if}
         </div>
       </div>
     </div>
@@ -269,7 +292,9 @@
         <h2 class="text-xs font-bold text-zinc-200 uppercase tracking-wider">PILIH PERAN / LAYAR ARENA</h2>
         <p class="text-[11px] text-zinc-400 mt-0.5">Ketuk peran yang akan dijalankan pada perangkat ini</p>
       </div>
-      <span class="text-[10px] font-mono text-zinc-500">Tatami #{selectedTatami}</span>
+      {#if !activeRoleInfo.allTatami}
+        <span class="text-[10px] font-mono text-zinc-500">Tatami #{selectedTatami}</span>
+      {/if}
     </div>
 
     <!-- Role Cards Grid (Inspired by auth.html) -->
@@ -364,7 +389,8 @@
     <button
       type="button"
       onclick={handleNavigate}
-      class="w-full h-12 bg-white hover:bg-zinc-200 active:scale-[0.99] text-black font-black text-xs sm:text-sm rounded-2xl shadow-xl flex items-center justify-center gap-2 transition-all cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-white/50"
+      disabled={!hostOnline || !selectedEventId}
+      class="w-full h-12 bg-white hover:bg-zinc-200 disabled:opacity-40 disabled:cursor-not-allowed active:scale-[0.99] text-black font-black text-xs sm:text-sm rounded-2xl shadow-xl flex items-center justify-center gap-2 transition-all cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-white/50"
     >
       <span class="truncate">Buka {activeRoleInfo.title}{activeRoleInfo.allTatami ? "" : ` • Tatami ${selectedTatami}`}</span>
       <svg class="w-4 h-4 text-black" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">

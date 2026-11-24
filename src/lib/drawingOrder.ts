@@ -9,9 +9,15 @@ export interface OrderableCategory {
   is_beregu: boolean;
 }
 
-const AGE_ORDER = [
-  "PRA USIA DINI", "PRA-USIA DINI", "USIA DINI", "PRA PEMULA", "PRA-PEMULA", "PEMULA",
-  "KADET", "CADET", "JUNIOR", "U21", "U-21", "UNDER 21", "SENIOR",
+const AGE_TIERS: [RegExp, number][] = [
+  [/\bPRA[-\s]?USIA\s+DINI\b/, 0],
+  [/\bUSIA\s+DINI\b/, 1],
+  [/\bPRA[-\s]?PEMULA\b/, 2],
+  [/\bPEMULA\b/, 3],
+  [/\b(?:KADET|CADET)\b/, 4],
+  [/\bJUNIOR\b/, 5],
+  [/\b(?:U[-\s]?21|UNDER\s+21)\b/, 6],
+  [/\bSENIOR\b/, 7],
 ];
 
 export function drawingGroup(c: OrderableCategory): number {
@@ -23,10 +29,10 @@ export const DRAWING_GROUP_LABEL = ["KATA PERORANGAN", "KATA BEREGU", "KUMITE PE
 
 function ageRank(name: string): number {
   const up = name.toUpperCase();
-  for (let i = 0; i < AGE_ORDER.length; i++) {
-    if (up.includes(AGE_ORDER[i])) return i;
+  for (const [pattern, tier] of AGE_TIERS) {
+    if (pattern.test(up)) return tier;
   }
-  return AGE_ORDER.length;
+  return AGE_TIERS.length;
 }
 
 function weightRank(name: string): number {
@@ -41,8 +47,8 @@ function weightRank(name: string): number {
 
 function genderRank(name: string): number {
   const up = name.toUpperCase();
-  if (/\bPUTRA\b|\bMALE\b/.test(up)) return 0;
-  if (/\bPUTRI\b|\bFEMALE\b/.test(up)) return 1;
+  if (/\b(?:PUTRA|MALE|PA)\b/.test(up)) return 0;
+  if (/\b(?:PUTRI|FEMALE|PI)\b/.test(up)) return 1;
   return 2;
 }
 

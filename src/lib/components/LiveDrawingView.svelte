@@ -10,6 +10,7 @@
   import { invoke } from "$lib/api_client";
   import type { BaganItem, DetailBaganItem, DrawingCategoryInfo, DrawingSummary, EnrichedAtletItem } from "$lib/types";
   import { drawingGroup, DRAWING_GROUP_LABEL, saveLiveProgress, clearLiveProgress } from "$lib/drawingOrder";
+  import { getSharedAudioContext } from "$lib/sounds";
   import { computePodium, deriveBracketMeta, TREE_COL_GAP, TREE_COL_WIDTH, TREE_HEIGHT, treeWidthFor } from "$lib/bracket_layout";
   import BracketTree from "$lib/components/BracketTree.svelte";
 
@@ -98,23 +99,27 @@
       localStorage.setItem(SOUND_KEY, soundOn ? "1" : "0");
     } catch {}
   }
-  let audioCtx: AudioContext | null = null;
   function tone(freq: number, durSec: number, vol = 0.18, delaySec = 0) {
     if (!soundOn) return;
     try {
-      const Ctx = window.AudioContext || (window as any).webkitAudioContext;
-      if (!Ctx) return;
-      audioCtx ??= new Ctx();
-      if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
-      const t = audioCtx.currentTime + delaySec;
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
+      const ctx = getSharedAudioContext();
+      if (!ctx) return;
+      if (ctx.state === "suspended") ctx.resume().catch(() => {});
+      const t = ctx.currentTime + delaySec;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
       osc.type = "sine";
       osc.frequency.setValueAtTime(freq, t);
       gain.gain.setValueAtTime(vol, t);
       gain.gain.exponentialRampToValueAtTime(0.001, t + durSec);
       osc.connect(gain);
-      gain.connect(audioCtx.destination);
+      gain.connect(ctx.destination);
+      osc.onended = () => {
+        try {
+          osc.disconnect();
+          gain.disconnect();
+        } catch {}
+      };
       osc.start(t);
       osc.stop(t + durSec);
     } catch {}
@@ -302,8 +307,17 @@
 
   async function loadDraws(cat: DrawingCategoryInfo): Promise<BaganDraw[]> {
     const bagans = (await invoke<BaganItem[]>("get_bagans", { eventId }))
-      .filter((b) => b.nomor_tanding_id === cat.id)
-      .sort((a, b) => (a.pool || 0) - (b.pool || 0) || (a.nama_bagan || "").localeCompare(b.nama_bagan || ""));
+      .filter(
+        (b) =>
+          b.nomor_tanding_id === cat.id &&
+          b.bagan_kind !== "final" &&
+          b.bagan_kind !== "repechage"
+      )
+      .sort(
+        (a, b) =>
+          (a.pool_index ?? 999) - (b.pool_index ?? 999) ||
+          (a.nama_bagan || "").localeCompare(b.nama_bagan || "")
+      );
     const out: BaganDraw[] = [];
     for (const b of bagans) {
       const matches = (await invoke<DetailBaganItem[]>("get_detail_bagan", { baganId: b.id }))
@@ -330,6 +344,7 @@
     const cat = current;
     if (!cat) return;
     stopTicker();
+    paused = false;
     skip = false;
     stopShuffle = false;
     errorMessage = "";
@@ -425,18 +440,22 @@
     if (!autoNext) return;
     holdLeftMs = HOLD_MS;
     const myIndex = index;
+    let lastTick = performance.now();
     while (holdLeftMs > 0 && !destroyed && phase === "hold" && index === myIndex) {
       await sleep(100);
-      if (!paused) holdLeftMs -= 100;
+      const now = performance.now();
+      const elapsed = now - lastTick;
+      lastTick = now;
+      if (!paused) holdLeftMs = Math.max(0, holdLeftMs - elapsed);
     }
     if (!destroyed && phase === "hold" && index === myIndex) next();
   }
 
   function next() {
     stopTicker();
+    paused = false;
     if (index >= categories.length - 1) {
-      phase = "done";
-      clearLiveProgress(eventId);
+      stop();
       return;
     }
     index += 1;
@@ -452,9 +471,13 @@
     if (!autoNext) return;
     introLeftMs = INTRO_MS;
     const myIndex = index;
+    let lastTick = performance.now();
     while (introLeftMs > 0 && !destroyed && phase === "ready" && index === myIndex) {
       await sleep(100);
-      if (!paused) introLeftMs -= 100;
+      const now = performance.now();
+      const elapsed = now - lastTick;
+      lastTick = now;
+      if (!paused) introLeftMs = Math.max(0, introLeftMs - elapsed);
     }
     if (!destroyed && phase === "ready" && index === myIndex) runCategory();
   }
@@ -511,15 +534,32 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    if (e.repeat) return;
+    const target = e.target as HTMLElement | null;
+    if (
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target instanceof HTMLSelectElement ||
+      target instanceof HTMLButtonElement ||
+      target?.isContentEditable ||
+      target?.closest?.('[role="checkbox"]')
+    ) {
+      return;
+    }
     if (e.key === " ") {
-      e.preventDefault();
-      if (phase !== "done" && phase !== "error") paused = !paused;
+      if (phase !== "done" && phase !== "error" && (phase !== "ready" || introLeftMs > 0)) {
+        e.preventDefault();
+        paused = !paused;
+      }
     } else if (e.key === "Enter" || e.key === "ArrowRight") {
       e.preventDefault();
-      if (phase === "ready") runCategory();
+      if (phase === "ready" && !athletesLoading) runCategory();
       else if (phase === "shuffle" && manualStop && !stopShuffle) stopShuffle = true;
-      else if (phase === "shuffle" || phase === "reveal") skipAnimation();
-      else if (phase === "hold") next();
+      else if ((phase === "shuffle" || phase === "reveal") && shown.length > 0) skipAnimation();
+      else if (phase === "hold") {
+        if (index >= categories.length - 1) stop();
+        else next();
+      }
     }
   }
 

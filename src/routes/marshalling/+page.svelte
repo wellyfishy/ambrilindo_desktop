@@ -1,13 +1,16 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import PortalExitButton from "$lib/components/PortalExitButton.svelte";
   import { apiCall } from "$lib/api_client";
+  import { getSharedAudioContext } from "$lib/sounds";
   import { connectTatamiSocket, type TatamiSocket } from "$lib/liveSync";
   import type { MarshallingOverview, TatamiQueue, UrgentCall, SubmitUrgentCallPayload } from "$lib/types";
 
   let overview = $state<MarshallingOverview | null>(null);
   let isLoading = $state(true);
+  let httpOk = $state(false);
+  let isSendingCall = $state(false);
   let currentTime = $state(new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
   let timerInterval: any = null;
   let refreshInterval: any = null;
@@ -35,7 +38,7 @@
 
   // Event from the portal link (?event= / ?event_id=); without it, the newest event.
   let eventId = $state<number>(
-    parseInt($page.url.searchParams.get("event") || $page.url.searchParams.get("event_id") || "0") || 0
+    parseInt(page.url.searchParams.get("event") || page.url.searchParams.get("event_id") || "0") || 0
   );
 
   async function resolveEvent() {
@@ -94,7 +97,9 @@
         eventId,
         event_id: eventId,
       });
+      httpOk = true;
     } catch (e) {
+      httpOk = false;
       console.warn("Failed to load marshalling overview:", e);
     } finally {
       if (showSpinner) isLoading = false;
@@ -127,16 +132,16 @@
         isLive = true;
         loadData(false); // catch up on what changed while offline
       },
-      () => (isLive = false)
+      () => (isLive = false),
+      { staleMs: 15000, onStale: () => loadData(false) }
     );
   }
 
   // Web Audio Synth Stadium Chime (C5 -> E5 -> G5 ramp)
   function playStadiumChime() {
     try {
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
+      const ctx = getSharedAudioContext();
+      if (!ctx) return;
 
       const notes = [523.25, 659.25, 783.99, 1046.50]; // C5, E5, G5, C6
       notes.forEach((freq, idx) => {
@@ -152,6 +157,12 @@
 
         osc.connect(gain);
         gain.connect(ctx.destination);
+        osc.onended = () => {
+          try {
+            osc.disconnect();
+            gain.disconnect();
+          } catch {}
+        };
 
         osc.start(ctx.currentTime + idx * 0.22);
         osc.stop(ctx.currentTime + idx * 0.22 + 0.6);
@@ -180,6 +191,7 @@
   }
 
   async function handleSendUrgentCall() {
+    if (isSendingCall) return;
     if (!modalAthleteName.trim()) {
       alert("Nama atlet wajib diisi!");
       return;
@@ -192,6 +204,7 @@
       message: modalCallType,
     };
 
+    isSendingCall = true;
     try {
       await apiCall("broadcast_urgent_call", { input: payload });
       isCallModalOpen = false;
@@ -199,6 +212,8 @@
       modalContingent = "";
     } catch (e: any) {
       alert("Gagal memanggil atlet: " + (e?.message || e));
+    } finally {
+      isSendingCall = false;
     }
   }
 
@@ -237,10 +252,10 @@
     <!-- Clock & Quick Action Controls -->
     <div class="flex items-center gap-2 sm:gap-3 shrink-0">
       <span
-        class="flex items-center gap-1.5 px-2 py-1 rounded-full text-[10px] font-bold font-mono border {isLive ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25' : 'bg-amber-500/10 text-amber-300 border-amber-500/25'}"
+        class="flex items-center gap-1.5 px-2 py-1 rounded-full text-[10px] font-bold font-mono border {isLive ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25' : typeof navigator !== 'undefined' && navigator.onLine === false ? 'bg-rose-500/10 text-rose-400 border-rose-500/25' : httpOk ? 'bg-amber-500/10 text-amber-300 border-amber-500/25' : 'bg-rose-500/10 text-rose-400 border-rose-500/25'}"
       >
-        <span class="w-1.5 h-1.5 rounded-full {isLive ? 'bg-emerald-400' : 'bg-amber-300 animate-pulse'}"></span>
-        {isLive ? "LIVE" : "MENYAMBUNG"}
+        <span class="w-1.5 h-1.5 rounded-full {isLive ? 'bg-emerald-400' : httpOk ? 'bg-amber-300 animate-pulse' : 'bg-rose-400'}"></span>
+        {isLive ? "LIVE" : typeof navigator !== "undefined" && navigator.onLine === false ? "OFFLINE" : httpOk ? "MENYAMBUNG" : "OFFLINE"}
       </span>
       <!-- Digital Clock -->
       <div class="hidden sm:block px-4 py-1.5 rounded-xl bg-[#0d0e12] border border-white/[0.1] font-mono text-base font-black text-amber-400 tracking-widest shadow-inner">
@@ -460,6 +475,9 @@
                   if (tQueue.next_match) {
                     modalAthleteName = `${tQueue.next_match.atlet1_nama} & ${tQueue.next_match.atlet2_nama}`;
                     modalContingent = `${tQueue.next_match.atlet1_kontingen} / ${tQueue.next_match.atlet2_kontingen}`;
+                  } else {
+                    modalAthleteName = "";
+                    modalContingent = "";
                   }
                   isCallModalOpen = true;
                 }}
@@ -560,9 +578,10 @@
           <button
             type="button"
             onclick={handleSendUrgentCall}
-            class="px-5 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition shadow-md active:scale-95 flex items-center space-x-1"
+            disabled={isSendingCall}
+            class="px-5 py-2 rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-xs font-bold transition shadow-md active:scale-95 flex items-center space-x-1"
           >
-            <span>📢 Siarkan Panggilan</span>
+            <span>{isSendingCall ? "Mengirim..." : "📢 Siarkan Panggilan"}</span>
           </button>
         </div>
       </div>

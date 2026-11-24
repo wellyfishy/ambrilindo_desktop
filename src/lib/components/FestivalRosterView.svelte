@@ -62,10 +62,6 @@
     }
   });
 
-  onMount(() => {
-    loadFestivalData();
-  });
-
   async function loadFestivalData() {
     isLoading = true;
     try {
@@ -244,23 +240,28 @@
     }
   }
 
-  // Move Category Up or Down inside its Tatami
-  function moveCategoryOrder(secIdx: number, catIdx: number, dir: "up" | "down") {
+  // Move Category Up or Down inside its Tatami (using real section & category IDs so active filters never corrupt order)
+  function moveCategoryOrder(tatamiId: number, catId: number, dir: "up" | "down") {
     if (!data) return;
-    const sec = data.sections[secIdx];
+    const sec = data.sections.find((s) => s.tatami_id === tatamiId);
     if (!sec) return;
+    const realIdx = sec.categories.findIndex((c) => c.id === catId);
+    if (realIdx < 0) return;
 
-    if (dir === "up" && catIdx > 0) {
-      const temp = sec.categories[catIdx];
-      sec.categories[catIdx] = sec.categories[catIdx - 1];
-      sec.categories[catIdx - 1] = temp;
-      markDirty();
-    } else if (dir === "down" && catIdx < sec.categories.length - 1) {
-      const temp = sec.categories[catIdx];
-      sec.categories[catIdx] = sec.categories[catIdx + 1];
-      sec.categories[catIdx + 1] = temp;
-      markDirty();
+    const visibleSec = filteredSections.find((s) => s.tatami_id === tatamiId);
+    const visibleIdx = visibleSec ? visibleSec.categories.findIndex((c) => c.id === catId) : -1;
+    let swapIdx = dir === "up" ? realIdx - 1 : realIdx + 1;
+    if (visibleSec && visibleIdx >= 0) {
+      const targetVisible = dir === "up" ? visibleSec.categories[visibleIdx - 1] : visibleSec.categories[visibleIdx + 1];
+      if (!targetVisible) return;
+      swapIdx = sec.categories.findIndex((c) => c.id === targetVisible.id);
     }
+    if (swapIdx < 0 || swapIdx >= sec.categories.length || swapIdx === realIdx) return;
+
+    const temp = sec.categories[realIdx];
+    sec.categories[realIdx] = sec.categories[swapIdx];
+    sec.categories[swapIdx] = temp;
+    markDirty();
   }
 
   // Build FestivalRosterState for saving
@@ -363,11 +364,12 @@
   }
 
   async function executeMixCategories() {
-    if (mixSourceIds.length === 0) {
-      onShowToast("Pilih minimal 1 kategori festival untuk digabung.", "error");
+    if (mixSourceIds.length < 2) {
+      onShowToast("Pilih minimal 2 kategori festival untuk digabung.", "error");
       return;
     }
-    if (!mixNewName.trim()) {
+    const stripped = mixNewName.trim().replace(/^FESTIVAL\s*/i, "").trim().toUpperCase();
+    if (!stripped) {
       onShowToast("Masukkan nama kategori gabungan baru.", "error");
       return;
     }
@@ -378,7 +380,7 @@
         eventId,
         sourceIds: mixSourceIds,
         targetId: null,
-        newName: mixNewName.trim().toUpperCase(),
+        newName: `FESTIVAL ${stripped}`,
         deleteSources: mixDeleteSources,
       });
       data = res;
@@ -708,7 +710,7 @@
 
                     <!-- Move Order Buttons -->
                     <button
-                      onclick={() => moveCategoryOrder(sIdx, cIdx, "up")}
+                      onclick={() => moveCategoryOrder(sec.tatami_id, cat.id, "up")}
                       disabled={cIdx === 0}
                       class="p-1 text-zinc-400 hover:text-white disabled:opacity-20 transition"
                       title="Pindahkan urutan naik"
@@ -716,7 +718,7 @@
                       <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 15l7-7 7 7"/></svg>
                     </button>
                     <button
-                      onclick={() => moveCategoryOrder(sIdx, cIdx, "down")}
+                      onclick={() => moveCategoryOrder(sec.tatami_id, cat.id, "down")}
                       disabled={cIdx === sec.categories.length - 1}
                       class="p-1 text-zinc-400 hover:text-white disabled:opacity-20 transition"
                       title="Pindahkan urutan turun"
@@ -966,7 +968,7 @@
         </button>
         <button
           onclick={executeMixCategories}
-          disabled={isMixing || mixSourceIds.length === 0}
+          disabled={isMixing || mixSourceIds.length < 2}
           class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl shadow-md transition disabled:opacity-50"
         >
           {isMixing ? 'Menggabungkan...' : 'Gabungkan Sekarang'}

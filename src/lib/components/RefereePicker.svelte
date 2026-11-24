@@ -122,7 +122,7 @@
               {c.wasit.nama_perguruan || "PB / Umum"}{c.wasit.kab_kota ? ` • ${c.wasit.kab_kota}` : ""}
             </div>
             <div class="mt-1 flex flex-wrap gap-1 text-[10px] font-mono font-bold">
-              <span class="px-1.5 py-0.5 rounded {c.rank % 3 === 0 && !c.conflict && !c.busy ? 'bg-emerald-500/15 text-emerald-300' : 'bg-white/[0.06] text-zinc-300'}">
+              <span class="px-1.5 py-0.5 rounded {c.rank === 0 ? 'bg-emerald-500/15 text-emerald-300' : 'bg-white/[0.06] text-zinc-300'}">
                 {c.label}
               </span>
               {#if c.wasit.keterangan}

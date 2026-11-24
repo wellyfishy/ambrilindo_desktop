@@ -34,7 +34,7 @@
     isBrowser = !(window as any).__TAURI_INTERNALS__;
     if (!isBrowser || !autohide) return;
     window.addEventListener("mousemove", wake);
-    window.addEventListener("touchstart", wake);
+    window.addEventListener("touchstart", wake, { passive: true });
     return () => {
       window.removeEventListener("mousemove", wake);
       window.removeEventListener("touchstart", wake);
@@ -42,6 +42,12 @@
     };
   });
 </script>
+
+<svelte:window
+  onkeydown={(e) => {
+    if (confirmOpen && e.key === "Escape") confirmOpen = false;
+  }}
+/>
 
 {#if isBrowser}
   <button
@@ -59,7 +65,13 @@
   </button>
 
   {#if confirmOpen}
-    <div class="fixed inset-0 z-[100] bg-black/80 backdrop-blur-sm flex items-center justify-center p-5" role="presentation">
+    <div
+      class="fixed inset-0 z-[100] bg-black/80 backdrop-blur-sm flex items-center justify-center p-5"
+      role="presentation"
+      onclick={(e) => {
+        if (e.target === e.currentTarget) confirmOpen = false;
+      }}
+    >
       <div class="w-full max-w-sm bg-[#181a20] border border-white/10 rounded-2xl p-5 shadow-2xl" role="dialog" aria-modal="true" aria-label={title}>
         <div class="flex items-center gap-3">
           <div class="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center shrink-0">

@@ -45,6 +45,29 @@
 
   let selectedCount = $derived(proposals.filter((p) => p.selected).length);
 
+  let usedCategoryIds = $derived.by(() => {
+    const ids = new Set<number>();
+    for (const g of existingMixGroups) {
+      ids.add(g.primary_category_id);
+      for (const sid of g.secondary_category_ids) ids.add(sid);
+    }
+    for (const p of proposals) {
+      ids.add(p.sourceCategory.id);
+      for (const tc of p.targetCategories) ids.add(tc.id);
+    }
+    return ids;
+  });
+
+  function isStrictCompatible(a: FestivalCategoryItemLike, b: FestivalCategoryItemLike): boolean {
+    const pa = parseFestivalCategory(a.nama);
+    const pb = parseFestivalCategory(b.nama);
+    if (pa.discipline === "unknown" || pb.discipline === "unknown") return false;
+    if (pa.discipline !== pb.discipline) return false;
+    if (pa.gender === "unknown" || pb.gender === "unknown") return false;
+    if (pa.gender !== pb.gender) return false;
+    return true;
+  }
+
   // Active dropdown picker state for adding another class to a proposal
   let activeAddPickerProposalId = $state<string | null>(null);
 
@@ -72,9 +95,18 @@
   /**
    * Adds another category to a proposal (enabling Mix 3 Kelas).
    */
-  function handleAddCategory(proposalId: string, categoryToAdd: FestivalCategoryItemLike) {
+  function handleAddCategory(proposalId: string, categoryToAdd: FestivalCategoryItemLike): boolean {
     const idx = proposals.findIndex((x) => x.id === proposalId);
-    if (idx === -1) return;
+    if (idx === -1) return false;
+
+    if (usedCategoryIds.has(categoryToAdd.id)) {
+      onShowToast(`Kategori ${categoryToAdd.nama} sudah dipakai di kelompok mix lain.`, "error");
+      return false;
+    }
+    if (!isStrictCompatible(proposals[idx].sourceCategory, categoryToAdd)) {
+      onShowToast(`Kategori ${categoryToAdd.nama} tidak kompatibel (disiplin/gender berbeda).`, "error");
+      return false;
+    }
 
     const updated = addCategoryToProposal(proposals[idx], categoryToAdd);
     proposals[idx] = updated;
@@ -84,6 +116,7 @@
     activeAddPickerProposalId = null;
 
     onShowToast(`Berhasil menambahkan kelas ${categoryToAdd.nama} ke bagan gabungan.`, "success");
+    return true;
   }
 
   /**
@@ -122,12 +155,24 @@
     onShowToast("Kategori dikeluarkan dari bagan gabungan.", "info");
   }
 
+  function getCompatibleProposalsForQuickMerge(unmatchedCat: FestivalCategoryItemLike): { proposal: AutoMixProposal; idx: number }[] {
+    if (usedCategoryIds.has(unmatchedCat.id)) return [];
+    const out: { proposal: AutoMixProposal; idx: number }[] = [];
+    proposals.forEach((p, idx) => {
+      if (isStrictCompatible(p.sourceCategory, unmatchedCat)) {
+        out.push({ proposal: p, idx });
+      }
+    });
+    return out;
+  }
+
   /**
    * Quick action from unmatched list to merge directly into an existing proposal.
    */
-  function handleQuickMerge(unmatchedCat: FestivalCategoryItemLike, targetProposalId: string) {
+  function handleQuickMerge(unmatchedCat: FestivalCategoryItemLike, targetProposalId: string, selectEl?: HTMLSelectElement) {
     if (!targetProposalId) return;
-    handleAddCategory(targetProposalId, unmatchedCat);
+    const ok = handleAddCategory(targetProposalId, unmatchedCat);
+    if (!ok && selectEl) selectEl.value = "";
   }
 
   /**
@@ -135,24 +180,17 @@
    */
   function getEligibleAddCandidates(proposal: AutoMixProposal): FestivalCategoryItemLike[] {
     const sourceParsed = parseFestivalCategory(proposal.sourceCategory.nama);
-    const existingIds = new Set([
-      proposal.sourceCategory.id,
-      ...proposal.targetCategories.map((c) => c.id),
-    ]);
 
     return categories.filter((c) => {
-      if (existingIds.has(c.id)) return false;
+      if (usedCategoryIds.has(c.id)) return false;
       const cnt = c.athlete_count ?? c.atlet_count ?? 0;
       if (cnt <= 0) return false;
+      if (!isStrictCompatible(proposal.sourceCategory, c)) return false;
 
       const candParsed = parseFestivalCategory(c.nama);
-      // Same discipline & gender
-      if (candParsed.discipline !== sourceParsed.discipline) return false;
-      if (candParsed.gender !== sourceParsed.gender) return false;
-
-      // Tier proximity <= 2
+      if ((sourceParsed.ageTier > 0) !== (candParsed.ageTier > 0)) return false;
       if (sourceParsed.ageTier > 0 && candParsed.ageTier > 0) {
-        if (Math.abs(sourceParsed.ageTier - candParsed.ageTier) > 2) return false;
+        if (Math.abs(sourceParsed.ageTier - candParsed.ageTier) > 1) return false;
       }
       return true;
     });
@@ -165,11 +203,24 @@
       return;
     }
 
-    // Verify bagan names are not empty
+    // Verify bagan names are not empty and no category ID is duplicated across groups
+    const seenIds = new Set<number>();
+    for (const g of existingMixGroups) {
+      seenIds.add(g.primary_category_id);
+      for (const sid of g.secondary_category_ids) seenIds.add(sid);
+    }
     for (const p of selectedProposals) {
       if (!p.proposedBaganName.trim()) {
         onShowToast(`Nama bagan untuk penggabungan ID ${p.sourceCategory.id} tidak boleh kosong.`, "error");
         return;
+      }
+      const groupIds = [p.sourceCategory.id, ...p.targetCategories.map((c) => c.id)];
+      for (const id of groupIds) {
+        if (seenIds.has(id)) {
+          onShowToast(`Kategori ID ${id} muncul di lebih dari satu kelompok mix.`, "error");
+          return;
+        }
+        seenIds.add(id);
       }
     }
 
@@ -516,23 +567,29 @@
                 </div>
 
                 {#if proposals.length > 0}
+                  {@const compatibleProposals = getCompatibleProposalsForQuickMerge(us)}
                   <div class="flex items-center space-x-2">
-                    <select
-                      onchange={(e) => {
-                        const targetId = (e.target as HTMLSelectElement).value;
-                        if (targetId) {
-                          handleQuickMerge(us, targetId);
-                        }
-                      }}
-                      class="bg-black/60 text-amber-300 font-mono text-xs px-2.5 py-1.5 rounded border border-amber-500/40 focus:outline-none focus:border-amber-400 cursor-pointer"
-                    >
-                      <option value="">➕ Gabungkan ke Usulan...</option>
-                      {#each proposals as p, idx}
-                        <option value={p.id}>
-                          Usulan #{idx + 1}: {p.proposedBaganName.slice(0, 45)}...
-                        </option>
-                      {/each}
-                    </select>
+                    {#if compatibleProposals.length > 0}
+                      <select
+                        onchange={(e) => {
+                          const el = e.target as HTMLSelectElement;
+                          const targetId = el.value;
+                          if (targetId) {
+                            handleQuickMerge(us, targetId, el);
+                          }
+                        }}
+                        class="bg-black/60 text-amber-300 font-mono text-xs px-2.5 py-1.5 rounded border border-amber-500/40 focus:outline-none focus:border-amber-400 cursor-pointer"
+                      >
+                        <option value="">➕ Gabungkan ke Usulan...</option>
+                        {#each compatibleProposals as { proposal: p, idx }}
+                          <option value={p.id}>
+                            Usulan #{idx + 1}: {p.proposedBaganName.slice(0, 45)}...
+                          </option>
+                        {/each}
+                      </select>
+                    {:else}
+                      <span class="text-[10px] font-mono text-zinc-500 italic">Tidak ada usulan kompatibel</span>
+                    {/if}
                   </div>
                 {/if}
               </div>

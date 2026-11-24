@@ -6,20 +6,30 @@
   let eventName = $state("");
   let eventId = $state<number | null>(null);
   let tatamis = $state<number[]>([]);
-  let status = $state<"loading" | "ready" | "error">("loading");
+  let status = $state<"loading" | "ready" | "empty" | "error">("loading");
 
   async function load() {
     status = "loading";
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
     try {
       const base = getHostBaseUrl();
-      const evRes = await fetch(`${base}/api/events`);
+      const evRes = await fetch(`${base}/api/events`, { cache: "no-store", signal: controller.signal });
+      if (!evRes.ok) throw new Error("events http");
       const events = (await evRes.json())?.data || [];
-      if (!evRes.ok || events.length === 0) throw new Error("no event");
+      if (events.length === 0) {
+        eventName = "";
+        eventId = null;
+        tatamis = [];
+        status = "empty";
+        return;
+      }
       // Newest event first (the host lists events by id, newest on top).
       const ev = [...events].sort((a: any, b: any) => b.id - a.id)[0];
       eventName = ev.nama_event || "";
       eventId = ev.id;
-      const tRes = await fetch(`${base}/api/tatamis/${ev.id}`);
+      const tRes = await fetch(`${base}/api/tatamis/${ev.id}`, { cache: "no-store", signal: controller.signal });
+      if (!tRes.ok) throw new Error("tatamis http");
       const list = (await tRes.json())?.data || [];
       tatamis = list
         .map((t: any) => Number(t.tatami_number))
@@ -28,6 +38,8 @@
       status = "ready";
     } catch (_) {
       status = "error";
+    } finally {
+      clearTimeout(timeout);
     }
   }
 
@@ -53,6 +65,8 @@
         <div class="text-sm text-rose-300 font-semibold">Tidak bisa terhubung ke meja pertandingan.</div>
         <button type="button" onclick={load} class="mt-4 h-11 px-5 rounded-xl bg-white text-black font-black text-sm">Coba lagi</button>
       </div>
+    {:else if status === "empty"}
+      <div class="mt-8 text-center text-sm text-zinc-400">Belum ada event aktif di meja utama.</div>
     {:else if tatamis.length === 0}
       <div class="mt-8 text-center text-sm text-zinc-400">Event ini belum punya tatami.</div>
     {:else}

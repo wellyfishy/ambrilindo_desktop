@@ -1256,6 +1256,7 @@ export interface BobSourceCategory {
   nomor_tanding_id: number;
   nama_bagan: string;
   kode_bagan: string;
+  tipe_tanding?: string | null;
   juara_1_id: number | null;
   juara_1_nama: string | null;
   juara_1_kontingen: string | null;

@@ -117,9 +117,9 @@
       ]);
       categories = data || [];
       mixGroups = loadedMix || [];
-      // Auto-select categories that have athletes
+      // Auto-select unlocked categories that have athletes
       selectedCategoryIds = categories
-        .filter((c) => c.athlete_count > 0)
+        .filter((c) => c.athlete_count > 0 && !isLocked(c))
         .map((c) => c.id);
     } catch (err: any) {
       console.error("Gagal memuat kategori festival:", err);
@@ -129,7 +129,7 @@
         if (res.ok) {
           const json = await res.json();
           categories = json.data || [];
-          selectedCategoryIds = categories.filter((c) => c.athlete_count > 0).map((c) => c.id);
+          selectedCategoryIds = categories.filter((c) => c.athlete_count > 0 && !isLocked(c)).map((c) => c.id);
         } else {
           executionError = String(err?.message || err);
         }
@@ -198,7 +198,13 @@
       }, 0)
   );
 
+  function isLocked(c: { finished_matches?: number }) {
+    return (c.finished_matches ?? 0) > 0;
+  }
+
   function toggleCategory(catId: number) {
+    const cat = categories.find((c) => c.id === catId);
+    if (cat && isLocked(cat) && !selectedCategoryIds.includes(catId)) return;
     if (selectedCategoryIds.includes(catId)) {
       selectedCategoryIds = selectedCategoryIds.filter((id) => id !== catId);
     } else {
@@ -207,7 +213,7 @@
   }
 
   function selectAll() {
-    selectedCategoryIds = categories.filter((c) => c.athlete_count > 0).map((c) => c.id);
+    selectedCategoryIds = categories.filter((c) => c.athlete_count > 0 && !isLocked(c)).map((c) => c.id);
   }
 
   function deselectAll() {
@@ -462,16 +468,18 @@
               {@const mixInfo = getCategoryMixInfo(cat.id)}
               {@const isSelected = selectedCategoryIds.includes(cat.id)}
               {@const hasAthletes = cat.athlete_count > 0}
+              {@const locked = isLocked(cat)}
               {@const effectiveAthleteCount = (mixInfo?.isPrimary && mixInfo.combinedAthleteCount !== undefined) ? mixInfo.combinedAthleteCount : cat.athlete_count}
               {@const breakdown = getGroupBreakdown(effectiveAthleteCount)}
               <div
-                class="px-3.5 py-2.5 flex items-center justify-between hover:bg-white/[0.02] transition {isSelected ? 'bg-emerald-500/[0.04]' : ''} {!hasAthletes ? 'opacity-40' : ''}"
+                title={locked ? `Sudah ${cat.finished_matches} partai selesai. Hapus bagannya dulu bila ingin diundi ulang.` : undefined}
+                class="px-3.5 py-2.5 flex items-center justify-between hover:bg-white/[0.02] transition {isSelected ? 'bg-emerald-500/[0.04]' : ''} {!hasAthletes ? 'opacity-40' : locked ? 'opacity-60' : ''}"
               >
                 <div class="flex items-center space-x-3 min-w-0 flex-1">
                   <input
                     type="checkbox"
                     checked={isSelected}
-                    disabled={!hasAthletes || isExecuting}
+                    disabled={!hasAthletes || locked || isExecuting}
                     onchange={() => toggleCategory(cat.id)}
                     class="accent-emerald-500 w-4 h-4 rounded cursor-pointer disabled:cursor-not-allowed"
                   />
@@ -514,14 +522,16 @@
                       <span class="px-2 py-0.5 rounded text-[10px] font-mono font-black bg-amber-500/20 text-amber-300 border border-amber-500/40">
                         ⚡ BAGAN MIX ({mixInfo.totalClasses} KELAS)
                       </span>
-                      <button
-                        type="button"
-                        onclick={(e) => { e.stopPropagation(); handleRemoveMixGroup(cat.id); }}
-                        class="text-zinc-400 hover:text-red-400 px-1 py-0.5 text-xs transition cursor-pointer font-bold"
-                        title="Batalkan Mix untuk bagan ini"
-                      >
-                        ✕ Batal
-                      </button>
+                      {#if !locked}
+                        <button
+                          type="button"
+                          onclick={(e) => { e.stopPropagation(); handleRemoveMixGroup(cat.id); }}
+                          class="text-zinc-400 hover:text-red-400 px-1 py-0.5 text-xs transition cursor-pointer font-bold"
+                          title="Batalkan Mix untuk bagan ini"
+                        >
+                          ✕ Batal
+                        </button>
+                      {/if}
                     {:else}
                       <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-white/[0.06] text-zinc-400 border border-white/[0.1]">
                         ⚡ Digabung #{mixInfo.primaryId}
@@ -531,16 +541,22 @@
                     <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 animate-pulse">
                       1 Atlet (Solo)
                     </span>
-                    <button
-                      type="button"
-                      onclick={(e) => { e.stopPropagation(); openSmartMixForCategory(cat); }}
-                      class="h-7 px-2.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-black font-black text-[10px] rounded-lg shadow-xs flex items-center space-x-1 transition active:scale-95 cursor-pointer"
-                      title="Buka rekomendasi cerdas untuk menggabungkan kategori ini"
-                    >
-                      <span>⚡ Mix</span>
-                    </button>
+                    {#if !locked}
+                      <button
+                        type="button"
+                        onclick={(e) => { e.stopPropagation(); openSmartMixForCategory(cat); }}
+                        class="h-7 px-2.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-black font-black text-[10px] rounded-lg shadow-xs flex items-center space-x-1 transition active:scale-95 cursor-pointer"
+                        title="Buka rekomendasi cerdas untuk menggabungkan kategori ini"
+                      >
+                        <span>⚡ Mix</span>
+                      </button>
+                    {/if}
                   {/if}
-                  {#if cat.bagan_count > 0}
+                  {#if locked}
+                    <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                      SUDAH BERTANDING ({cat.finished_matches})
+                    </span>
+                  {:else if cat.bagan_count > 0}
                     <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/15 text-amber-400 border border-amber-500/20">
                       {cat.bagan_count} Bagan Ada
                     </span>

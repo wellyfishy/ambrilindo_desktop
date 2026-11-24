@@ -32,10 +32,20 @@
   );
 
 
+  function applyAssignedTatami(m: DetailBaganItem | null | undefined, hasExplicitTatami: boolean) {
+    const assigned = m?.assigned_tatami_id;
+    if (!hasExplicitTatami && assigned && assigned > 0) {
+      tatamiNumber = assigned;
+    }
+  }
+
   /** followActiveBout: after a team bout is saved, open the next bout to play */
-  async function loadMatchData(opts: { followActiveBout?: boolean } = {}) {
-    isLoading = true;
-    errorMessage = null;
+  async function loadMatchData(opts: { followActiveBout?: boolean; silent?: boolean } = {}) {
+    const showSpinner = !opts.silent || !currentMatch;
+    if (showSpinner) {
+      isLoading = true;
+      errorMessage = null;
+    }
 
     const qHost = page.url.searchParams.get("hostUrl") || page.url.searchParams.get("host");
     if (qHost) {
@@ -117,7 +127,7 @@
       baganName = qCat;
       baganInfo = {
         id: 0,
-        event_id: 1,
+        event_id: null,
         nama_bagan: qCat,
         nomor_tanding_id: null,
         tipe_tanding: qDisc === "kata" ? "1" : "2",
@@ -170,21 +180,20 @@
           if (!opts.followActiveBout && currentMatch && tInfo.bouts.some((b) => b.bout_id === currentMatch?.id)) {
             targetBoutId = currentMatch.id;
           }
-          const foundBout = matches.find((m) => m.id === targetBoutId);
+          let foundBout = matches.find((m) => m.id === targetBoutId);
+          if (!foundBout && targetBoutId > 0) {
+            try {
+              foundBout = (await invoke<DetailBaganItem | null>("get_detail_bagan_by_id", { matchId: targetBoutId })) ?? undefined;
+            } catch (_) {}
+          }
           if (foundBout) {
             currentMatch = foundBout;
-            if (!hasExplicitTatami && foundBout.assigned_tatami_id) {
-              const assigned = foundBout.assigned_tatami_id;
-              tatamiNumber = assigned < 20 ? assigned : tatamiNumber;
-            }
+            applyAssignedTatami(foundBout, hasExplicitTatami);
           } else {
             const foundParent = matches.find((m) => m.id === matchId);
             if (foundParent) {
               currentMatch = foundParent;
-              if (!hasExplicitTatami && foundParent.assigned_tatami_id) {
-                const assigned = foundParent.assigned_tatami_id;
-                tatamiNumber = assigned < 20 ? assigned : tatamiNumber;
-              }
+              applyAssignedTatami(foundParent, hasExplicitTatami);
             }
           }
         } else {
@@ -194,10 +203,7 @@
             throw new Error(`Partai dengan ID ${matchId} tidak ditemukan dalam bagan #${baganId}.`);
           }
           currentMatch = found;
-          if (!hasExplicitTatami && found.assigned_tatami_id) {
-            const assigned = found.assigned_tatami_id;
-            tatamiNumber = assigned < 20 ? assigned : tatamiNumber;
-          }
+          applyAssignedTatami(found, hasExplicitTatami);
         }
       } catch (e) {
         console.warn("get_team_match_info check:", e);
@@ -206,10 +212,7 @@
           throw new Error(`Partai dengan ID ${matchId} tidak ditemukan dalam bagan #${baganId}.`);
         }
         currentMatch = found;
-        if (!hasExplicitTatami && found.assigned_tatami_id) {
-          const assigned = found.assigned_tatami_id;
-          tatamiNumber = assigned < 20 ? assigned : tatamiNumber;
-        }
+        applyAssignedTatami(found, hasExplicitTatami);
       }
 
       // 3. Fetch bagan info directly by baganId
@@ -220,15 +223,7 @@
           baganName = b.nama_bagan || "";
         }
       } catch (e) {
-        console.warn("Gagal memuat info bagan by ID, fallback get_bagans:", e);
-        try {
-          const bagans: BaganItem[] = await invoke("get_bagans", { eventId: 1 });
-          const b = bagans.find((x) => x.id === baganId);
-          if (b) {
-            baganInfo = b;
-            baganName = b.nama_bagan || "";
-          }
-        } catch (_) {}
+        console.warn("Gagal memuat info bagan by ID:", e);
       }
 
       // 3b. The event's real name for the scoreboard header (otherwise every scoreboard
@@ -266,10 +261,14 @@
       logoMap = map;
     } catch (err: any) {
       console.error("Gagal memuat detail partai:", err);
-      // Never show a stand-in match: scoring it would write results nowhere.
-      errorMessage = `Partai tidak bisa dimuat dari meja utama: ${err?.message || err}`;
+      if (showSpinner) {
+        // Never show a stand-in match: scoring it would write results nowhere.
+        errorMessage = `Partai tidak bisa dimuat dari meja utama: ${err?.message || err}`;
+      } else {
+        alert("Gagal menyegarkan data partai: " + (err?.message || err));
+      }
     } finally {
-      isLoading = false;
+      if (showSpinner) isLoading = false;
     }
   }
 
@@ -292,18 +291,21 @@
   }
 
   async function handleSwitchBout(boutId: number) {
-    const target = allMatchesInBagan.find((m) => m.id === boutId);
-    if (target) {
-      currentMatch = target;
-    } else {
+    let target = allMatchesInBagan.find((m) => m.id === boutId);
+    if (!target) {
+      try {
+        target = (await invoke<DetailBaganItem | null>("get_detail_bagan_by_id", { matchId: boutId })) ?? undefined;
+      } catch (_) {}
+    }
+    if (!target) {
       try {
         const matches: DetailBaganItem[] = await invoke("get_detail_bagan", { baganId });
         allMatchesInBagan = matches;
-        const found = matches.find((m) => m.id === boutId);
-        if (found) {
-          currentMatch = found;
-        }
+        target = matches.find((m) => m.id === boutId);
       } catch (_) {}
+    }
+    if (target) {
+      currentMatch = target;
     }
 
     if (teamMatchInfo) {
@@ -320,7 +322,7 @@
     if (!teamMatchInfo) return;
     try {
       await invoke("add_team_bout", { parentMatchId: teamMatchInfo.parent_match_id });
-      await loadMatchData();
+      await loadMatchData({ silent: true });
     } catch (err: any) {
       alert("Gagal menambah partai: " + (err?.message || err));
     }
@@ -330,7 +332,7 @@
     if (!confirm("Hapus partai beregu ini?")) return;
     try {
       await invoke("delete_team_bout", { boutId });
-      await loadMatchData();
+      await loadMatchData({ silent: true });
     } catch (err: any) {
       alert("Gagal menghapus partai: " + (err?.message || err));
     }
@@ -339,7 +341,7 @@
   async function handleAssignBoutAthletes(input: AssignBoutAthletesInput) {
     try {
       await invoke("assign_bout_athletes", { input });
-      await loadMatchData();
+      await loadMatchData({ silent: true });
     } catch (err: any) {
       alert("Gagal menyimpan atlet partai: " + (err?.message || err));
     }
@@ -372,7 +374,7 @@
     try {
       await emit("bracket_updated", { matchId: teamMatchInfo.parent_match_id, baganId });
     } catch (_) {}
-    await loadMatchData({ followActiveBout: true });
+    await loadMatchData({ followActiveBout: true, silent: true });
   }
 
   async function handleSaveMatchResult(input: SaveMatchInput) {
@@ -407,7 +409,7 @@
       if (teamMatchInfo?.is_team_match) {
         // Team match: reload the team score and move on to the next bout to play
         // (staying on the saved bout made the next save overwrite it)
-        await loadMatchData({ followActiveBout: true });
+        await loadMatchData({ followActiveBout: true, silent: true });
       } else {
         // Close this window after successful save for standard individual match
         await handleCloseWindow();
@@ -481,9 +483,10 @@
       hostUrl={getHostBaseUrl()}
       logoMap={logoMap}
       teamMatchInfo={teamMatchInfo}
+      allMatchesInBagan={allMatchesInBagan}
       onBack={handleCloseWindow}
       onSave={handleSaveMatchResult}
-      onRefreshTeam={loadMatchData}
+      onRefreshTeam={() => loadMatchData({ silent: true })}
       onSwitchBout={handleSwitchBout}
       onAddBout={handleAddBout}
       onDeleteBout={handleDeleteBout}

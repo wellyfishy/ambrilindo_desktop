@@ -637,6 +637,15 @@ async fn get_detail_bagan(
 }
 
 #[tauri::command]
+async fn get_detail_bagan_by_id(
+    match_id: i64,
+    state: tauri::State<'_, DesktopState>,
+) -> Result<Option<EnrichedDetailBagan>, String> {
+    let db = state.db_snapshot().await;
+    db.get_detail_bagan_by_id(match_id).await
+}
+
+#[tauri::command]
 async fn get_bagan_by_id(
     bagan_id: i64,
     state: tauri::State<'_, DesktopState>,
@@ -2575,6 +2584,7 @@ pub fn run() {
             get_athletes_for_bagan,
             update_bagan_details,
             get_detail_bagan,
+            get_detail_bagan_by_id,
             get_summary_juara,
             get_summary_bagan,
             save_match_result,

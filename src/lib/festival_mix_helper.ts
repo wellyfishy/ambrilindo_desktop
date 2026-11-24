@@ -235,7 +235,7 @@ export function getFestivalMixRecommendations(
   for (const candidate of allCandidates) {
     if (candidate.id === sourceCategory.id) continue;
     const candCount = candidate.athlete_count ?? candidate.atlet_count ?? 0;
-    if (candCount === 0) continue;
+    if (candCount <= 0) continue;
 
     const candidateParsed = parseFestivalCategory(candidate.nama);
 

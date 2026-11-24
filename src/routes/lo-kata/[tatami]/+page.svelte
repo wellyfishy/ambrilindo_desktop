@@ -90,6 +90,16 @@
   let viewBaganId = $state<number | null>(null);
   let viewBagan = $state<any | null>(null);
   let baganMatches = $state<any[]>([]);
+  let categoryKataHistory = $state<Array<{
+    match_id: number;
+    bagan_id: number;
+    nama_bagan?: string | null;
+    round?: number | null;
+    atlet1_id?: number | null;
+    atlet2_id?: number | null;
+    kata1?: string | null;
+    kata2?: string | null;
+  }>>([]);
   let isLoading = $state(false);
   let viewIsKata = $derived(isKataBagan(viewBagan));
 
@@ -122,16 +132,32 @@
   function kataKey(v: string | null | undefined): string {
     return String(v || "").replace(/^\s*\d+\s*-\s*/, "").trim().toLowerCase();
   }
-  /** Kata this athlete already used in other bouts of the bracket */
-  function previousKatas(atletId: number | null | undefined): string[] {
+  /** Kata this athlete already used in other bouts of the bracket or category (Pool A-D / Final / Repechage) */
+  function previousKataHits(atletId: number | null | undefined): Array<{ kata: string; source: string }> {
     if (!editMatch || !atletId) return [];
-    return baganMatches
-      .filter((m) => m.id !== editMatch.id && (m.atlet1_id === atletId || m.atlet2_id === atletId))
-      .map((m) => (m.atlet1_id === atletId ? m.kata1 : m.kata2))
-      .filter(Boolean);
+    const seenMatches = new Set<number>();
+    const hits: Array<{ kata: string; source: string }> = [];
+    for (const m of baganMatches) {
+      if (m.id === editMatch.id) continue;
+      seenMatches.add(m.id);
+      const k = m.atlet1_id === atletId ? m.kata1 : m.atlet2_id === atletId ? m.kata2 : null;
+      if (k) hits.push({ kata: k, source: "partai lain bagan ini" });
+    }
+    for (const h of categoryKataHistory) {
+      if (h.match_id === editMatch.id || seenMatches.has(h.match_id)) continue;
+      const k = h.atlet1_id === atletId ? h.kata1 : h.atlet2_id === atletId ? h.kata2 : null;
+      if (k) {
+        hits.push({ kata: k, source: h.nama_bagan || "bagan lain kategori ini" });
+      }
+    }
+    return hits;
   }
-  let isAkaKataRepeated = $derived(!!akaKata && previousKatas(editMatch?.atlet1_id).some((k) => kataKey(k) === kataKey(akaKata)));
-  let isAoKataRepeated = $derived(!!aoKata && previousKatas(editMatch?.atlet2_id).some((k) => kataKey(k) === kataKey(aoKata)));
+  let akaRepeatHit = $derived(
+    akaKata ? previousKataHits(editMatch?.atlet1_id).find((h) => kataKey(h.kata) === kataKey(akaKata)) ?? null : null
+  );
+  let aoRepeatHit = $derived(
+    aoKata ? previousKataHits(editMatch?.atlet2_id).find((h) => kataKey(h.kata) === kataKey(aoKata)) ?? null : null
+  );
 
   let toastMessage = $state<string | null>(null);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -166,10 +192,16 @@
 
   // ---- Data loading ----
   async function getJson(path: string): Promise<any> {
-    const res = await fetch(`${getHostBaseUrl()}${path}`, { cache: "no-store" });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const json = await res.json();
-    return json?.status === "success" ? json.data : (json?.data ?? null);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    try {
+      const res = await fetch(`${getHostBaseUrl()}${path}`, { cache: "no-store", signal: controller.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = await res.json();
+      return json?.status === "success" ? json.data : (json?.data ?? null);
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 
   /** Bouts of the tatami on screen; returns the bagan of the bout its control panel has open */
@@ -232,12 +264,14 @@
       viewBaganId = null;
       viewBagan = null;
       baganMatches = [];
+      categoryKataHistory = [];
       return;
     }
     const switching = baganId !== viewBaganId;
     viewBaganId = baganId;
     if (switching) {
       baganMatches = [];
+      categoryKataHistory = [];
       editMatchId = null;
     }
     isLoading = true;
@@ -246,6 +280,14 @@
       if (viewBaganId !== baganId) return;
       viewBagan = b;
       baganMatches = (Array.isArray(list) ? list : []).filter((m: any) => !m.team);
+      if (b && isKataBagan(b) && b.nomor_tanding_id) {
+        const hist = await getJson(`/api/category/${b.nomor_tanding_id}/kata-history`).catch(() => []);
+        if (viewBaganId === baganId) {
+          categoryKataHistory = Array.isArray(hist) ? hist : [];
+        }
+      } else {
+        categoryKataHistory = [];
+      }
       // Kata sheet open: keep it in step with the reloaded bout
       if (editMatch && Date.now() > ignoreLiveUntil) {
         akaKata = editMatch.kata1 || "";
@@ -360,12 +402,15 @@
   function patchMatch(id: number, kata1: string | null, kata2: string | null) {
     baganMatches = baganMatches.map((x) => (x.id === id ? { ...x, kata1, kata2 } : x));
     tatamiMatches = tatamiMatches.map((x) => (x.id === id ? { ...x, kata1, kata2 } : x));
+    categoryKataHistory = categoryKataHistory.map((h) => (h.match_id === id ? { ...h, kata1, kata2 } : h));
   }
 
   /** Save on the host (it tells the control panel) and send over the live socket */
   async function sendKata() {
     const m = editMatch;
     if (!m) return;
+    const prevKata1 = m.kata1 ?? null;
+    const prevKata2 = m.kata2 ?? null;
     const kata1 = akaKata || null;
     const kata2 = aoKata || null;
     // Bout of the tatami on screen: its control panel; any other bout: every control panel
@@ -375,11 +420,14 @@
     sendStatus = "sending";
     ignoreLiveUntil = Date.now() + 2500;
     patchMatch(m.id, kata1, kata2);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
     try {
       const res = await fetch(`${getHostBaseUrl()}/api/match/save-kata`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ match_id: m.id, tatami: target, kata1, kata2 }),
+        signal: controller.signal,
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const msg = { type: "lo_kata_broadcast", tatami: target, match_id: m.id, kata_aka: kata1 ?? "", kata_ao: kata2 ?? "" };
@@ -394,8 +442,13 @@
       if (typeof navigator !== "undefined" && navigator.vibrate) navigator.vibrate(30);
     } catch (err) {
       console.error("Gagal mengirim kata:", err);
+      // Roll back optimistic bracket mutation so unsaved kata never lingers on the tree
+      patchMatch(m.id, prevKata1, prevKata2);
+      ignoreLiveUntil = 0;
       sendStatus = "error";
       showToast("Gagal mengirim kata. Periksa koneksi lalu kirim ulang.");
+    } finally {
+      clearTimeout(timeout);
     }
   }
 
@@ -645,7 +698,7 @@
         <div class="p-3 flex flex-col gap-3 overflow-y-auto">
           {#each [["aka", "AKA"], ["ao", "AO"]] as const as [side, label] (side)}
             {@const kata = side === "aka" ? akaKata : aoKata}
-            {@const repeated = side === "aka" ? isAkaKataRepeated : isAoKataRepeated}
+            {@const repeatHit = side === "aka" ? akaRepeatHit : aoRepeatHit}
             {@const name = side === "aka" ? editMatch.atlet1_nama : editMatch.atlet2_nama}
             <div class="bg-[#16181f] border-2 rounded-2xl p-3 flex flex-col gap-2.5 {side === 'aka' ? 'border-red-600/70' : 'border-blue-600/70'}">
               <div class="min-w-0">
@@ -674,10 +727,10 @@
                   </button>
                 </div>
               </div>
-              {#if repeated}
+              {#if repeatHit}
                 <div class="px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 text-xs font-semibold flex items-center gap-2">
                   <span>⚠️</span>
-                  <span>Kata "{kata}" sudah dimainkan atlet ini di partai lain bagan ini</span>
+                  <span>Kata "{kata}" sudah dimainkan atlet ini di {repeatHit.source}</span>
                 </div>
               {/if}
               {/if}

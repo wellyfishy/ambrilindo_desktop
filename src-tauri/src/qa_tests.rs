@@ -2077,3 +2077,99 @@ fn qa_c2_bulk_sync_try_lock_rejects_overlap() {
 
     let _guard_a2 = crate::sync::try_acquire_bulk_sync(Some(&db_a)).expect("re-acquire after drop succeeds");
 }
+
+#[tokio::test]
+async fn qa_phase2_detail_bagan_by_id_returns_team_child_bout() {
+    let Some(s) = server_on_real_copy().await else { return };
+    let pool = s.pool().await;
+    let parent: i64 = 30606;
+    let Some((bid,)) = sqlx::query_as::<_, (i64,)>("SELECT bagan_id FROM backend_detailbagan WHERE id = ?")
+        .bind(parent).fetch_optional(&pool).await.unwrap() else { return };
+
+    let info = s.ok("get_team_match_info", json!({ "matchId": parent })).await;
+    let bout_id = info["bouts"][0]["bout_id"].as_i64().unwrap();
+
+    // get_detail_bagan excludes team child bouts (team = 1)
+    let bagan_rows = details(&s, bid).await;
+    assert!(
+        bagan_rows.iter().all(|m| m["id"].as_i64() != Some(bout_id)),
+        "get_detail_bagan must keep team child bouts out of bracket tree"
+    );
+
+    // get_detail_bagan_by_id returns the team child bout with full details
+    let child = s.ok("get_detail_bagan_by_id", json!({ "matchId": bout_id })).await;
+    assert_eq!(child["id"].as_i64(), Some(bout_id));
+    assert_eq!(child["team"].as_bool(), Some(true));
+}
+
+#[tokio::test]
+async fn qa_phase2_category_kata_history_spans_pools_and_final() {
+    let Some(s) = server_on_real_copy().await else { return };
+    let pool = s.pool().await;
+    let cat_id: i64 = sqlx::query_scalar("SELECT id FROM backend_nomortanding WHERE event_id = ? LIMIT 1")
+        .bind(PORPROV).fetch_one(&pool).await.unwrap();
+    let (a1,): (i64,) = sqlx::query_as(
+        "INSERT INTO backend_atlet (event_id, nomor_tanding_id, nama_atlet, is_priority) VALUES (?, ?, 'QA KATA ATHLETE', 0) RETURNING id"
+    ).bind(PORPROV).bind(cat_id).fetch_one(&pool).await.unwrap();
+
+    let (b_pool_a,): (i64,) = sqlx::query_as(
+        "INSERT INTO backend_bagan (event_id, nomor_tanding_id, nama_bagan, tipe_tanding, bagan_kind, pool, pool_index, round_robin, is_bob, has_vr)
+         VALUES (?, ?, 'QA KATA TEST - Pool A', '1', 'pool', 2, 0, 0, 0, 0) RETURNING id"
+    ).bind(PORPROV).bind(cat_id).fetch_one(&pool).await.unwrap();
+    let (b_final,): (i64,) = sqlx::query_as(
+        "INSERT INTO backend_bagan (event_id, nomor_tanding_id, nama_bagan, tipe_tanding, bagan_kind, pool, round_robin, is_bob, has_vr)
+         VALUES (?, ?, 'QA KATA TEST - Final', '1', 'final', 0, 0, 0, 0) RETURNING id"
+    ).bind(PORPROV).bind(cat_id).fetch_one(&pool).await.unwrap();
+
+    sqlx::query(
+        "INSERT INTO backend_detailbagan (bagan_id, round, urutan, atlet1_id, kata1, vr1, vr2, hantei, selesai, team)
+         VALUES (?, 1, 1, ?, 'KANKU DAI', 0, 0, 0, 1, 0),
+                (?, 4, 1, ?, 'UNSU', 0, 0, 0, 1, 0)"
+    )
+    .bind(b_pool_a)
+    .bind(a1)
+    .bind(b_final)
+    .bind(a1)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (code, body) = s.get(&format!("/api/category/{}/kata-history", cat_id)).await;
+    assert_eq!(code, 200, "kata-history HTTP 200: {body}");
+    let rows = body["data"].as_array().unwrap();
+    let katas: Vec<&str> = rows
+        .iter()
+        .filter(|r| r["atlet1_id"].as_i64() == Some(a1))
+        .filter_map(|r| r["kata1"].as_str())
+        .collect();
+    assert!(katas.contains(&"KANKU DAI"), "pool A kata missing: {katas:?}");
+    assert!(katas.contains(&"UNSU"), "final kata missing: {katas:?}");
+}
+
+#[tokio::test]
+async fn qa_phase2_festival_eligible_reports_finished_matches() {
+    let Some(s) = server_on_real_copy().await else { return };
+    let pool = s.pool().await;
+    let (cat_id,): (i64,) = sqlx::query_as(
+        "INSERT INTO backend_nomortanding (event_id, nama_nomor_tanding, has_vr, is_bob)
+         VALUES (?, 'FESTIVAL KATA QA PHASE2', 0, 0) RETURNING id"
+    ).bind(PORPROV).fetch_one(&pool).await.unwrap();
+    let (a1,): (i64,) = sqlx::query_as(
+        "INSERT INTO backend_atlet (event_id, nomor_tanding_id, nama_atlet, is_priority) VALUES (?, ?, 'FEST A', 0) RETURNING id"
+    ).bind(PORPROV).bind(cat_id).fetch_one(&pool).await.unwrap();
+    let (a2,): (i64,) = sqlx::query_as(
+        "INSERT INTO backend_atlet (event_id, nomor_tanding_id, nama_atlet, is_priority) VALUES (?, ?, 'FEST B', 0) RETURNING id"
+    ).bind(PORPROV).bind(cat_id).fetch_one(&pool).await.unwrap();
+    let (bagan_id,): (i64,) = sqlx::query_as(
+        "INSERT INTO backend_bagan (event_id, nomor_tanding_id, nama_bagan, tipe_tanding, bagan_kind, pool, round_robin, is_bob, has_vr)
+         VALUES (?, ?, 'FESTIVAL KATA QA PHASE2', '1', 'festival', 1, 0, 0, 0) RETURNING id"
+    ).bind(PORPROV).bind(cat_id).fetch_one(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO backend_detailbagan (bagan_id, round, urutan, atlet1_id, atlet2_id, pemenang, vr1, vr2, hantei, selesai, team)
+         VALUES (?, 4, 1, ?, ?, '1', 0, 0, 0, 1, 0)"
+    ).bind(bagan_id).bind(a1).bind(a2).execute(&pool).await.unwrap();
+
+    let cats = s.ok("get_drawing_eligible_festival_categories", json!({ "eventId": PORPROV })).await;
+    let found = cats.as_array().unwrap().iter().find(|c| c["id"].as_i64() == Some(cat_id)).unwrap();
+    assert_eq!(found["finished_matches"].as_i64(), Some(1));
+}

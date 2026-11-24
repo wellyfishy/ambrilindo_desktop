@@ -10,7 +10,7 @@ let finishAudio: HTMLAudioElement | null = null;
 let audioUnlocked = false;
 let sharedFallbackCtx: AudioContext | null = null;
 
-function getFallbackAudioContext(): AudioContext | null {
+export function getSharedAudioContext(): AudioContext | null {
   if (typeof window === "undefined") return null;
   const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
   if (!AudioCtx) return null;
@@ -21,6 +21,10 @@ function getFallbackAudioContext(): AudioContext | null {
     sharedFallbackCtx.resume().catch(() => {});
   }
   return sharedFallbackCtx;
+}
+
+function getFallbackAudioContext(): AudioContext | null {
+  return getSharedAudioContext();
 }
 
 function initAudio() {
@@ -101,6 +105,12 @@ function playOscillatorFallback(freqs: number[], durationSec: number, wave: Osci
       gain.gain.exponentialRampToValueAtTime(0.001, now + durationSec);
       osc.connect(gain);
       gain.connect(ctx.destination);
+      osc.onended = () => {
+        try {
+          osc.disconnect();
+          gain.disconnect();
+        } catch {}
+      };
       osc.start(now);
       osc.stop(now + durationSec);
     });

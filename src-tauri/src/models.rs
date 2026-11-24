@@ -1506,11 +1506,24 @@ pub struct BobSourceCategory {
     pub nomor_tanding_id: i64,
     pub nama_bagan: String,
     pub kode_bagan: String,
+    pub tipe_tanding: Option<String>,
     pub juara_1_id: Option<i64>,
     pub juara_1_nama: Option<String>,
     pub juara_1_kontingen: Option<String>,
     pub juara_1_perguruan: Option<String>,
     pub is_completed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct CategoryKataHistoryItem {
+    pub match_id: i64,
+    pub bagan_id: i64,
+    pub nama_bagan: Option<String>,
+    pub round: Option<i32>,
+    pub atlet1_id: Option<i64>,
+    pub atlet2_id: Option<i64>,
+    pub kata1: Option<String>,
+    pub kata2: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

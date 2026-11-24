@@ -582,6 +582,7 @@ mod tests {
             nomor_tanding_id: 10,
             nama_bagan: "KUMITE SENIOR -55 KG PUTRA".to_string(),
             kode_bagan: "001".to_string(),
+            tipe_tanding: Some("2".to_string()),
             juara_1_id: Some(501),
             juara_1_nama: Some("Ahmad Rizky".to_string()),
             juara_1_kontingen: Some("KKI SAMARINDA".to_string()),

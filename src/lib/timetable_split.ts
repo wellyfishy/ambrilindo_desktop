@@ -18,8 +18,27 @@ export const MIN_SPLIT_ENTRIES = 4;
 
 type Half = "top" | "bottom" | "final";
 
-export function partCovers(part: SplitPart, half: Half): boolean {
-  return part === half || part === `${half}_final` || (half === "final" && part.endsWith("_final"));
+export function normalizeSplitPart(part: string | null | undefined): SplitPart | null {
+  if (!part) return null;
+  const cleaned = part.trim().toLowerCase();
+  if (
+    cleaned === "top" ||
+    cleaned === "bottom" ||
+    cleaned === "final" ||
+    cleaned === "top_final" ||
+    cleaned === "bottom_final"
+  ) {
+    return cleaned;
+  }
+  return null;
+}
+
+export function partCovers(part: SplitPart | string | null | undefined, half: Half): boolean {
+  const normalized = normalizeSplitPart(part);
+  if (!normalized) return false;
+  if (half === "top") return normalized === "top" || normalized === "top_final";
+  if (half === "bottom") return normalized === "bottom" || normalized === "bottom_final";
+  return normalized === "final" || normalized === "top_final" || normalized === "bottom_final";
 }
 
 /** Entries, bouts and minutes of one part, from the whole category's numbers. */
@@ -27,22 +46,26 @@ export function splitPartShare(
   entries: number,
   matches: number,
   minutes: number,
-  part: SplitPart | null | undefined
+  part: SplitPart | string | null | undefined
 ): { entries: number; matches: number; minutes: number } {
-  if (!part) return { entries, matches, minutes };
-  const top = Math.floor((entries + 1) / 2);
-  const bottom = Math.floor(entries / 2);
-  const fin = entries >= 2 ? 1 : 0;
+  const safeEntries = Math.max(0, entries);
+  const normalized = normalizeSplitPart(part);
+  if (!normalized) return { entries: safeEntries, matches, minutes };
+  const top = Math.floor((safeEntries + 1) / 2);
+  const bottom = Math.floor(safeEntries / 2);
+  const fin = safeEntries >= 2 ? 1 : 0;
   const [e, m] =
-    part === "top"
+    normalized === "top"
       ? [top, Math.max(0, top - 1)]
-      : part === "bottom"
+      : normalized === "bottom"
         ? [bottom, Math.max(0, bottom - 1)]
-        : part === "final"
-          ? [Math.min(entries, 2), fin]
-          : part === "top_final"
+        : normalized === "final"
+          ? [Math.min(safeEntries, 2), fin]
+          : normalized === "top_final"
             ? [top, Math.max(0, top - 1) + fin]
-            : [bottom, Math.max(0, bottom - 1) + fin];
+            : normalized === "bottom_final"
+              ? [bottom, Math.max(0, bottom - 1) + fin]
+              : [safeEntries, matches];
   // Rust rounds half away from zero; Math.round rounds half up. Same for positive values.
   const est = matches > 0 ? Math.round((minutes * m) / matches) : 0;
   return { entries: e, matches: m, minutes: m > 0 ? Math.max(5, est) : 0 };
@@ -52,13 +75,24 @@ export function splitPartShare(
  * Parts of a split category that are not on the timetable yet. `placed` holds the part of
  * every cell of the category (null = whole). Empty when fully scheduled or not at all.
  */
-export function missingSplitParts(placed: (SplitPart | null | undefined)[]): Half[] {
-  if (placed.length === 0 || placed.some((p) => !p)) return [];
-  return (["top", "bottom", "final"] as Half[]).filter((h) => !placed.some((p) => p && partCovers(p, h)));
+export function missingSplitParts(placed: (SplitPart | string | null | undefined)[]): Half[] {
+  if (placed.length === 0) return [];
+  const normalized = placed.map((p) => normalizeSplitPart(p));
+  if (normalized.some((p) => p === null)) return [];
+  return (["top", "bottom", "final"] as Half[]).filter(
+    (h) => !normalized.some((p) => p !== null && partCovers(p, h))
+  );
 }
 
 /** Category name with its part, e.g. "KATA PERORANGAN PUTRA (POOL ATAS)". */
-export function cellDisplayName(cell: Pick<EnrichedTimetableCell, "nomor_tanding_nama" | "custom_text" | "part">): string {
+export function cellDisplayName(
+  cell: Pick<EnrichedTimetableCell, "nomor_tanding_nama" | "custom_text"> & {
+    part?: SplitPart | string | null;
+  }
+): string {
   const base = cell.nomor_tanding_nama || cell.custom_text || "";
-  return cell.part ? `${base} (${SPLIT_PART_LABEL[cell.part]})` : base;
+  const normalized = normalizeSplitPart(cell.part);
+  if (!normalized) return base;
+  const label = SPLIT_PART_LABEL[normalized];
+  return base ? `${base} (${label})` : label;
 }

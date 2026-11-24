@@ -71,7 +71,9 @@
   let savedProgress = $state<LiveDrawingProgress | null>(null);
   let resumeCategories = $derived(
     savedProgress
-      ? savedProgress.ids.map((id) => categories.find((c) => c.id === id)).filter((c): c is DrawingCategoryInfo => !!c)
+      ? savedProgress.ids
+          .map((id) => categories.find((c) => c.id === id))
+          .filter((c): c is DrawingCategoryInfo => !!c && !isLocked(c))
       : []
   );
   let resumeIndex = $derived.by(() => {
@@ -144,8 +146,8 @@
       const data = await invoke<DrawingCategoryInfo[]>("get_drawing_eligible_categories", { eventId });
       categories = data;
 
-      // Default selection: select all categories that have athletes
-      selectedCategoryIds = data.filter((c) => c.athlete_count > 0).map((c) => c.id);
+      // Default selection: select all unlocked categories that have athletes
+      selectedCategoryIds = data.filter((c) => c.athlete_count > 0 && !isLocked(c)).map((c) => c.id);
 
       // Default VR: preserve existing has_vr state for Kumite
       vrCategoryIds = data.filter((c) => c.is_kumite && c.has_vr).map((c) => c.id);
@@ -188,7 +190,7 @@
   }
 
   function selectUndrawnOnly() {
-    selectedCategoryIds = categories.filter((c) => c.athlete_count > 0 && c.bagan_count === 0).map((c) => c.id);
+    selectedCategoryIds = categories.filter((c) => c.athlete_count > 0 && c.bagan_count === 0 && !isLocked(c)).map((c) => c.id);
   }
 
   function clearCategorySelection() {
@@ -219,8 +221,15 @@
   }
 
   async function handleExecuteDrawing() {
-    if (selectedCategoryIds.length === 0) {
-      executionError = "Pilih minimal satu nomor tanding untuk diundi.";
+    const eligibleIds = selectedCategoryIds.filter((id) => {
+      const cat = categories.find((c) => c.id === id);
+      return cat && !isLocked(cat);
+    });
+    if (eligibleIds.length !== selectedCategoryIds.length) {
+      selectedCategoryIds = eligibleIds;
+    }
+    if (eligibleIds.length === 0) {
+      executionError = "Pilih minimal satu nomor tanding yang belum terkunci untuk diundi.";
       return;
     }
 
@@ -442,7 +451,8 @@
                     <input
                       type="checkbox"
                       checked={isSelected}
-                      class="w-4 h-4 rounded bg-[#181a20] border-white/20 text-blue-500 focus:ring-0 cursor-pointer pointer-events-none"
+                      disabled={isLocked(cat)}
+                      class="w-4 h-4 rounded bg-[#181a20] border-white/20 text-blue-500 focus:ring-0 cursor-pointer pointer-events-none disabled:opacity-50"
                     />
                     <div class="truncate">
                       <span class="text-xs font-semibold text-white tracking-tight truncate block">

@@ -637,6 +637,14 @@ async fn detail_bagan_api(Path(bagan_id): Path<i64>, State(state): State<Arc<App
     }
 }
 
+async fn category_kata_history_api(Path(nomor_tanding_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let db = state.db_snapshot().await;
+    match db.get_category_kata_history(nomor_tanding_id).await {
+        Ok(rows) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": rows }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
+    }
+}
+
 async fn list_athletes_api(Path(event_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let db = state.db_snapshot().await;
     match db.get_athletes(event_id).await {
@@ -729,6 +737,8 @@ pub struct VrChallengeInput {
     /// Point value the coach asks for (1 YUKO, 2 WAZA-ARI, 3 IPPON)
     #[serde(default)]
     pub points: Option<i64>,
+    #[serde(default, alias = "matchId")]
+    pub match_id: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -739,6 +749,8 @@ pub struct VrResolveInput {
     /// Points awarded when accepted
     #[serde(default)]
     pub points: Option<i64>,
+    #[serde(default, alias = "matchId")]
+    pub match_id: Option<i64>,
 }
 
 async fn submit_vr_challenge_api(
@@ -759,6 +771,7 @@ async fn submit_vr_challenge_api(
             "side": payload.side,
             "reason": payload.reason,
             "points": payload.points,
+            "match_id": payload.match_id,
             "timestamp": now,
         }),
     };
@@ -789,6 +802,7 @@ async fn resolve_vr_challenge_api(
             "side": payload.side,
             "decision": payload.decision,
             "points": payload.points,
+            "match_id": payload.match_id,
             "timestamp": now,
         }),
     };
@@ -808,6 +822,8 @@ pub struct SubmitJudgeScoreInput {
     pub score_aka: Option<String>,
     pub score_ao: Option<String>,
     pub flag: Option<String>,
+    #[serde(default, alias = "matchId")]
+    pub match_id: Option<i64>,
 }
 
 async fn submit_judge_score_api(
@@ -824,6 +840,7 @@ async fn submit_judge_score_api(
             "score_aka": payload.score_aka,
             "score_ao": payload.score_ao,
             "flag": payload.flag,
+            "match_id": payload.match_id,
         }),
     };
 
@@ -2205,6 +2222,13 @@ async fn dispatch_command_api(
         "get_detail_bagan" => {
             let b_id = get_i64_val(&payload, &["baganId", "bagan_id", "id"]).unwrap_or(0);
             match db.get_detail_bagan(b_id).await {
+                Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
+                Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
+            }
+        },
+        "get_detail_bagan_by_id" => {
+            let m_id = match required_id(&payload, &["matchId", "match_id"]) { Ok(v) => v, Err(r) => return r };
+            match db.get_detail_bagan_by_id(m_id).await {
                 Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
             }
@@ -3659,6 +3683,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/api/categories/:event_id", get(list_categories_api))
         .route("/api/enriched-categories/:event_id", get(list_enriched_categories_api))
         .route("/api/category-athletes/:category_id", get(list_category_athletes_api))
+        .route("/api/category/:nomor_tanding_id/kata-history", get(category_kata_history_api))
         .route("/api/drawing-eligible-categories/:event_id", get(drawing_eligible_categories_api))
         .route("/api/festival/drawing-eligible-categories/:event_id", get(drawing_eligible_festival_categories_api))
         .route("/api/festival/execute-drawing", post(execute_drawing_festival_bagan_api))

@@ -8,6 +8,7 @@
   import { page } from "$app/state";
   import { apiCall, getHostBaseUrl } from "$lib/api_client";
   import { connectTatamiSocket, type TatamiSocket } from "$lib/liveSync";
+  import { getSharedAudioContext } from "$lib/sounds";
   import type { ApprovalQueue, BoutPanel, EventItem, RefereeBusy, WasitItem } from "$lib/types";
   import {
     boutJudgeCount,
@@ -32,6 +33,8 @@
   let panels = $state<Record<number, BoutPanel>>({});
   let loadError = $state("");
   let linkLive = $state(false);
+  let httpOk = $state(false);
+  let isLoadingQueue = false;
   let busyId = $state<number | null>(null);
   let actionError = $state("");
 
@@ -67,11 +70,16 @@
   }
 
   async function load() {
-    if (!eventId || !eventName) {
-      await loadEvent();
-      if (!eventId) return;
-    }
+    if (isLoadingQueue) return;
+    isLoadingQueue = true;
     try {
+      if (!eventId || !eventName) {
+        await loadEvent();
+        if (!eventId) {
+          httpOk = false;
+          return;
+        }
+      }
       const [q, b] = await Promise.all([
         apiCall<ApprovalQueue>("get_approval_queue", { eventId }),
         apiCall<RefereeBusy[]>("get_referee_busy", { eventId }).catch(() => null),
@@ -100,8 +108,12 @@
       }
       queue = q;
       loadError = "";
+      httpOk = true;
     } catch (e: any) {
+      httpOk = false;
       loadError = typeof e === "string" ? e : e?.message || "Gagal memuat antrian";
+    } finally {
+      isLoadingQueue = false;
     }
   }
 
@@ -208,7 +220,8 @@
   /** a short two-tone chime when a new request arrives */
   function chime() {
     try {
-      const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
+      const ctx = getSharedAudioContext();
+      if (!ctx) return;
       [880, 1175].forEach((f, i) => {
         const o = ctx.createOscillator();
         const g = ctx.createGain();
@@ -217,6 +230,12 @@
         g.gain.exponentialRampToValueAtTime(0.25, ctx.currentTime + i * 0.18 + 0.02);
         g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + i * 0.18 + 0.3);
         o.connect(g).connect(ctx.destination);
+        o.onended = () => {
+          try {
+            o.disconnect();
+            g.disconnect();
+          } catch {}
+        };
         o.start(ctx.currentTime + i * 0.18);
         o.stop(ctx.currentTime + i * 0.18 + 0.32);
       });
@@ -250,7 +269,9 @@
       () => (linkLive = false),
       { staleMs: 20000, onStale: () => load() }
     );
-    const poll = setInterval(load, 4000);
+    const poll = setInterval(() => {
+      if (!linkLive) load();
+    }, 4000);
     return () => {
       socket?.close();
       clearInterval(poll);
@@ -274,9 +295,9 @@
       <span class="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold border {queue?.pending.length ? 'bg-violet-500/20 text-violet-100 border-violet-400/50' : 'bg-white/[0.06] text-zinc-400 border-white/10'}">
         {queue?.pending.length ?? 0} MENUNGGU
       </span>
-      <span class="flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold font-mono border {linkLive ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' : 'bg-amber-500/10 text-amber-300 border-amber-500/30'}">
-        <span class="w-1.5 h-1.5 rounded-full animate-pulse {linkLive ? 'bg-emerald-400' : 'bg-amber-300'}"></span>
-        {linkLive ? "ONLINE" : "ONLINE · HTTP"}
+      <span class="flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold font-mono border {linkLive ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' : httpOk ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' : 'bg-rose-500/10 text-rose-300 border-rose-500/30'}">
+        <span class="w-1.5 h-1.5 rounded-full {linkLive ? 'bg-emerald-400 animate-pulse' : httpOk ? 'bg-amber-300 animate-pulse' : 'bg-rose-400'}"></span>
+        {linkLive ? "ONLINE" : httpOk ? "ONLINE · HTTP" : typeof navigator !== "undefined" && navigator.onLine === false ? "OFFLINE" : "MENYAMBUNG"}
       </span>
     </div>
   </header>

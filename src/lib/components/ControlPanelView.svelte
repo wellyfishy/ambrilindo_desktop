@@ -2,7 +2,9 @@
   import { onMount, onDestroy, untrack } from "svelte";
   import PortalExitButton from "$lib/components/PortalExitButton.svelte";
   import { emit, listen } from "@tauri-apps/api/event";
-  import { invoke, isHostUi, getHostBaseUrl, withHostParam } from "$lib/api_client";
+  import { invoke, isHostUi, isClientMode, getHostBaseUrl, withHostParam } from "$lib/api_client";
+  import { deriveBracketMeta, elimRoundsOf, getRoundTitle } from "$lib/bracket_layout";
+  import { evaluateKataJudges } from "$lib/kataScoring";
   import type { DetailBaganItem, BaganItem, SaveMatchInput, TeamMatchInfo, TeamCandidateAthlete, AssignBoutAthletesInput, BoutApprovalState } from "$lib/types";
   import { KATA_ENTRIES, type KataItem } from "$lib/kata_data";
   import ServerStatusBadge from "$lib/components/ServerStatusBadge.svelte";
@@ -24,6 +26,7 @@
     hostUrl?: string;
     logoMap?: Record<string, string>;
     teamMatchInfo?: TeamMatchInfo | null;
+    allMatchesInBagan?: DetailBaganItem[];
     onBack?: () => void;
     onSave: (input: SaveMatchInput) => Promise<void> | void;
     onRefreshTeam?: () => Promise<void> | void;
@@ -45,6 +48,7 @@
     hostUrl = "",
     logoMap = {},
     teamMatchInfo = null,
+    allMatchesInBagan = [],
     onBack = () => {},
     onSave,
     onRefreshTeam = () => {},
@@ -300,18 +304,21 @@
       }
     });
     tatamiSocket = socket;
-    const releaseOnUnload = () => {
+    let released = false;
+    const releaseOnce = () => {
+      if (released) return;
+      released = true;
       clearRunningOnLeave();
-      invoke("release_tatami", { tatami, ownerId: claimOwnerId }).catch(() => {});
+      fireCommandOnUnload("release_tatami", { tatami, ownerId: claimOwnerId });
     };
-    window.addEventListener("beforeunload", releaseOnUnload);
+    window.addEventListener("beforeunload", releaseOnce);
     return () => {
       clearInterval(heartbeat);
       clearInterval(liveResend);
-      window.removeEventListener("beforeunload", releaseOnUnload);
+      window.removeEventListener("beforeunload", releaseOnce);
       socket.close();
       if (tatamiSocket === socket) tatamiSocket = null;
-      releaseOnUnload();
+      releaseOnce();
     };
   });
 
@@ -337,6 +344,17 @@
 
   // Common Match State
   let matchWinner = $state<string>("");
+  let winReason = $state<string>("");
+  let senshuRevokedNotice = $state<string>("");
+  let senshuNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+  function showSenshuRevokedNotice(msg: string) {
+    senshuRevokedNotice = msg;
+    if (senshuNoticeTimer) clearTimeout(senshuNoticeTimer);
+    senshuNoticeTimer = setTimeout(() => {
+      senshuNoticeTimer = null;
+      senshuRevokedNotice = "";
+    }, 6000);
+  }
   // Banner pemenang di scoring board. Hanya muncul saat operator memilih pemenang
   // (atau kiken) di sesi ini, tidak saat membuka ulang partai yang sudah selesai.
   let showWinnerBanner = $state<boolean>(false);
@@ -483,8 +501,14 @@
     }).catch(() => {});
   }
 
+  function isStaleMatchMessage(data: any): boolean {
+    const msgMatchId = Number(data?.match_id ?? data?.matchId ?? 0);
+    return msgMatchId > 0 && match.id > 0 && msgMatchId !== match.id;
+  }
+
   // A request from the coach's tablet (via the server or, on the same machine, BroadcastChannel)
   function applyRemoteVrStarted(data: any) {
+    if (isStaleMatchMessage(data)) return;
     const side: VrSide = data.side === "ao" ? "ao" : "aka";
     if (!vrEnabled || isKata || isVrCardUsed(side)) return;
     const current = vrChallenges[side];
@@ -505,6 +529,7 @@
   // Our own decisions come back from the server too; once the request is no longer
   // open they are ignored, so the echo can never apply a decision twice.
   function applyRemoteVrResolved(data: any) {
+    if (isStaleMatchMessage(data)) return;
     const side: VrSide = data.side === "ao" ? "ao" : "aka";
     const decision = String(data.decision || "");
     const points = Number(data.points) || undefined;
@@ -522,15 +547,34 @@
   }
 
   // Reactive Sync when match prop changes (switching bouts in team kumite or festival pairs)
-  let lastLoadedMatchKey = $state<string>("");
+  let lastLoadedMatchId = $state<number | null>(null);
+  let lastLoadedMetaKey = $state<string>("");
+
+  function parsePenalties(raw?: string | null) {
+    const base = { c1: false, c2: false, c3: false, hc: false, h: false };
+    if (!raw) return base;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        return {
+          c1: !!parsed.c1,
+          c2: !!parsed.c2,
+          c3: !!parsed.c3,
+          hc: !!parsed.hc,
+          h: !!parsed.h,
+        };
+      }
+    } catch {}
+    return base;
+  }
 
   // Kata: muat skor juri yang sudah tersimpan untuk partai ini
-  function parseJudgeArray(raw: unknown): string[] | null {
+  function parseRawJudgeArray(raw: unknown): string[] | null {
     if (typeof raw !== "string" || !raw) return null;
     try {
       const arr = JSON.parse(raw);
       if (!Array.isArray(arr)) return null;
-      return judgeIdx.map((i) => (arr[i] == null ? "" : String(arr[i])));
+      return arr.map((v) => (v == null ? "" : String(v)));
     } catch {
       return null;
     }
@@ -542,11 +586,16 @@
       // Ignore if the operator already moved on, or started typing scores
       if (match.id !== matchId) return;
       if ([...akaJudgeScores, ...aoJudgeScores].some((s) => s.trim() !== "")) return;
-      const aka = parseJudgeArray(res?.juri_scores1);
-      const ao = parseJudgeArray(res?.juri_scores2);
-      if (!aka && !ao) return;
-      if (aka) akaJudgeScores = aka;
-      if (ao) aoJudgeScores = ao;
+      const rawAka = parseRawJudgeArray(res?.juri_scores1);
+      const rawAo = parseRawJudgeArray(res?.juri_scores2);
+      if (!rawAka && !rawAo) return;
+      const savedLen = Math.max(rawAka?.length ?? 0, rawAo?.length ?? 0);
+      if (KATA_JUDGE_OPTIONS.includes(savedLen) && savedLen !== kataJudgeCount) {
+        kataJudgeCount = savedLen;
+      }
+      const targetLen = KATA_JUDGE_OPTIONS.includes(savedLen) ? savedLen : kataJudgeCount;
+      if (rawAka) akaJudgeScores = Array.from({ length: targetLen }, (_, i) => rawAka[i] ?? "");
+      if (rawAo) aoJudgeScores = Array.from({ length: targetLen }, (_, i) => rawAo[i] ?? "");
       manualFlags = null;
       broadcastLiveState();
     } catch (err) {
@@ -556,6 +605,8 @@
 
   function syncFromMatch(m: DetailBaganItem) {
     matchWinner = m.pemenang || "";
+    winReason = m.win_reason || "";
+    senshuRevokedNotice = "";
     autoWinner = null;
     showWinnerBanner = false;
     stopPrepCountdown(false);
@@ -579,10 +630,10 @@
     showKataScoreOnBoard = false;
     if (isKata && m.id) loadSavedJudgeScores(m.id);
 
-    akaPenalties = { c1: false, c2: false, c3: false, hc: false, h: false };
-    aoPenalties = { c1: false, c2: false, c3: false, hc: false, h: false };
-    akaSenshu = false;
-    aoSenshu = false;
+    akaPenalties = parsePenalties(m.penalties1);
+    aoPenalties = parsePenalties(m.penalties2);
+    akaSenshu = m.senshu === "1";
+    aoSenshu = m.senshu === "2";
 
     if (m.score1 || m.score2 || m.pemenang || m.selesai) {
       boardAkaScore = parseInt(m.score1 || "0", 10) || 0;
@@ -610,7 +661,8 @@
       clearLiveDraft(m.id);
     } else {
       const d = loadLiveDraft(m.id);
-      if (d && draftHasProgress(d, selectedPresetSeconds * 1000)) {
+      const initialVr = { vr1: vrUsedFromRecord(m.vr1), vr2: vrUsedFromRecord(m.vr2) };
+      if (d && draftHasProgress(d, selectedPresetSeconds * 1000, initialVr)) {
         isTimerRunning = false;
         akaScore = d.akaScore;
         aoScore = d.aoScore;
@@ -622,11 +674,18 @@
         hasVr2 = d.hasVr2;
         isHantei = d.isHantei;
         matchWinner = d.matchWinner || "";
+        winReason = d.winReason || "";
         timerMs = d.timerMs;
         if (d.kataAkaName) kataAkaName = d.kataAkaName;
         if (d.kataAoName) kataAoName = d.kataAoName;
-        if (d.akaJudgeScores?.length) akaJudgeScores = judgeIdx.map((i) => d.akaJudgeScores[i] ?? "");
-        if (d.aoJudgeScores?.length) aoJudgeScores = judgeIdx.map((i) => d.aoJudgeScores[i] ?? "");
+        const draftLen = Math.max(d.akaJudgeScores?.length ?? 0, d.aoJudgeScores?.length ?? 0);
+        const draftHasJudges = [...(d.akaJudgeScores || []), ...(d.aoJudgeScores || [])].some((s) => (s || "").trim() !== "");
+        if (draftHasJudges && KATA_JUDGE_OPTIONS.includes(draftLen) && draftLen !== kataJudgeCount) {
+          kataJudgeCount = draftLen;
+        }
+        const targetLen = KATA_JUDGE_OPTIONS.includes(draftLen) && draftHasJudges ? draftLen : kataJudgeCount;
+        if (d.akaJudgeScores?.length) akaJudgeScores = Array.from({ length: targetLen }, (_, i) => d.akaJudgeScores[i] ?? "");
+        if (d.aoJudgeScores?.length) aoJudgeScores = Array.from({ length: targetLen }, (_, i) => d.aoJudgeScores[i] ?? "");
         boardAkaScore = d.boardAkaScore;
         boardAoScore = d.boardAoScore;
         isScorePublished = d.isScorePublished;
@@ -646,10 +705,16 @@
   });
 
   $effect(() => {
-    const currentKey = `${match.id}_${match.atlet1_nama || ""}_${match.atlet2_nama || ""}_${match.kata1 || ""}_${match.kata2 || ""}`;
-    if (currentKey !== lastLoadedMatchKey) {
-      lastLoadedMatchKey = currentKey;
+    const metaKey = `${match.id}_${match.atlet1_nama || ""}_${match.atlet2_nama || ""}_${match.kata1 || ""}_${match.kata2 || ""}_${match.atlet1_kontingen || ""}_${match.atlet2_kontingen || ""}`;
+    if (match.id !== lastLoadedMatchId) {
+      lastLoadedMatchId = match.id;
+      lastLoadedMetaKey = metaKey;
       syncFromMatch(match);
+      broadcastLiveState();
+    } else if (metaKey !== lastLoadedMetaKey) {
+      lastLoadedMetaKey = metaKey;
+      if (match.kata1 && !kataAkaName) kataAkaName = match.kata1;
+      if (match.kata2 && !kataAoName) kataAoName = match.kata2;
       broadcastLiveState();
     }
   });
@@ -856,6 +921,7 @@
   let boardAoScore = $state<number>(0);
   let isScorePublished = $state<boolean>(false);
   let publishFeedbackActive = $state<boolean>(false);
+  let publishFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Button 1: Tampilkan Skor di Board (Versi tanpa pop up)
   function publishScoresToBoard() {
@@ -864,7 +930,9 @@
     isScorePublished = true;
     publishFeedbackActive = true;
     broadcastLiveState();
-    setTimeout(() => {
+    if (publishFeedbackTimer) clearTimeout(publishFeedbackTimer);
+    publishFeedbackTimer = setTimeout(() => {
+      publishFeedbackTimer = null;
       publishFeedbackActive = false;
     }, 1500);
   }
@@ -947,6 +1015,7 @@
   let kataSearchQuery = $state<string>("");
   let kataModalSelectedIndex = $state<number>(0);
   let searchInputEl = $state<HTMLInputElement | null>(null);
+  let kataSearchFocusTimer: ReturnType<typeof setTimeout> | null = null;
 
   let filteredKataList = $derived.by(() => {
     const q = kataSearchQuery.trim().toLowerCase();
@@ -964,7 +1033,9 @@
     kataSearchQuery = "";
     kataModalSelectedIndex = 0;
     isKataModalOpen = true;
-    setTimeout(() => {
+    if (kataSearchFocusTimer) clearTimeout(kataSearchFocusTimer);
+    kataSearchFocusTimer = setTimeout(() => {
+      kataSearchFocusTimer = null;
       searchInputEl?.focus();
     }, 50);
   }
@@ -1212,6 +1283,8 @@
 
     // 4. Reset match decision flags
     matchWinner = "";
+    winReason = "";
+    senshuRevokedNotice = "";
     autoWinner = null;
     showWinnerBanner = false;
     stopPrepCountdown(false);
@@ -1227,51 +1300,7 @@
   }
 
   // ==================== KATA JUDGES COMPARATIVE SCORING (3 / 5 / 7) ====================
-  let judgeComparisons = $derived.by(() => {
-    let akaPoints = 0;
-    let aoPoints = 0;
-    let decisions: Array<{
-      winner: "aka" | "ao" | "seri" | "empty";
-      scoreAka: number | null;
-      scoreAo: number | null;
-    }> = [];
-
-    for (let i = 0; i < kataJudgeCount; i++) {
-      const rawAka = akaJudgeScores[i]?.trim();
-      const rawAo = aoJudgeScores[i]?.trim();
-      const vAka = rawAka !== "" ? parseFloat(rawAka) : NaN;
-      const vAo = rawAo !== "" ? parseFloat(rawAo) : NaN;
-
-      const hasAka = !isNaN(vAka) && ((vAka >= 5.0 && vAka <= 10.0) || vAka === 0);
-      const hasAo = !isNaN(vAo) && ((vAo >= 5.0 && vAo <= 10.0) || vAo === 0);
-
-      if (hasAka && hasAo) {
-        if (vAka === 0 && vAo > 0) {
-          aoPoints += 1;
-          decisions.push({ winner: "ao", scoreAka: vAka, scoreAo: vAo });
-        } else if (vAo === 0 && vAka > 0) {
-          akaPoints += 1;
-          decisions.push({ winner: "aka", scoreAka: vAka, scoreAo: vAo });
-        } else if (vAka > vAo) {
-          akaPoints += 1;
-          decisions.push({ winner: "aka", scoreAka: vAka, scoreAo: vAo });
-        } else if (vAo > vAka) {
-          aoPoints += 1;
-          decisions.push({ winner: "ao", scoreAka: vAka, scoreAo: vAo });
-        } else {
-          decisions.push({ winner: "seri", scoreAka: vAka, scoreAo: vAo });
-        }
-      } else if (hasAka && !hasAo) {
-        decisions.push({ winner: "empty", scoreAka: vAka, scoreAo: null });
-      } else if (!hasAka && hasAo) {
-        decisions.push({ winner: "empty", scoreAka: null, scoreAo: vAo });
-      } else {
-        decisions.push({ winner: "empty", scoreAka: null, scoreAo: null });
-      }
-    }
-
-    return { akaPoints, aoPoints, decisions };
-  });
+  let judgeComparisons = $derived.by(() => evaluateKataJudges(akaJudgeScores, aoJudgeScores, kataJudgeCount));
 
   // Split-Second Scoreboard Banner Notification State
   interface LiveBannerEntry {
@@ -1378,8 +1407,31 @@
       manualFlags = null;
       matchWinner = "1";
     }
+    winReason = "kiken";
     showWinnerBanner = true;
     publishScoresToBoard();
+  }
+
+  function applyKumiteForfeit(side: "aka" | "ao", reason: "kiken" | "shikkaku") {
+    const label = reason === "kiken" ? "KIKEN" : "SHIKKAKU";
+    const cornerLabel = side === "aka" ? "AKA" : "AO";
+    if (!confirm(`Nyatakan ${cornerLabel} ${label} (lawan menang 8 - 0)?`)) return;
+    pauseTimer();
+    if (side === "aka") {
+      akaScore = 0;
+      aoScore = 8;
+      matchWinner = "2";
+    } else {
+      akaScore = 8;
+      aoScore = 0;
+      matchWinner = "1";
+    }
+    akaSenshu = false;
+    aoSenshu = false;
+    autoWinner = null;
+    winReason = reason;
+    showWinnerBanner = true;
+    triggerScoreBanner(side === "aka" ? "ao" : "aka", label, "MENANG 8 - 0", 1500);
   }
 
   // ==================== KUMITE SCORING ====================
@@ -1477,10 +1529,32 @@
     PENALTY_STEPS.forEach((p, i) => (next[p] = i < newLevel));
     if (side === "aka") akaPenalties = next;
     else aoPenalties = next;
+
+    // WKF Atoshibaraku (<= 15s): a penalty revokes that athlete's Senshu
+    let senshuRevoked = false;
+    if (!isKata && newLevel > currentLevel && timerMs <= 15000) {
+      const penName = PENALTY_LABEL[PENALTY_STEPS[newLevel - 1]];
+      if (side === "aka" && akaSenshu) {
+        akaSenshu = false;
+        senshuRevoked = true;
+        showSenshuRevokedNotice(`Atoshibaraku (≤15 dtk): Senshu AKA dicabut (${penName}).`);
+      } else if (side === "ao" && aoSenshu) {
+        aoSenshu = false;
+        senshuRevoked = true;
+        showSenshuRevokedNotice(`Atoshibaraku (≤15 dtk): Senshu AO dicabut (${penName}).`);
+      }
+    }
+
     applyRuleWinner();
 
     if (newLevel > currentLevel) {
-      triggerScoreBanner(side, "PELANGGARAN", PENALTY_LABEL[PENALTY_STEPS[newLevel - 1]], 1500);
+      const penLabel = PENALTY_LABEL[PENALTY_STEPS[newLevel - 1]];
+      triggerScoreBanner(
+        side,
+        "PELANGGARAN",
+        senshuRevoked ? `${penLabel} · SENSHU DICABUT` : penLabel,
+        1500
+      );
     } else {
       dismissScoreBanner();
     }
@@ -1594,8 +1668,8 @@
     broadcastLiveState();
   }
 
-  function logStickIncident(state: StickState, result: string, tone: StickHistoryRow["tone"]) {
-    const row: StickHistoryRow = { incidentId: state.incidentId, time: timerFormatted.full, votes: state.votes, result, tone };
+  function logStickIncident(state: StickState, result: string, tone: StickHistoryRow["tone"], hanteiVote = false) {
+    const row: StickHistoryRow = { incidentId: state.incidentId, time: timerFormatted.full, votes: state.votes, result, tone, isHantei: hanteiVote };
     if (stickHistory[0]?.incidentId === state.incidentId) {
       stickHistory = [row, ...stickHistory.slice(1)];
     } else {
@@ -1727,7 +1801,7 @@
     const total = aka + ao;
     if (total === 0) return;
     const tone = aka > ao ? "aka" : ao > aka ? "ao" : "seri";
-    logStickIncident(state, aka > ao ? `HANTEI AKA ${aka}–${ao}` : ao > aka ? `HANTEI AO ${ao}–${aka}` : `HANTEI SERI ${aka}–${ao}`, tone);
+    logStickIncident(state, aka > ao ? `HANTEI AKA ${aka}–${ao}` : ao > aka ? `HANTEI AO ${ao}–${aka}` : `HANTEI SERI ${aka}–${ao}`, tone, true);
     // Wait for all 4 judges; once decided it stays (turn Hantei off/on to vote again)
     if (hanteiLocked || total < 4) return;
     hanteiLocked = true;
@@ -1751,16 +1825,64 @@
   }
 
   function selectWinner(winner: "1" | "2" | "3") {
+    const wasUnconfirmedAuto = matchWinner === winner && (autoWinner === winner || !showWinnerBanner);
     autoWinner = null;
-    if (matchWinner === winner) {
+    if (wasUnconfirmedAuto) {
+      matchWinner = winner;
+      showWinnerBanner = true;
+    } else if (matchWinner === winner) {
       matchWinner = "";
+      showWinnerBanner = false;
+      if (winReason === "kiken" || winReason === "shikkaku") winReason = "";
     } else {
       matchWinner = winner;
+      showWinnerBanner = true;
     }
-    // Memilih pemenang memunculkan banner pemenang di board; membatalkannya menutup banner
-    showWinnerBanner = matchWinner !== "";
     broadcastLiveState();
   }
+
+  let roundLabel = $derived.by(() => {
+    const isTeam = !!(teamMatchInfo && teamMatchInfo.is_team_match);
+    const parentRound = isTeam
+      ? (allMatchesInBagan.find((m) => m.id === teamMatchInfo?.parent_match_id)?.round ?? null)
+      : null;
+    const r = parentRound ?? match.round ?? 1;
+    const meta = deriveBracketMeta(
+      baganName || baganInfo?.nama_bagan || "",
+      baganInfo?.pool,
+      baganInfo?.bagan_kind,
+      baganInfo?.round_robin
+    );
+    const elimRounds = elimRoundsOf(allMatchesInBagan);
+    const hasMatches = elimRounds.length > 0;
+    const maxRound = hasMatches ? elimRounds[elimRounds.length - 1][0] : r;
+
+    if (meta.isRoundRobinBagan) {
+      return `ROUND ROBIN · BABAK ${r}`;
+    }
+    if (isFestival) {
+      if (hasMatches) {
+        if (maxRound >= 2) return r >= maxRound ? "PARTAI FINAL" : "SEMIFINAL";
+        return "PARTAI FESTIVAL";
+      }
+      return r === 2 ? "PARTAI FINAL" : "PARTAI FESTIVAL";
+    }
+    if (meta.isRepechageBagan) {
+      return hasMatches && r >= maxRound ? "FINAL REPECHAGE (JUARA 3)" : `BABAK ${r} REPECHAGE`;
+    }
+    if ((meta.poolCount === 2 || meta.poolCount === 4) && !meta.isFinalBagan) {
+      return getRoundTitle(meta, r, elimRounds.length || 4);
+    }
+    if (hasMatches) {
+      const dist = maxRound - r;
+      if (dist === 0) return "PARTAI FINAL";
+      if (dist === 1) return "SEMI FINAL";
+      if (dist === 2) return "PEREMPAT FINAL";
+      if (dist === 3) return "BABAK 16 BESAR";
+      return `BABAK ${r}`;
+    }
+    return r === 4 ? "PARTAI FINAL" : r === 3 ? "SEMIFINAL" : `BABAK ${r}`;
+  });
 
   // ==================== REALTIME LOCAL IPC BROADCAST ====================
   function broadcastLiveState() {
@@ -1770,7 +1892,7 @@
       baganId: match.bagan_id || baganInfo?.id || null,
       eventName: eventName || "",
       category: baganName,
-      round: match.round === 4 ? "PARTAI FINAL" : match.round === 3 ? "SEMIFINAL" : `BABAK ${match.round || 1}`,
+      round: roundLabel,
       matchNumber: match.urutan || 1,
       timerMs,
       timerSeconds: Math.ceil(timerMs / 1000),
@@ -1867,6 +1989,7 @@
         akaJudgeScores: [...akaJudgeScores], aoJudgeScores: [...aoJudgeScores],
         boardAkaScore, boardAoScore, isScorePublished,
         manualFlags: manualFlags ? { ...manualFlags } : null,
+        winReason,
       });
     }
 
@@ -1902,6 +2025,7 @@
         if (isKata) {
           if (effectiveAkaPoints > effectiveAoPoints) effectiveWinner = "1";
           else if (effectiveAoPoints > effectiveAkaPoints) effectiveWinner = "2";
+          else if (!manualFlags && judgeComparisons.winner) effectiveWinner = judgeComparisons.winner;
         } else {
           const decided = ruleWinner();
           if (decided) effectiveWinner = decided;
@@ -1922,13 +2046,32 @@
         if (!ok) return;
       }
 
+      let effectiveWinReason = "";
+      if (winReason === "kiken" || winReason === "shikkaku") {
+        effectiveWinReason = winReason;
+      } else if (effectiveWinner) {
+        if (effectiveWinner === "3") {
+          effectiveWinReason = "draw";
+        } else if (!isKata && akaPenalties.h !== aoPenalties.h) {
+          effectiveWinReason = "hansoku";
+        } else if (!isKata && Math.abs(akaScore - aoScore) >= KUMITE_MAX_LEAD) {
+          effectiveWinReason = "8_point";
+        } else if (isHantei) {
+          effectiveWinReason = "hantei";
+        } else if (!isKata && akaScore === aoScore && (akaSenshu || aoSenshu)) {
+          effectiveWinReason = "senshu";
+        } else {
+          effectiveWinReason = "normal";
+        }
+      }
+
       const input: SaveMatchInput = {
         match_id: match.id,
         bagan_id: match.bagan_id || 0,
         score1: finalScore1,
         score2: finalScore2,
-        scorekecil1: null,
-        scorekecil2: null,
+        scorekecil1: isKata && judgeComparisons.akaTotal !== null ? judgeComparisons.akaTotal.toFixed(1) : null,
+        scorekecil2: isKata && judgeComparisons.aoTotal !== null ? judgeComparisons.aoTotal.toFixed(1) : null,
         pemenang: effectiveWinner || null,
         kata1: kataAkaName || null,
         kata2: kataAoName || null,
@@ -1937,6 +2080,11 @@
         vr2: vrEnabled && !hasVr2,
         hantei: isHantei,
         selesai: isMatchFinished || !!effectiveWinner,
+        // Empty string (not null) clears stale DB values because SQL uses COALESCE(?, col)
+        senshu: isKata ? "" : (akaSenshu ? "1" : aoSenshu ? "2" : ""),
+        penalties1: isKata ? "" : JSON.stringify(akaPenalties),
+        penalties2: isKata ? "" : JSON.stringify(aoPenalties),
+        win_reason: effectiveWinReason,
       };
 
       // Kata: simpan juga skor 5 juri per sudut (hanya bila ada yang diisi)
@@ -1976,6 +2124,7 @@
     }
 
     if (data.type === "judge_score") {
+      if (isStaleMatchMessage(data)) return;
       const juriIdx = (Number(data.juri) || 1) - 1;
       if (juriIdx >= 0 && juriIdx < kataJudgeCount) {
         if (data.score_aka !== undefined && data.score_aka !== null) {
@@ -2043,47 +2192,41 @@
     onBack();
   }
 
+  function fireCommandOnUnload(cmd: string, args: Record<string, any>) {
+    if (isClientMode()) {
+      const url = `${getHostBaseUrl()}/api/command/${cmd}`;
+      const body = JSON.stringify(args);
+      try {
+        fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body,
+          keepalive: true,
+        }).catch(() => {
+          try {
+            navigator.sendBeacon?.(url, new Blob([body], { type: "application/json" }));
+          } catch {}
+        });
+      } catch {
+        try {
+          navigator.sendBeacon?.(url, new Blob([body], { type: "application/json" }));
+        } catch {}
+      }
+      return;
+    }
+    invoke(cmd, args).catch(() => {});
+  }
+
   /** Closing without a finished save: the tatami no longer runs this match. */
   function clearRunningOnLeave() {
     if (stoppedByAdmin || isMatchFinished || !match?.id || match.id <= 0 || claimStatus !== "owned") return;
-    invoke("clear_tatami_running", { tatami: activeTatami, matchId: match.id }).catch(() => {});
+    fireCommandOnUnload("clear_tatami_running", { tatami: activeTatami, matchId: match.id });
   }
 
   // Initialize values from match prop
   onMount(() => {
     unlockAudio();
     initLiveSync(hostUrl);
-    matchWinner = match.pemenang || "";
-    isMatchFinished = match.selesai || false;
-    hasVr1 = vrUsedFromRecord(match.vr1);
-    hasVr2 = vrUsedFromRecord(match.vr2);
-    isHantei = match.hantei || false;
-
-    akaScore = parseInt(match.score1 || "0", 10) || 0;
-    aoScore = parseInt(match.score2 || "0", 10) || 0;
-
-    kataAkaName = match.kata1 || "";
-    kataAoName = match.kata2 || "";
-
-    // If match was already completed or has saved scores, restore published state
-    if (match.score1 || match.score2 || match.pemenang || match.selesai) {
-      boardAkaScore = parseInt(match.score1 || "0", 10) || 0;
-      boardAoScore = parseInt(match.score2 || "0", 10) || 0;
-      isScorePublished = true;
-      manualFlags = isKata ? { aka: boardAkaScore, ao: boardAoScore } : null;
-    } else {
-      boardAkaScore = 0;
-      boardAoScore = 0;
-      isScorePublished = false;
-      manualFlags = null;
-    }
-    // the lines above reset the score from the DB: take the running draft again
-    restoreDraft(match);
-
-    // Broadcast initial state immediately
-    setTimeout(() => {
-      broadcastLiveState();
-    }, 100);
 
     if (typeof BroadcastChannel !== "undefined") {
       liveBroadcastChannel = new BroadcastChannel("ambrilindo_live_sync");
@@ -2101,6 +2244,8 @@
       };
     }
 
+    let unmounted = false;
+
     // Listen for requests from newly opened scoreboard windows
     let unlistenRequest: (() => void) | undefined;
     listen("request_tatami_state", (event: any) => {
@@ -2108,7 +2253,8 @@
         broadcastLiveState();
       }
     }).then((unsub) => {
-      unlistenRequest = unsub;
+      if (unmounted) unsub();
+      else unlistenRequest = unsub;
     }).catch(() => {});
 
     // Listen for remote input from mobile venue devices (Jury Panel & LO Kata).
@@ -2120,7 +2266,8 @@
       const data = arenaMsg.payload || arenaMsg;
       handleRemoteInput(data, arenaMsg.tatami_pk || data.tatami);
     }).then((unsub) => {
-      unlistenRemote = unsub;
+      if (unmounted) unsub();
+      else unlistenRemote = unsub;
     }).catch(() => {});
 
     // Stopped from the Tatami channel (on the host this arrives over Tauri IPC)
@@ -2128,17 +2275,23 @@
     listen("tatami_stopped", (event: any) => {
       handleStoppedByAdmin(Number(event.payload?.tatami));
     }).then((unsub) => {
-      unlistenStopped = unsub;
+      if (unmounted) unsub();
+      else unlistenStopped = unsub;
     }).catch(() => {});
 
     const handleKeyDown = (e: KeyboardEvent) => {
       // Ignore OS key-repeat to prevent rapid bouncing
       if (e.repeat) return;
-      // waiting for the chief referee: no timer / scoring hotkeys
-      if (approvalLocked) return;
+      // waiting for chief referee, license lock, or tatami taken over: no hotkeys
+      if (approvalLocked || licenseBlocked || claimStatus !== "owned") return;
 
-      // Escape closes activeJudgePicker or active scoreboard banner
+      // Escape closes active popovers/banners before modal checks
       if (e.key === "Escape") {
+        if (showTimerSettings) {
+          e.preventDefault();
+          showTimerSettings = false;
+          return;
+        }
         if (activeJudgePicker !== null) {
           e.preventDefault();
           activeJudgePicker = null;
@@ -2150,8 +2303,20 @@
           return;
         }
       }
+
+      if (isKataModalOpen || isRosterModalOpen || isFinishTeamModalOpen || isResetTeamModalOpen) return;
+
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        !!target?.isContentEditable;
+      const hasModifier = e.ctrlKey || e.altKey || e.metaKey;
+      if (isEditable || hasModifier) return;
+
       // Spacebar for Timer Start/Stop
-      if (e.code === "Space" && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
+      if (e.code === "Space") {
         e.preventDefault();
         // Blur active element so button native activation doesn't trigger duplicate click
         if (typeof document !== "undefined" && document.activeElement instanceof HTMLElement) {
@@ -2161,20 +2326,14 @@
         return;
       }
       // Mode Mouse: judge sticks type a–x; scored here on the laptop
-      if (
-        mouseMode &&
-        !isKata &&
-        !e.ctrlKey && !e.altKey && !e.metaKey &&
-        /^[a-x]$/i.test(e.key) &&
-        !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement)
-      ) {
+      if (mouseMode && !isKata && /^[a-x]$/i.test(e.key)) {
         if (stickTracker.press(e.key)) {
           e.preventDefault();
           return;
         }
       }
       // Kumite Hotkeys (1/2/3 for AO, 7/8/9 for AKA)
-      if (!isKata && !(e.target instanceof HTMLInputElement)) {
+      if (!isKata) {
         if (e.key === "1") addKumiteScore("ao", 1);
         if (e.key === "2") addKumiteScore("ao", 2);
         if (e.key === "3") addKumiteScore("ao", 3);
@@ -2186,8 +2345,21 @@
 
     window.addEventListener("keydown", handleKeyDown);
     return () => {
+      unmounted = true;
       window.removeEventListener("keydown", handleKeyDown);
       stopTimerTicker();
+      if (vrClearTimer) clearTimeout(vrClearTimer);
+      vrClearTimer = null;
+      if (bannerClearTimeout) clearTimeout(bannerClearTimeout);
+      bannerClearTimeout = null;
+      if (hanteiWinnerTimer) clearTimeout(hanteiWinnerTimer);
+      hanteiWinnerTimer = null;
+      if (publishFeedbackTimer) clearTimeout(publishFeedbackTimer);
+      publishFeedbackTimer = null;
+      if (kataSearchFocusTimer) clearTimeout(kataSearchFocusTimer);
+      kataSearchFocusTimer = null;
+      if (senshuNoticeTimer) clearTimeout(senshuNoticeTimer);
+      senshuNoticeTimer = null;
       if (unlistenRequest) unlistenRequest();
       if (unlistenRemote) unlistenRemote();
       if (unlistenStopped) unlistenStopped();
@@ -2624,7 +2796,7 @@
       <span class="text-zinc-300 font-semibold">MATCH {match.urutan || 1}</span>
       <span class="text-zinc-500">•</span>
       <span class="text-zinc-400">
-        {isFestival ? (match.round === 2 ? "PARTAI FINAL" : "SEMIFINAL") : (match.round === 4 ? "PARTAI FINAL" : match.round === 3 ? "SEMIFINAL" : `BABAK ${match.round || 1}`)}
+        {roundLabel}
       </span>
       <span class="text-zinc-500">•</span>
       {#if isFestival}
@@ -2669,6 +2841,22 @@
       </div>
     </div>
   </div>
+
+  {#if senshuRevokedNotice}
+    <div
+      class="rounded-xl border border-amber-500/60 bg-amber-950/70 px-3.5 py-2 mb-3 flex items-center justify-between gap-3 text-xs font-mono text-amber-200 shrink-0"
+      role="alert"
+    >
+      <span class="font-bold">{senshuRevokedNotice}</span>
+      <button
+        type="button"
+        onclick={() => (senshuRevokedNotice = "")}
+        class="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 font-bold"
+      >
+        Tutup
+      </button>
+    </div>
+  {/if}
 
   <!-- ==================== VIDEO REVIEW (VR) REQUESTS (one row per corner) ==================== -->
   {#each ["ao", "aka"] as const as vrSide (vrSide)}
@@ -2952,7 +3140,12 @@
                   {/each}
                   <th class="py-2.5 px-2 text-left w-[170px]">Pilihan Kata</th>
                   <th class="py-2.5 px-2 w-[85px] text-center" title="Sistem Bendera (Ambrilindo Local)">Bendera</th>
-                  <th class="py-2.5 px-2 w-[95px] text-center">Total Poin</th>
+                  <th class="py-2.5 px-2 w-[105px] text-center">
+                    <div>Total Poin</div>
+                    {#if judgeComparisons.tiebreakerUsed}
+                      <div class="text-[9px] font-black text-amber-400 mt-0.5">TIEBREAKER</div>
+                    {/if}
+                  </th>
                   <th class="py-2.5 px-2.5 w-[125px] text-center">Status</th>
                 </tr>
               </thead>
@@ -3031,8 +3224,11 @@
 
                   <!-- Total Points for AKA -->
                   <td class="py-2.5 px-2">
-                    <div class="h-11 bg-[#111216] border-2 {effectiveAkaPoints > effectiveAoPoints ? 'border-red-500 text-red-400 bg-red-500/10' : 'border-[#2b2d31] text-zinc-300'} font-mono font-black text-2xl flex items-center justify-center rounded-lg shadow-inner">
-                      {effectiveAkaPoints}
+                    <div class="h-11 bg-[#111216] border-2 {effectiveAkaPoints > effectiveAoPoints || (!manualFlags && judgeComparisons.tiebreakerUsed && judgeComparisons.winner === '1') ? 'border-red-500 text-red-400 bg-red-500/10' : 'border-[#2b2d31] text-zinc-300'} font-mono font-black flex flex-col items-center justify-center rounded-lg shadow-inner leading-none">
+                      <span class="text-xl">{effectiveAkaPoints}</span>
+                      {#if judgeComparisons.akaTotal !== null}
+                        <span class="text-[9px] text-zinc-400 font-bold" title="Total skor WKF (buang tertinggi & terendah)">{judgeComparisons.akaTotal.toFixed(1)}</span>
+                      {/if}
                     </div>
                   </td>
 
@@ -3122,8 +3318,11 @@
 
                   <!-- Total Points for AO -->
                   <td class="py-2.5 px-2">
-                    <div class="h-11 bg-[#111216] border-2 {effectiveAoPoints > effectiveAkaPoints ? 'border-blue-500 text-blue-400 bg-blue-500/10' : 'border-[#2b2d31] text-zinc-300'} font-mono font-black text-2xl flex items-center justify-center rounded-lg shadow-inner">
-                      {effectiveAoPoints}
+                    <div class="h-11 bg-[#111216] border-2 {effectiveAoPoints > effectiveAkaPoints || (!manualFlags && judgeComparisons.tiebreakerUsed && judgeComparisons.winner === '2') ? 'border-blue-500 text-blue-400 bg-blue-500/10' : 'border-[#2b2d31] text-zinc-300'} font-mono font-black flex flex-col items-center justify-center rounded-lg shadow-inner leading-none">
+                      <span class="text-xl">{effectiveAoPoints}</span>
+                      {#if judgeComparisons.aoTotal !== null}
+                        <span class="text-[9px] text-zinc-400 font-bold" title="Total skor WKF (buang tertinggi & terendah)">{judgeComparisons.aoTotal.toFixed(1)}</span>
+                      {/if}
                     </div>
                   </td>
 
@@ -3379,8 +3578,27 @@
           {/if}
 
           <!-- Team score (beregu) + medical time, under the VR row -->
-          <div class="mt-3 cp-extras">
+          <div class="mt-3 cp-extras flex flex-col gap-2">
             {@render cornerExtras("ao")}
+            <div class="flex items-center gap-1.5 pt-1 border-t border-white/[0.06]">
+              <span class="text-[10px] font-mono font-bold uppercase text-zinc-500 mr-auto">Forfeit AO</span>
+              <button
+                type="button"
+                onclick={() => applyKumiteForfeit("ao", "kiken")}
+                class="px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold bg-[#1e2029] hover:bg-blue-600/25 border border-white/10 hover:border-blue-400/50 text-zinc-300 hover:text-blue-200 transition"
+                title="AO mengundurkan diri (Kiken): AKA menang 8-0"
+              >
+                Kiken AO
+              </button>
+              <button
+                type="button"
+                onclick={() => applyKumiteForfeit("ao", "shikkaku")}
+                class="px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold bg-[#1e2029] hover:bg-rose-600/25 border border-white/10 hover:border-rose-400/50 text-zinc-300 hover:text-rose-200 transition"
+                title="AO didiskualifikasi (Shikkaku): AKA menang 8-0"
+              >
+                Shikkaku AO
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -3616,8 +3834,27 @@
           {/if}
 
           <!-- Team score (beregu) + medical time, under the VR row -->
-          <div class="mt-3 cp-extras">
+          <div class="mt-3 cp-extras flex flex-col gap-2">
             {@render cornerExtras("aka")}
+            <div class="flex items-center gap-1.5 pt-1 border-t border-white/[0.06]">
+              <button
+                type="button"
+                onclick={() => applyKumiteForfeit("aka", "shikkaku")}
+                class="px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold bg-[#1e2029] hover:bg-rose-600/25 border border-white/10 hover:border-rose-400/50 text-zinc-300 hover:text-rose-200 transition"
+                title="AKA didiskualifikasi (Shikkaku): AO menang 8-0"
+              >
+                Shikkaku AKA
+              </button>
+              <button
+                type="button"
+                onclick={() => applyKumiteForfeit("aka", "kiken")}
+                class="px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold bg-[#1e2029] hover:bg-red-600/25 border border-white/10 hover:border-red-400/50 text-zinc-300 hover:text-red-200 transition"
+                title="AKA mengundurkan diri (Kiken): AO menang 8-0"
+              >
+                Kiken AKA
+              </button>
+              <span class="text-[10px] font-mono font-bold uppercase text-zinc-500 ml-auto">Forfeit AKA</span>
+            </div>
           </div>
         </div>
       </div>

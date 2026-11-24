@@ -32,9 +32,12 @@
   // Parse source category info
   let sourceParsed = $derived(parseFestivalCategory(sourceCategory.nama));
 
-  // Compute recommendations
+  // Compute recommendations (exclude 0-athlete categories)
+  let nonEmptyCategories = $derived(
+    allCategories.filter((c) => (c.athlete_count ?? c.atlet_count ?? 0) > 0)
+  );
   let recommendations = $derived(
-    getFestivalMixRecommendations(sourceCategory, allCategories)
+    getFestivalMixRecommendations(sourceCategory, nonEmptyCategories)
   );
 
   // Best matches vs Warnings
@@ -56,6 +59,11 @@
   }
 
   async function handleExecuteMix(rec: MixCandidateRecommendation) {
+    const srcCount = sourceCategory.athlete_count ?? sourceCategory.atlet_count ?? 0;
+    if (srcCount <= 0 || rec.athleteCount <= 0) {
+      errorMessage = "Kategori dengan 0 atlet tidak dapat digabungkan.";
+      return;
+    }
     const finalName = getCustomOrSuggestedName(rec).trim().toUpperCase();
     if (!finalName) {
       errorMessage = "Nama kategori gabungan baru tidak boleh kosong.";

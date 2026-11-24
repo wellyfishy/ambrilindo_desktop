@@ -251,8 +251,18 @@
     saveError = null;
     isLoadingAthletes = true;
     try {
-      athletes = await invoke<ManualDrawingAthlete[]>("get_manual_drawing_athletes", { categoryId: c.id });
+      const loaded = await invoke<ManualDrawingAthlete[]>("get_manual_drawing_athletes", { categoryId: c.id });
+      if (category?.id !== c.id) return;
+      athletes = loaded;
+      const needed = defaultPools(loaded.length);
+      poolCount = needed;
+      activePool = 0;
+      allSlots = Array.from({ length: needed }, emptySlots);
+      if (loaded.length > MAX_TOTAL) {
+        saveError = `Kategori ini punya ${loaded.length} atlet (maksimal ${MAX_TOTAL}).`;
+      }
     } catch (err: any) {
+      if (category?.id !== c.id) return;
       saveError = typeof err === "string" ? err : err?.message || "Gagal memuat atlet.";
       athletes = [];
     } finally {

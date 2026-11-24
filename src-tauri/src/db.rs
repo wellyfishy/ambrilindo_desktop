@@ -26,7 +26,7 @@ use crate::models::{
     BoutApprovalState, BoutStatusRow, ApprovalQueue, ApprovalQueueItem, ApprovalLogItem, EventRefereeSettings, RevisionNotice, RefereeBusy,
     MarshallingMatchItem, MarshallingOverview, TatamiQueue,
     ResultsBookletBeritaAcara, ResultsBookletData, ResultsBookletEventInfo, ResultsBookletSignatory,
-    BobBaganResult, BobSourceCategory, CreateBobBaganInput,
+    BobBaganResult, BobSourceCategory, CategoryKataHistoryItem, CreateBobBaganInput,
     ManualBracketPreview, ManualDrawingAthlete, ManualPreviewMatch, ManualSlotInput,
 };
 use crate::referee::evaluate_panel_conflicts;
@@ -2409,6 +2409,81 @@ impl DatabaseManager {
         .map_err(|e| format!("Gagal memuat detail bagan: {}", e))
     }
 
+    /// Fetches a single DetailBagan row by ID (including team child bouts where `team = 1`).
+    pub async fn get_detail_bagan_by_id(&self, match_id: i64) -> Result<Option<EnrichedDetailBagan>, String> {
+        let pool = self.get_pool()?;
+        sqlx::query_as::<_, EnrichedDetailBagan>(
+            r#"
+            SELECT 
+                d.id, d.bagan_id, d.round, d.urutan, d.atlet1_id, d.atlet2_id,
+                d.score1, d.score2, d.scorekecil1, d.scorekecil2,
+                d.vr1, d.vr2, d.kata1, d.kata2, d.pemenang, d.hantei, d.selesai, d.team,
+                COALESCE(t.tatami_number, d.assigned_tatami_id) as assigned_tatami_id, d.kode,
+                d.senshu, d.penalties1, d.penalties2, d.win_reason,
+                a1.nama_atlet as atlet1_nama,
+                CASE 
+                    WHEN p1.nama_perguruan IS NOT NULL AND u1.nama_utusan IS NOT NULL AND p1.nama_perguruan != u1.nama_utusan 
+                        THEN p1.nama_perguruan || ' • ' || u1.nama_utusan
+                    ELSE COALESCE(u1.nama_utusan, p1.nama_perguruan)
+                END as atlet1_kontingen,
+                u1.logo as atlet1_logo,
+                a1.is_priority as atlet1_is_priority,
+                a2.nama_atlet as atlet2_nama,
+                CASE 
+                    WHEN p2.nama_perguruan IS NOT NULL AND u2.nama_utusan IS NOT NULL AND p2.nama_perguruan != u2.nama_utusan 
+                        THEN p2.nama_perguruan || ' • ' || u2.nama_utusan
+                    ELSE COALESCE(u2.nama_utusan, p2.nama_perguruan)
+                END as atlet2_kontingen,
+                u2.logo as atlet2_logo,
+                a2.is_priority as atlet2_is_priority
+            FROM backend_detailbagan d
+            LEFT JOIN backend_tatami t ON d.assigned_tatami_id = t.id
+            LEFT JOIN backend_atlet a1 ON d.atlet1_id = a1.id
+            LEFT JOIN backend_utusan u1 ON a1.utusan_id = u1.id
+            LEFT JOIN backend_perguruan p1 ON a1.perguruan_id = p1.id
+            LEFT JOIN backend_atlet a2 ON d.atlet2_id = a2.id
+            LEFT JOIN backend_utusan u2 ON a2.utusan_id = u2.id
+            LEFT JOIN backend_perguruan p2 ON a2.perguruan_id = p2.id
+            WHERE d.id = ?
+            "#
+        )
+        .bind(match_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| format!("Gagal memuat detail partai #{}: {}", match_id, e))
+    }
+
+    /// Fetches all played Kata names across every bracket (Pool A-D, Final, Repechage) in one category.
+    pub async fn get_category_kata_history(&self, nomor_tanding_id: i64) -> Result<Vec<CategoryKataHistoryItem>, String> {
+        let pool = self.get_pool()?;
+        sqlx::query_as::<_, CategoryKataHistoryItem>(
+            r#"
+            SELECT
+                d.id AS match_id,
+                d.bagan_id,
+                b.nama_bagan,
+                d.round,
+                d.atlet1_id,
+                d.atlet2_id,
+                d.kata1,
+                d.kata2
+            FROM backend_detailbagan d
+            JOIN backend_bagan b ON b.id = d.bagan_id
+            WHERE b.nomor_tanding_id = ?
+              AND COALESCE(d.team, 0) = 0
+              AND (
+                  NULLIF(TRIM(COALESCE(d.kata1, '')), '') IS NOT NULL
+                  OR NULLIF(TRIM(COALESCE(d.kata2, '')), '') IS NOT NULL
+              )
+            ORDER BY b.id ASC, d.round ASC, d.urutan ASC, d.id ASC
+            "#
+        )
+        .bind(nomor_tanding_id)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| format!("Gagal memuat riwayat kata kategori #{}: {}", nomor_tanding_id, e))
+    }
+
     /// Fetches the currently active match for a specific tatami number
     /// Running match of a tatami. With `event_id` only that event's tatami counts; without it the
     /// newest event that has a running match on this tatami number wins (old events may still
@@ -3307,6 +3382,7 @@ impl DatabaseManager {
             has_vr: bool,
             athlete_count: i64,
             bagan_count: i64,
+            finished_matches: i64,
         }
 
         let rows = sqlx::query_as::<_, RawCat>(
@@ -3324,7 +3400,13 @@ impl DatabaseManager {
                 (
                     SELECT COUNT(*) FROM backend_bagan b 
                     WHERE b.nomor_tanding_id = nt.id
-                ) as bagan_count
+                ) as bagan_count,
+                (
+                    SELECT COUNT(*) FROM backend_detailbagan d JOIN backend_bagan b ON d.bagan_id = b.id
+                    WHERE b.nomor_tanding_id = nt.id AND COALESCE(d.selesai, 0) = 1
+                      AND d.atlet1_id IS NOT NULL AND d.atlet2_id IS NOT NULL
+                      AND COALESCE(d.team, 0) = 0
+                ) as finished_matches
             FROM backend_nomortanding nt
             WHERE nt.event_id = ?
               AND UPPER(nt.nama_nomor_tanding) LIKE '%FESTIVAL%'
@@ -3351,7 +3433,7 @@ impl DatabaseManager {
                 is_kumite,
                 is_beregu,
                 athletes_not_in_bagan: 0,
-                finished_matches: 0,
+                finished_matches: r.finished_matches,
             }
         }).collect();
 
@@ -12171,13 +12253,14 @@ impl DatabaseManager {
     pub async fn get_bob_candidates(&self, event_id: i64) -> Result<Vec<BobSourceCategory>, String> {
         let pool = self.get_pool()?;
 
-        let rows = sqlx::query_as::<_, (i64, Option<i64>, Option<String>, Option<String>, Option<i64>, Option<String>, Option<String>, Option<String>)>(
+        let rows = sqlx::query_as::<_, (i64, Option<i64>, Option<String>, Option<String>, Option<String>, Option<i64>, Option<String>, Option<String>, Option<String>)>(
             r#"
             SELECT 
                 b.id as bagan_id,
                 b.nomor_tanding_id,
                 b.nama_bagan,
                 b.kode as kode_bagan,
+                b.tipe_tanding,
                 b.juara_1_id,
                 a.nama_atlet as juara_1_nama,
                 u.nama_utusan as juara_1_kontingen,
@@ -12207,11 +12290,12 @@ impl DatabaseManager {
                 nomor_tanding_id: r.1.unwrap_or(0),
                 nama_bagan: r.2.unwrap_or_else(|| format!("Bagan #{}", r.0)),
                 kode_bagan: r.3.unwrap_or_else(|| format!("{:03}", r.0)),
-                juara_1_id: r.4,
-                juara_1_nama: r.5,
-                juara_1_kontingen: r.6,
-                juara_1_perguruan: r.7,
-                is_completed: r.4.is_some(),
+                tipe_tanding: r.4,
+                juara_1_id: r.5,
+                juara_1_nama: r.6,
+                juara_1_kontingen: r.7,
+                juara_1_perguruan: r.8,
+                is_completed: r.5.is_some(),
             })
             .collect();
 

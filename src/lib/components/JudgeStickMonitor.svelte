@@ -39,10 +39,10 @@
   let showHistoryToggle = $state(false);
   let showHistory = $derived(historyAlwaysOpen || showHistoryToggle);
 
-  function voteLabel(v: StickState["votes"][number]): string {
+  function voteLabel(v: StickState["votes"][number], isHanteiVote = hantei): string {
     if (!v) return "-";
     const side = v.side === "aka" ? "AKA" : "AO";
-    return hantei ? side : `${side} ${LEVEL_SHORT[v.level]}`;
+    return isHanteiVote ? side : `${side} ${LEVEL_SHORT[v.level]}`;
   }
 
   let resultText = $derived.by(() => {
@@ -173,7 +173,7 @@
                 <tr class="border-t border-white/5 text-center">
                   <td class="py-1 text-zinc-300">{row.time}</td>
                   {#each row.votes as v}
-                    <td class={v ? (v.side === "aka" ? "text-red-300" : "text-blue-300") : "text-zinc-600"}>{voteLabel(v)}</td>
+                    <td class={v ? (v.side === "aka" ? "text-red-300" : "text-blue-300") : "text-zinc-600"}>{voteLabel(v, !!row.isHantei)}</td>
                   {/each}
                   <td class="font-black {row.tone === 'aka' ? 'text-red-300' : row.tone === 'ao' ? 'text-blue-300' : row.tone === 'seri' ? 'text-amber-300' : 'text-zinc-500'}">{row.result}</td>
                 </tr>

@@ -520,10 +520,16 @@
 
   // ---- Data loading ----
   async function getJson(path: string): Promise<any> {
-    const res = await fetch(`${getHostBaseUrl()}${path}`, { cache: "no-store" });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const json = await res.json();
-    return json?.status === "success" ? json.data : null;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    try {
+      const res = await fetch(`${getHostBaseUrl()}${path}`, { cache: "no-store", signal: controller.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = await res.json();
+      return json?.status === "success" ? json.data : null;
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 
   async function fetchTatamiMatches(): Promise<number | null> {
@@ -652,11 +658,18 @@
   let showLinkInfo = $state(false);
   let viaHttp = $derived(linkStatus !== "live" && httpOk);
   let pollCount = 0;
+  let isPollingHttp = false;
 
   async function pollOverHttp() {
-    if (linkStatus === "live") return;
+    if (linkStatus === "live" || isPollingHttp) return;
+    isPollingHttp = true;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
     try {
-      const res = await fetch(`${getHostBaseUrl()}/api/tatami/${tatamiNumber}/live-state`, { cache: "no-store" });
+      const res = await fetch(`${getHostBaseUrl()}/api/tatami/${tatamiNumber}/live-state`, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
       httpOk = true;
@@ -670,6 +683,9 @@
       }
     } catch {
       httpOk = false;
+    } finally {
+      clearTimeout(timeout);
+      isPollingHttp = false;
     }
   }
 
@@ -1125,7 +1141,7 @@
       takenIds={new Set(
         isBout
           ? takenForSeat(effective?.seats ?? {}, pickFor.seat)
-          : (teamOverview?.assignments ?? []).map((x) => x.wasit_id)
+          : (teamOverview?.assignments ?? []).filter((x) => x.wasit_id !== currentId).map((x) => x.wasit_id)
       )}
       {currentId}
       busyOf={isBout ? boutBusy : null}

@@ -109,13 +109,12 @@
   let hasMatch = $derived(Boolean(matchId !== null || akaName || aoName));
 
   /** The control panel echoed this judge's scores back in its live state. */
-  let confirmedByDesk = $derived(
-    !!sent &&
-      seat !== null &&
-      deskAka[seat - 1] !== undefined &&
-      Number(deskAka[seat - 1]) === Number(sent.aka) &&
-      Number(deskAo[seat - 1]) === Number(sent.ao)
-  );
+  let confirmedByDesk = $derived.by(() => {
+    if (!sent || seat === null) return false;
+    const aDesk = String(deskAka[seat - 1] ?? "").trim();
+    const oDesk = String(deskAo[seat - 1] ?? "").trim();
+    return aDesk !== "" && oDesk !== "" && Number(aDesk) === Number(sent.aka) && Number(oDesk) === Number(sent.ao);
+  });
 
   function showToast(text: string, kind: "ok" | "error" = "ok") {
     toast = { text, kind };
@@ -188,28 +187,38 @@
       type: "judge_score",
       tatami: tatamiNumber,
       juri: seat,
+      match_id: matchId,
       score_aka: fmt(akaValue),
       score_ao: fmt(aoValue),
     };
     let ok = false;
+    let errDetail = "";
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
     try {
       const res = await fetch(`${getHostBaseUrl()}/api/tatami/submit-judge-score`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
+        signal: controller.signal,
       });
       ok = res.ok;
       if (ok) {
         connection = "live";
         lastMessageAt = Date.now();
+      } else {
+        errDetail = `HTTP ${res.status}`;
       }
-    } catch (_) {
+    } catch (e: any) {
       ok = false;
+      errDetail = e?.name === "AbortError" ? "Waktu habis (timeout)" : "Meja utama tidak terjangkau";
+    } finally {
+      clearTimeout(timeout);
+      sending = false;
     }
-    sending = false;
     tieConfirm = false;
     if (!ok) {
-      showToast("Nilai belum terkirim ke meja. Nilai Anda aman di layar, coba kirim lagi.", "error");
+      showToast(`Nilai belum terkirim (${errDetail}). Nilai Anda aman di layar, coba kirim lagi.`, "error");
       return;
     }
     sent = { matchId, aka: payload.score_aka, ao: payload.score_ao };
@@ -244,14 +253,18 @@
     const nextMatchNumber = d.matchNumber ?? d.urutan ?? "";
 
     // Comprehensive detection of match change:
-    // 1. matchId explicitly changed (e.g. 101 -> 102)
-    // 2. OR matchId is null/0 (e.g. Festival match) but athlete names changed
+    // When matchId is present on both sides, reset ONLY when matchId changes (name edits stay intact).
+    // Only fall back to athlete name comparison when matchId is absent (e.g. stateless Festival).
     const hadActiveMatch = matchId !== null || !!akaName || !!aoName;
     const isDifferentMatch =
       hadActiveMatch &&
-      ((nextMatchId !== null && matchId !== null && nextMatchId !== matchId) ||
-        (nextAkaName && akaName && nextAkaName !== akaName) ||
-        (nextAoName && aoName && nextAoName !== aoName));
+      (matchId !== null && nextMatchId !== null
+        ? Number(nextMatchId) !== Number(matchId)
+        : (nextMatchId !== null && matchId === null) ||
+          (nextMatchId === null &&
+            matchId === null &&
+            ((!!nextAkaName && !!akaName && nextAkaName !== akaName) ||
+              (!!nextAoName && !!aoName && nextAoName !== aoName))));
 
     if (isDifferentMatch) {
       resetScores();
@@ -292,7 +305,13 @@
     deskAo = Array.isArray(d.ao?.judgeScores) ? d.ao.judgeScores : [];
 
     // The table cleared this judge's scores (e.g. reset button pressed): allow a new submission.
-    if (sent && seat !== null && !deskAka[seat - 1] && !deskAo[seat - 1] && sent.matchId === matchId) {
+    if (
+      sent &&
+      seat !== null &&
+      String(deskAka[seat - 1] ?? "").trim() === "" &&
+      String(deskAo[seat - 1] ?? "").trim() === "" &&
+      sent.matchId === matchId
+    ) {
       const age = Date.now() - sentAt;
       if (age > 2500) sent = null;
     }
@@ -302,10 +321,13 @@
   async function fetchLiveStateHttp() {
     if (isFetchingHttp) return;
     isFetchingHttp = true;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
     try {
       const url = `${getHostBaseUrl()}/api/tatami/${tatamiNumber}/live-state?_t=${Date.now()}`;
       const res = await fetch(url, {
         cache: "no-store",
+        signal: controller.signal,
         headers: {
           "Cache-Control": "no-cache, no-store, must-revalidate",
           "Pragma": "no-cache",
@@ -326,6 +348,7 @@
         connection = "offline";
       }
     } finally {
+      clearTimeout(timeout);
       isFetchingHttp = false;
     }
   }
@@ -359,11 +382,13 @@
 
     // Initial load: fast HTTP query + WebSocket setup
     fetchLiveStateHttp();
+    let wsOpen = false;
 
     socket = connectTatamiSocket(
       "jury-panel",
       tatamiNumber,
       (msg) => {
+        wsOpen = true;
         lastMessageAt = Date.now();
         connection = "live";
         if (msg?.type === "tatami_live_state") {
@@ -378,6 +403,7 @@
         }
       },
       (sock) => {
+        wsOpen = true;
         connection = "live";
         lastMessageAt = Date.now();
         // A tablet that just (re)connected asks the control panel for the current match.
@@ -385,28 +411,21 @@
         announceSeat();
       },
       () => {
+        wsOpen = false;
         connection = navigator.onLine === false ? "offline" : "connecting";
+      },
+      {
+        staleMs: 15000,
+        onStale: (sock) => sock.send({ type: "request_tatami_state", tatami: tatamiNumber }),
       }
     );
 
-    // Safeguard heartbeat & adaptive polling:
-    // If connection dropped or quiet > 6s, poll HTTP live-state.
+    // Fallback HTTP poll ONLY when WebSocket is down
     const health = setInterval(() => {
-      const silence = Date.now() - lastMessageAt;
-      if (silence > 8000 && connection === "live") {
-        connection = "connecting";
-      }
-      if (connection !== "live" || silence > 12000) {
+      if (!wsOpen) {
         fetchLiveStateHttp();
-        socket?.send({ type: "request_tatami_state", tatami: tatamiNumber });
       }
     }, 4000);
-
-    // Active safety net: poll HTTP live-state every 2500ms
-    // Ensures automatic synchronization in max 2.5s even if WS drops/misses
-    const safetyNet = setInterval(() => {
-      fetchLiveStateHttp();
-    }, 2500);
 
     const presence = setInterval(() => {
       now = Date.now();
@@ -435,7 +454,6 @@
 
     return () => {
       clearInterval(health);
-      clearInterval(safetyNet);
       clearInterval(presence);
       window.removeEventListener("offline", onOffline);
       window.removeEventListener("online", onOnline);

@@ -32,6 +32,7 @@
 
   // A tap waiting for the control panel to confirm it
   let pending = $state<{ aka: { points: number; at: number } | null; ao: { points: number; at: number } | null }>({ aka: null, ao: null });
+  let sendError = $state<{ aka: string; ao: string }>({ aka: "", ao: "" });
   let now = $state(Date.now());
   let ticker: ReturnType<typeof setInterval> | null = null;
 
@@ -39,24 +40,38 @@
     const prevMatch = view.matchId;
     view = mergeLiveState(view, data);
     // New match: forget anything still pending from the old one
-    if (prevMatch !== null && view.matchId !== prevMatch) pending = { aka: null, ao: null };
+    if (prevMatch !== null && view.matchId !== prevMatch) {
+      pending = { aka: null, ao: null };
+      sendError = { aka: "", ao: "" };
+    }
     // Confirmed (or decided) by the control panel: stop showing our own pending tap
     for (const side of ["aka", "ao"] as const) {
       if (pending[side] && view.requests[side]) pending = { ...pending, [side]: null };
     }
   }
 
-  function ask(side: VrSide, points: number) {
+  async function ask(side: VrSide, points: number) {
     if (!canAsk(side)) return;
+    sendError = { ...sendError, [side]: "" };
     pending = { ...pending, [side]: { points, at: Date.now() } };
-    sendVrRequest(tatamiNumber, side, points);
     navigator.vibrate?.([80, 40, 80]);
+    const ok = await sendVrRequest(tatamiNumber, side, points, view.matchId);
+    if (!ok) {
+      pending = { ...pending, [side]: null };
+      sendError = { ...sendError, [side]: "Gagal mengirim pengajuan VR. Periksa koneksi lalu coba lagi." };
+    }
   }
 
-  function cancel(side: VrSide) {
+  async function cancel(side: VrSide) {
+    const prevPending = pending[side];
+    sendError = { ...sendError, [side]: "" };
     pending = { ...pending, [side]: null };
-    sendVrDecision(tatamiNumber, side, "cancelled");
     navigator.vibrate?.(60);
+    const ok = await sendVrDecision(tatamiNumber, side, "cancelled", undefined, view.matchId);
+    if (!ok) {
+      if (prevPending) pending = { ...pending, [side]: prevPending };
+      sendError = { ...sendError, [side]: "Gagal membatalkan VR ke control panel. Periksa koneksi." };
+    }
   }
 
   function canAsk(side: VrSide) {
@@ -209,8 +224,10 @@
               <div class="min-w-0">
                 <div class="text-[10px] font-bold text-zinc-500 uppercase">Status review</div>
                 <div class="text-sm font-bold truncate
-                  {st === 'accepted' ? 'text-emerald-400' : st === 'rejected' || st === 'used' ? 'text-rose-400' : st === 'minai' ? 'text-amber-300' : st === 'reviewing' || st === 'sending' ? 'text-amber-300' : 'text-zinc-300'}">
-                  {#if st === "nodata"}
+                  {sendError[side] ? 'text-rose-300' : st === 'accepted' ? 'text-emerald-400' : st === 'rejected' || st === 'used' ? 'text-rose-400' : st === 'minai' ? 'text-amber-300' : st === 'reviewing' || st === 'sending' ? 'text-amber-300' : 'text-zinc-300'}">
+                  {#if sendError[side]}
+                    {sendError[side]}
+                  {:else if st === "nodata"}
                     Menunggu data dari control panel…
                   {:else if st === "novr"}
                     Kategori ini tanpa Video Review

@@ -6,6 +6,8 @@
   // template scales from a full TV down to a small preview box.
   import { onDestroy, untrack } from "svelte";
   import { playWarningSound, playFinishSound } from "$lib/sounds";
+  import { startTicker, type Ticker } from "$lib/ticker";
+  import { getHostBaseUrl } from "$lib/api_client";
   import { JUDGE_KEYS } from "$lib/judgeSticks";
   import "@fontsource/oswald/500.css";
   import "@fontsource/oswald/700.css";
@@ -172,21 +174,24 @@
   let prepView = $state<PrepInfo>({ id: 0, side: "aka", kind: "kata", durationMs: 35000 });
   let prepRemainingMs = $state(0);
   let prepEndAt = 0;
-  let prepFrame: number | null = null;
+  let prepTicker: Ticker | null = null;
   let prepBuzzed = false;
 
   function runPrepLoop() {
-    prepFrame = null;
-    if (!prep) return;
+    if (!prep) {
+      prepTicker?.stop();
+      prepTicker = null;
+      return;
+    }
     prepRemainingMs = Math.max(0, prepEndAt - performance.now());
     if (prepRemainingMs <= 0) {
       if (!prepBuzzed) {
         prepBuzzed = true;
         playEndBuzzer();
       }
-      return;
+      prepTicker?.stop();
+      prepTicker = null;
     }
-    prepFrame = requestAnimationFrame(runPrepLoop);
   }
 
   function applyPrepCountdown(p: any) {
@@ -205,11 +210,16 @@
       // Opened after it already ran out: show "time up" without ringing again
       if (isNew) prepBuzzed = remaining <= 0;
       prepRemainingMs = Math.max(0, prepEndAt - performance.now());
-      if (prepFrame === null) prepFrame = requestAnimationFrame(runPrepLoop);
+      if (prepRemainingMs > 0) {
+        if (!prepTicker) prepTicker = startTicker(runPrepLoop, 40);
+      } else {
+        prepTicker?.stop();
+        prepTicker = null;
+      }
     } else {
       prep = null;
-      if (prepFrame !== null) cancelAnimationFrame(prepFrame);
-      prepFrame = null;
+      prepTicker?.stop();
+      prepTicker = null;
     }
   }
 
@@ -231,9 +241,11 @@
   let showKataScoreOverlay = $state(false);
   // Big kata totals read 0 until the operator turns them on in the control panel
   let showKataTotal = $state(false);
-  // Holds the kata total back while the 5 judge scores are still being revealed.
+  // Holds the kata total back while the 3 / 5 / 7 judge scores are still being revealed.
   // Matches the CSS: slot opens, first judge at 0.6s, +0.5s each, 0.6s animation.
-  const JUDGE_REVEAL_MS = 600 + 4 * 500 + 600 + 200;
+  function judgeRevealMs(count: number): number {
+    return 600 + Math.max(0, count - 1) * 500 + 600 + 200;
+  }
   let holdKataTotal = $state(false);
   let holdKataTotalTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -348,7 +360,13 @@
   let alarmTriggered15s = false;
   let alarmTriggered0s = false;
 
-  function resetScoreboardAlarmFlags() {
+  function resetScoreboardAlarmFlags(preMarkPassed = false) {
+    if (preMarkPassed) {
+      alarmTriggered30s = timerMs <= 30000;
+      alarmTriggered15s = timerMs <= 15000;
+      alarmTriggered0s = timerMs <= 0;
+      return;
+    }
     if (timerMs > 30000) {
       alarmTriggered30s = false;
       alarmTriggered15s = false;
@@ -374,7 +392,7 @@
       playFinishSound();
     } catch {}
   }
-  let animFrameId: number | null = null;
+  let timerTicker: Ticker | null = null;
   let lastTickTimestamp: number = 0;
 
   // AKA (Red) combatant state
@@ -418,15 +436,19 @@
 
   function formatLogoUrl(logo: string | null | undefined): string {
     if (!logo) return "/img/idn-flag.png";
-    if (logo.startsWith("http://") || logo.startsWith("https://") || logo.startsWith("data:")) {
+    if (logo.startsWith("http://") || logo.startsWith("https://") || logo.startsWith("data:") || logo.startsWith("/img/")) {
       return logo;
     }
     const clean = logo.replace(/^[/\\]+/, "");
-    return `/media/${clean}`;
+    return `${getHostBaseUrl()}/media/${clean}`;
   }
 
   function runScoreboardTimerLoop() {
-    if (!isTimerRunning) return;
+    if (!isTimerRunning) {
+      timerTicker?.stop();
+      timerTicker = null;
+      return;
+    }
     const now = performance.now();
     const delta = now - lastTickTimestamp;
     lastTickTimestamp = now;
@@ -460,10 +482,9 @@
     if (timerMs <= 0) {
       timerMs = 0;
       isTimerRunning = false;
-      return;
+      timerTicker?.stop();
+      timerTicker = null;
     }
-
-    animFrameId = requestAnimationFrame(runScoreboardTimerLoop);
   }
 
   // Which side is ahead, using the score that is actually shown for this mode
@@ -481,10 +502,15 @@
     return null;
   });
   let gapBuzzedFor: "aka" | "ao" | null = null;
+  let suppressGapBuzzer = true;
+  let hasHydrated = false;
   $effect(() => {
     const w = gapWinner;
-    if (w && w !== gapBuzzedFor) playEndBuzzer();
+    if (w && w !== gapBuzzedFor && !isMatchFinished && !suppressGapBuzzer) {
+      playEndBuzzer();
+    }
     gapBuzzedFor = w;
+    suppressGapBuzzer = false;
   });
 
   // Data shown on the winner banner (AKA or AO, from winnerView)
@@ -609,15 +635,20 @@
         winnerBanner = "";
       }
     }
-    if (data.matchId != null && data.matchId !== "") shownMatchId = String(data.matchId);
+    const prevMatchId = shownMatchId;
+    const incomingMatchId = data.matchId != null && data.matchId !== "" ? String(data.matchId) : null;
+    const isMatchChanged = incomingMatchId !== null && prevMatchId !== null && incomingMatchId !== prevMatchId;
+    const isInitialHydration = !hasHydrated;
+
+    if (incomingMatchId !== null) shownMatchId = incomingMatchId;
     if (data.tatami) tatamiNumber = Number(data.tatami);
     const wasJudgePanel = isKata && showKataScoreOverlay;
     const wasTotalVisible = showKataTotal && !holdKataTotal;
-    if (data.category) categoryName = data.category;
+    if (data.category !== undefined) categoryName = String(data.category ?? "");
     if ([3, 5, 7].includes(Number(data.judgeCount))) judgeCount = Number(data.judgeCount);
-    if (data.round) matchRound = data.round;
+    if (data.round !== undefined) matchRound = String(data.round ?? "");
     if (data.matchNumber !== undefined) matchNumber = String(data.matchNumber);
-    if (data.eventName) eventName = data.eventName;
+    if (data.eventName !== undefined) eventName = String(data.eventName ?? "");
     if (data.alarmSettings) {
       alarmSettings = {
         alarm30s: data.alarmSettings.alarm30s ?? false,
@@ -625,34 +656,39 @@
         alarm0s: data.alarmSettings.alarm0s ?? true,
       };
     }
-    
-    // 1. Process running state first so cancelAnimationFrame happens immediately on pause
+
+    // 1. Process running state first so ticker stops immediately on pause
     if (data.isTimerRunning !== undefined) {
       const wasRunning = isTimerRunning;
-      isTimerRunning = data.isTimerRunning;
-      if (!wasRunning && isTimerRunning) {
+      isTimerRunning = !!data.isTimerRunning;
+      if (!wasRunning && isTimerRunning && (data.timerMs === undefined || data.timerMs > 0)) {
         lastTickTimestamp = performance.now();
-        animFrameId = requestAnimationFrame(runScoreboardTimerLoop);
-      } else if (!isTimerRunning && animFrameId !== null) {
-        cancelAnimationFrame(animFrameId);
-        animFrameId = null;
+        if (!timerTicker) timerTicker = startTicker(runScoreboardTimerLoop, 40);
+      } else if (!isTimerRunning) {
+        timerTicker?.stop();
+        timerTicker = null;
       }
     }
 
-    // 2. Process timerMs: when paused, always snap immediately to authoritative value
+    // 2. Process timerMs: avoid re-arming alarms on routine 150ms running sync ticks
     if (data.timerMs !== undefined) {
+      const nextMs = Number(data.timerMs) || 0;
+      const prevTimerMs = timerMs;
+      const timeIncreased = nextMs > prevTimerMs + 300;
       if (isTimerRunning) {
-        if (Math.abs(timerMs - data.timerMs) > 150) {
-          timerMs = data.timerMs;
+        if (Math.abs(timerMs - nextMs) > 150) {
+          timerMs = nextMs;
         }
       } else {
-        timerMs = data.timerMs;
+        timerMs = nextMs;
       }
-      resetScoreboardAlarmFlags();
+      if (isInitialHydration || isMatchChanged || !isTimerRunning || timeIncreased) {
+        resetScoreboardAlarmFlags(isInitialHydration || isMatchChanged || !isTimerRunning);
+      }
     } else if (data.timerSeconds !== undefined) {
       if (!isTimerRunning) {
-        timerMs = data.timerSeconds * 1000;
-        resetScoreboardAlarmFlags();
+        timerMs = (Number(data.timerSeconds) || 0) * 1000;
+        resetScoreboardAlarmFlags(true);
       }
     }
 
@@ -680,12 +716,15 @@
         winnerBanner = "";
       }
     }
-    if (data.isFinished !== undefined) isMatchFinished = data.isFinished;
+    if (data.isFinished !== undefined) isMatchFinished = !!data.isFinished;
+    if (isInitialHydration || isMatchChanged || isMatchFinished) {
+      suppressGapBuzzer = true;
+    }
     if (data.showKataScoreOverlay !== undefined) showKataScoreOverlay = data.showKataScoreOverlay;
     if (data.showKataTotal !== undefined) showKataTotal = !!data.showKataTotal;
 
     // Opening the judge pop up also turns the big kata total on; hold it back
-    // until all 5 judge scores have appeared, so the result lands last.
+    // until all 3 / 5 / 7 judge scores have appeared, so the result lands last.
     const isJudgePanel = isKata && showKataScoreOverlay;
     if (isJudgePanel && !wasJudgePanel && showKataTotal && !wasTotalVisible) {
       holdKataTotal = true;
@@ -693,7 +732,7 @@
       holdKataTotalTimer = setTimeout(() => {
         holdKataTotal = false;
         holdKataTotalTimer = null;
-      }, JUDGE_REVEAL_MS);
+      }, judgeRevealMs(judgeCount));
     } else if (holdKataTotal && (!isJudgePanel || !showKataTotal)) {
       // Pop up closed early, or the total was hidden: stop holding
       if (holdKataTotalTimer) clearTimeout(holdKataTotalTimer);
@@ -713,8 +752,8 @@
     if (data.totalBouts !== undefined) totalBouts = data.totalBouts;
 
     if (data.aka) {
-      if (data.aka.name) akaName = data.aka.name;
-      if (data.aka.contingent) akaClub = data.aka.contingent;
+      if (data.aka.name !== undefined) akaName = String(data.aka.name ?? "");
+      if (data.aka.contingent !== undefined) akaClub = String(data.aka.contingent ?? "");
       if (data.aka.kataName !== undefined) akaKataName = data.aka.kataName;
       if (data.aka.logo !== undefined) akaLogo = data.aka.logo;
       if (data.aka.score !== undefined) akaScore = data.aka.score;
@@ -725,8 +764,8 @@
     }
 
     if (data.ao) {
-      if (data.ao.name) aoName = data.ao.name;
-      if (data.ao.contingent) aoClub = data.ao.contingent;
+      if (data.ao.name !== undefined) aoName = String(data.ao.name ?? "");
+      if (data.ao.contingent !== undefined) aoClub = String(data.ao.contingent ?? "");
       if (data.ao.kataName !== undefined) aoKataName = data.ao.kataName;
       if (data.ao.logo !== undefined) aoLogo = data.ao.logo;
       if (data.ao.score !== undefined) aoScore = data.ao.score;
@@ -801,15 +840,18 @@
         }, 4500);
       }
     }
+    hasHydrated = true;
   }
 
   onDestroy(() => {
-    if (animFrameId !== null) cancelAnimationFrame(animFrameId);
+    timerTicker?.stop();
+    timerTicker = null;
     if (bannerDismissTimer) clearTimeout(bannerDismissTimer);
     if (vrChimeTimer) clearTimeout(vrChimeTimer);
     if (vrSafetyTimer) clearTimeout(vrSafetyTimer);
     if (holdKataTotalTimer) clearTimeout(holdKataTotalTimer);
-    if (prepFrame !== null) cancelAnimationFrame(prepFrame);
+    prepTicker?.stop();
+    prepTicker = null;
     transitionTimers.forEach(clearTimeout);
   });
 </script>
