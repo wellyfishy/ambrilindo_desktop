@@ -1313,3 +1313,31 @@ export interface FestivalGroupData {
   podium: FestivalGroupPodium;
   isCompleted: boolean;
 }
+
+// --- KUMITE JUDGE STICK (MOUSE MODE) PERSISTENT LOGS ---
+
+export type StickLogMode = "match" | "yame" | "hantei" | "check";
+
+export interface StickLogInput {
+  event_id?: number | null;
+  bagan_id?: number | null;
+  detail_bagan_id: number;
+  tatami_number: number;
+  session_id: string;
+  incident_id: number;
+  mode: StickLogMode;
+  match_clock: string;
+  wall_time: string;
+  timer_running: boolean;
+  judge: number;
+  side: "aka" | "ao";
+  level: 1 | 2 | 3;
+  key_char: string;
+  votes_json: string;
+  result: string;
+  tone: "aka" | "ao" | "seri" | "none";
+}
+
+export interface StickLogEntry extends StickLogInput {
+  id: number;
+}

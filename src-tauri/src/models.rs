@@ -250,6 +250,14 @@ pub struct EnrichedDetailBagan {
     #[serde(default)]
     #[sqlx(default)]
     pub win_reason: Option<String>,
+    /// Whether the parent bracket has Video Review active (filled by live tatami queries)
+    #[serde(default)]
+    #[sqlx(default)]
+    pub has_vr: bool,
+    /// Bracket discipline: "1" (Kata) | "2" (Kumite) (filled by live tatami queries)
+    #[serde(default)]
+    #[sqlx(default)]
+    pub tipe_tanding: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, Default)]
@@ -1569,4 +1577,59 @@ pub struct ResetTournamentSummary {
     pub deleted_tatamis: u64,
     pub deleted_timetable_days: u64,
     pub deleted_wasits: u64,
+}
+
+// --- KUMITE JUDGE STICK (MOUSE MODE) PERSISTENT LOGS ---
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StickLogInput {
+    #[serde(default)]
+    pub event_id: Option<i64>,
+    #[serde(default)]
+    pub bagan_id: Option<i64>,
+    #[serde(default)]
+    pub detail_bagan_id: i64,
+    #[serde(default)]
+    pub tatami_number: i32,
+    pub session_id: String,
+    pub incident_id: i64,
+    /// "match" | "yame" | "hantei" | "check"
+    pub mode: String,
+    pub match_clock: String,
+    pub wall_time: String,
+    #[serde(default)]
+    pub timer_running: bool,
+    /// 1..4
+    pub judge: i32,
+    /// "aka" | "ao"
+    pub side: String,
+    /// 1 | 2 | 3
+    pub level: i32,
+    pub key_char: String,
+    pub votes_json: String,
+    pub result: String,
+    /// "aka" | "ao" | "seri" | "none"
+    pub tone: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct StickLogEntry {
+    pub id: i64,
+    pub event_id: Option<i64>,
+    pub bagan_id: Option<i64>,
+    pub detail_bagan_id: i64,
+    pub tatami_number: i32,
+    pub session_id: String,
+    pub incident_id: i64,
+    pub mode: String,
+    pub match_clock: String,
+    pub wall_time: String,
+    pub timer_running: bool,
+    pub judge: i32,
+    pub side: String,
+    pub level: i32,
+    pub key_char: String,
+    pub votes_json: String,
+    pub result: String,
+    pub tone: String,
 }

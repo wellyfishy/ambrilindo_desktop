@@ -175,9 +175,16 @@
         const tInfo = teamInfoResult as TeamMatchInfo;
         if (tInfo && tInfo.is_team_match) {
           teamMatchInfo = tInfo;
-          // Determine target match: active bout or currently focused bout
+          // Determine target match: active bout or currently focused bout.
+          // When all bouts are already finished after saving the final bout, stay on the bout
+          // just saved instead of snapping back to Partai 1 (keeps the Team Result Banner clean).
+          const hasUnplayed = tInfo.bouts.some((b) => !b.selesai);
           let targetBoutId = tInfo.active_bout_id;
-          if (!opts.followActiveBout && currentMatch && tInfo.bouts.some((b) => b.bout_id === currentMatch?.id)) {
+          if (
+            currentMatch &&
+            tInfo.bouts.some((b) => b.bout_id === currentMatch?.id) &&
+            (!opts.followActiveBout || !hasUnplayed)
+          ) {
             targetBoutId = currentMatch.id;
           }
           let foundBout = matches.find((m) => m.id === targetBoutId);
@@ -321,8 +328,11 @@
   async function handleAddBout() {
     if (!teamMatchInfo) return;
     try {
-      await invoke("add_team_bout", { parentMatchId: teamMatchInfo.parent_match_id });
-      await loadMatchData({ silent: true });
+      const created = await invoke<{ bout_id: number }>("add_team_bout", { parentMatchId: teamMatchInfo.parent_match_id });
+      await loadMatchData({ followActiveBout: true, silent: true });
+      if (created?.bout_id) {
+        await handleSwitchBout(created.bout_id);
+      }
     } catch (err: any) {
       alert("Gagal menambah partai: " + (err?.message || err));
     }

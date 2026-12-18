@@ -2173,3 +2173,390 @@ async fn qa_phase2_festival_eligible_reports_finished_matches() {
     let found = cats.as_array().unwrap().iter().find(|c| c["id"].as_i64() == Some(cat_id)).unwrap();
     assert_eq!(found["finished_matches"].as_i64(), Some(1));
 }
+
+/// Requirement 1: Every Kumite repechage (perorangan and beregu) must have VR active on its
+/// bracket (`has_vr = true`) and every `detail_bagan` (and team child bout), even when the main
+/// category has VR disabled. Kata repechage must NOT have VR active.
+#[tokio::test]
+async fn qa_repechage_vr_kumite_active_kata_inactive() {
+    let Some(s) = server_on_real_copy().await else { return };
+    let pool = s.pool().await;
+
+    // 1. Kumite Perorangan (main category has_vr = false) -> repechage MUST have VR active
+    let kumite_cat = make_category(&s, PORPROV, "KUMITE -67 KG PUTRA QA REP VR", 8).await;
+    s.ok("execute_drawing_bagan", json!({ "eventId": PORPROV, "categoryIds": [kumite_cat], "shuffleType": "random" })).await;
+    let main_kumite = category_bagans(&s, PORPROV, kumite_cat).await.into_iter().find(|b| !is_referchange(b)).unwrap();
+    let main_kumite_id = main_kumite["id"].as_i64().unwrap();
+    assert_eq!(main_kumite["has_vr"].as_bool(), Some(false), "main kumite starts without VR");
+
+    // Toggle VR on main category ON -> untouched unfinished bouts get vr1/vr2 = true
+    s.ok("toggle_category_vr", json!({ "categoryId": kumite_cat, "hasVr": true })).await;
+    let main_bouts_after_on = details(&s, main_kumite_id).await;
+    assert!(
+        main_bouts_after_on.iter().all(|m| m["vr1"].as_bool() == Some(true) && m["vr2"].as_bool() == Some(true)),
+        "toggling category VR ON must give untouched unfinished bouts VR cards"
+    );
+    // Toggle back OFF before playing so main bracket is explicitly has_vr = false
+    s.ok("toggle_category_vr", json!({ "categoryId": kumite_cat, "hasVr": false })).await;
+
+    play_category(&s, PORPROV, kumite_cat).await;
+    s.ok("generate_repechage_bracket", json!({ "mainBaganId": main_kumite_id })).await;
+
+    let rep_kumite = category_bagans(&s, PORPROV, kumite_cat)
+        .await
+        .into_iter()
+        .find(|b| is_referchange(b))
+        .expect("kumite repechage bagan");
+    let rep_kumite_id = rep_kumite["id"].as_i64().unwrap();
+    assert_eq!(rep_kumite["has_vr"].as_bool(), Some(true), "kumite repechage bagan MUST have has_vr = true");
+
+    let rep_bouts = details(&s, rep_kumite_id).await;
+    assert!(!rep_bouts.is_empty(), "kumite repechage must have bouts");
+    for m in &rep_bouts {
+        assert_eq!(m["vr1"].as_bool(), Some(true), "kumite repechage bout {} must have vr1 = true", m["id"]);
+        assert_eq!(m["vr2"].as_bool(), Some(true), "kumite repechage bout {} must have vr2 = true", m["id"]);
+    }
+
+    // Play a first-round repechage bout and confirm advancing winner keeps vr1/vr2 = true on next bout
+    if let Some(first_rep) = rep_bouts.iter().find(|m| playable(m)) {
+        let (code, body) = play(&s, &rep_kumite, first_rep).await;
+        assert_eq!(code, 200, "play repechage r1 failed: {body}");
+        let after_adv = details(&s, rep_kumite_id).await;
+        for next_m in after_adv.iter().filter(|m| m["selesai"] == false) {
+            assert_eq!(next_m["vr1"].as_bool(), Some(true), "advanced repechage bout keeps vr1 = true");
+            assert_eq!(next_m["vr2"].as_bool(), Some(true), "advanced repechage bout keeps vr2 = true");
+        }
+    }
+
+    // Turning category VR OFF must NOT disable VR on the Kumite repechage bracket
+    s.ok("toggle_category_vr", json!({ "categoryId": kumite_cat, "hasVr": false })).await;
+    let rep_vr_still_on: bool = sqlx::query_scalar("SELECT COALESCE(has_vr, 0) FROM backend_bagan WHERE id = ?")
+        .bind(rep_kumite_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(rep_vr_still_on, "Kumite repechage MUST stay has_vr = true even if category VR is toggled OFF");
+
+    // 2. Kata Perorangan -> repechage MUST NOT have VR active
+    let kata_cat = make_category(&s, PORPROV, "KATA PERORANGAN PUTRA QA REP VR", 8).await;
+    s.ok("execute_drawing_bagan", json!({ "eventId": PORPROV, "categoryIds": [kata_cat], "shuffleType": "random" })).await;
+    let main_kata = category_bagans(&s, PORPROV, kata_cat).await.into_iter().find(|b| !is_referchange(b)).unwrap();
+    let main_kata_id = main_kata["id"].as_i64().unwrap();
+    play_category(&s, PORPROV, kata_cat).await;
+    s.ok("generate_repechage_bracket", json!({ "mainBaganId": main_kata_id })).await;
+
+    let rep_kata = category_bagans(&s, PORPROV, kata_cat)
+        .await
+        .into_iter()
+        .find(|b| is_referchange(b))
+        .expect("kata repechage bagan");
+    assert_eq!(rep_kata["has_vr"].as_bool(), Some(false), "kata repechage MUST have has_vr = false");
+    for m in details(&s, rep_kata["id"].as_i64().unwrap()).await {
+        assert_eq!(m["vr1"].as_bool(), Some(false), "kata repechage bout must have vr1 = false");
+        assert_eq!(m["vr2"].as_bool(), Some(false), "kata repechage bout must have vr2 = false");
+    }
+
+    // 3. Kumite Beregu -> repechage bracket, parent bouts, and child bouts MUST all have VR active
+    let team_cat = make_category(&s, PORPROV, "KUMITE BEREGU PUTRI QA REP VR", 8).await;
+    s.ok("execute_drawing_bagan", json!({ "eventId": PORPROV, "categoryIds": [team_cat], "shuffleType": "random" })).await;
+    let main_team = category_bagans(&s, PORPROV, team_cat).await.into_iter().find(|b| !is_referchange(b)).unwrap();
+    let main_team_id = main_team["id"].as_i64().unwrap();
+    for _ in 0..4 {
+        let open: Vec<i64> = details(&s, main_team_id)
+            .await
+            .into_iter()
+            .filter(|m| m["team"] != true && playable(m))
+            .map(|m| m["id"].as_i64().unwrap())
+            .collect();
+        if open.is_empty() { break; }
+        for pid in open {
+            play_team_match(&s, main_team_id, pid, "1").await;
+        }
+    }
+    s.ok("generate_repechage_bracket", json!({ "mainBaganId": main_team_id })).await;
+    let rep_team = category_bagans(&s, PORPROV, team_cat)
+        .await
+        .into_iter()
+        .find(|b| is_referchange(b))
+        .expect("kumite beregu repechage bagan");
+    let rep_team_id = rep_team["id"].as_i64().unwrap();
+    assert_eq!(rep_team["has_vr"].as_bool(), Some(true), "kumite beregu repechage MUST have has_vr = true");
+
+    let rep_team_bouts = details(&s, rep_team_id).await;
+    assert!(!rep_team_bouts.is_empty());
+    for m in &rep_team_bouts {
+        assert_eq!(m["vr1"].as_bool(), Some(true), "kumite beregu repechage parent bout vr1 = true");
+        assert_eq!(m["vr2"].as_bool(), Some(true), "kumite beregu repechage parent bout vr2 = true");
+    }
+    let first_rep_team_parent = rep_team_bouts.iter().find(|m| playable(m)).unwrap()["id"].as_i64().unwrap();
+    let tinfo = s.ok("get_team_match_info", json!({ "matchId": first_rep_team_parent })).await;
+    for b in tinfo["bouts"].as_array().unwrap() {
+        let child = s.ok("get_detail_bagan_by_id", json!({ "matchId": b["bout_id"] })).await;
+        assert_eq!(child["vr1"].as_bool(), Some(true), "repechage team child bout vr1 = true");
+        assert_eq!(child["vr2"].as_bool(), Some(true), "repechage team child bout vr2 = true");
+    }
+}
+
+/// Requirements 2 & 3: Kumite Beregu Hikiwake tiebreak via accumulated small score (`skor kecil`),
+/// plus deleting all bouts down to 0 stays at 0 (SERI) without auto-respawning bouts.
+#[tokio::test]
+async fn qa_team_kumite_hikiwake_small_score_and_zero_bouts() {
+    let Some(s) = server_on_real_copy().await else { return };
+    let pool = s.pool().await;
+    let cat = make_category(&s, PORPROV, "KUMITE BEREGU PUTRI QA HIKIWAKE", 4).await;
+    s.ok("execute_drawing_bagan", json!({ "eventId": PORPROV, "categoryIds": [cat], "shuffleType": "random" })).await;
+    let bid = category_bagans(&s, PORPROV, cat).await[0]["id"].as_i64().unwrap();
+    let open_parents: Vec<i64> = details(&s, bid)
+        .await
+        .into_iter()
+        .filter(|m| m["team"] != true && playable(m))
+        .map(|m| m["id"].as_i64().unwrap())
+        .collect();
+    assert!(open_parents.len() >= 2, "need at least 2 semifinal team matches");
+
+    // Match A: 3 bouts -> AKA wins 2-0, AO wins 1-4, Hikiwake 3-3 -> wins 1-1 (1 draw), small score AKA 6 vs AO 7 -> AO wins!
+    let p_a = open_parents[0];
+    let info_a = s.ok("get_team_match_info", json!({ "matchId": p_a })).await;
+    let bouts_a = info_a["bouts"].as_array().unwrap();
+    assert_eq!(bouts_a.len(), 3, "Putri beregu starts with 3 bouts");
+
+    s.ok("save_match_result", json!({ "input": {
+        "match_id": bouts_a[0]["bout_id"], "bagan_id": bid,
+        "score1": "2", "score2": "0", "pemenang": "1",
+        "vr1": false, "vr2": false, "hantei": false, "selesai": true,
+    }})).await;
+    s.ok("save_match_result", json!({ "input": {
+        "match_id": bouts_a[1]["bout_id"], "bagan_id": bid,
+        "score1": "1", "score2": "4", "pemenang": "2",
+        "vr1": false, "vr2": false, "hantei": false, "selesai": true,
+    }})).await;
+    s.ok("save_match_result", json!({ "input": {
+        "match_id": bouts_a[2]["bout_id"], "bagan_id": bid,
+        "score1": "3", "score2": "3", "pemenang": "3",
+        "vr1": false, "vr2": false, "hantei": false, "selesai": true,
+    }})).await;
+
+    let agg = s.ok("get_team_match_info", json!({ "matchId": p_a })).await;
+    assert_eq!(agg["team_aka_score"].as_i64(), Some(1));
+    assert_eq!(agg["team_ao_score"].as_i64(), Some(1));
+    assert_eq!(agg["team_draw_count"].as_i64(), Some(1));
+    assert_eq!(agg["team_aka_points"].as_i64(), Some(6));
+    assert_eq!(agg["team_ao_points"].as_i64(), Some(7));
+
+    // finish_team_match WITHOUT override automatically picks AO ("2") via accumulated small score
+    s.ok("finish_team_match", json!({ "parentMatchId": p_a })).await;
+    let (pemenang, sc1, sc2, sk1, sk2, reason): (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>) =
+        sqlx::query_as("SELECT pemenang, score1, score2, scorekecil1, scorekecil2, win_reason FROM backend_detailbagan WHERE id = ?")
+            .bind(p_a)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(pemenang.as_deref(), Some("2"), "AO must win on accumulated small score (7 vs 6)");
+    assert_eq!(sc1.as_deref(), Some("1"));
+    assert_eq!(sc2.as_deref(), Some("1"));
+    assert_eq!(sk1.as_deref(), Some("6"));
+    assert_eq!(sk2.as_deref(), Some("7"));
+    assert_eq!(reason.as_deref(), Some("small_score"));
+
+    // Match B: delete ALL bouts down to 0 -> stays at 0 (no respawn), finish without override rejected
+    let p_b = open_parents[1];
+    let info_b = s.ok("get_team_match_info", json!({ "matchId": p_b })).await;
+    for b in info_b["bouts"].as_array().unwrap() {
+        s.ok("delete_team_bout", json!({ "boutId": b["bout_id"] })).await;
+    }
+    let after_zero = s.ok("get_team_match_info", json!({ "matchId": p_b })).await;
+    assert_eq!(after_zero["bouts"].as_array().unwrap().len(), 0, "deleting all bouts must stay at 0 (not respawn)");
+    assert_eq!(after_zero["active_bout_round"].as_i64(), Some(0));
+
+    let (code_tie, _) = s.cmd("finish_team_match", json!({ "parentMatchId": p_b })).await;
+    assert_ne!(code_tie, 200, "0 bouts without winnerOverride is SERI and must not auto-advance");
+
+    // Adding a bout back starts cleanly at round 1
+    let added = s.ok("add_team_bout", json!({ "parentMatchId": p_b })).await;
+    assert_eq!(added["round"].as_i64(), Some(1));
+}
+
+/// Requirement 4: Team members can be assigned on Kumite Beregu bouts even before referees are
+/// assigned or Chief Referee approves the panel (`draft` / no panel).
+#[tokio::test]
+async fn qa_team_kumite_pre_approval_lineup_allowed() {
+    let Some(s) = server_on_real_copy().await else { return };
+    let pool = s.pool().await;
+    let cat = make_category(&s, PORPROV, "KUMITE BEREGU PUTRA QA LINEUP", 4).await;
+    s.ok("execute_drawing_bagan", json!({ "eventId": PORPROV, "categoryIds": [cat], "shuffleType": "random" })).await;
+    let bid = category_bagans(&s, PORPROV, cat).await[0]["id"].as_i64().unwrap();
+    let parent = details(&s, bid).await.into_iter().find(playable).unwrap();
+    let parent_id = parent["id"].as_i64().unwrap();
+
+    // Ensure no referee panel exists yet (unapproved / no referee assigned)
+    let panel_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ambrilindo_bout_panel WHERE detail_bagan_id = ?")
+        .bind(parent_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap_or(0);
+    assert_eq!(panel_count, 0, "no referee panel assigned yet");
+
+    // Add real team member candidates under AKA and AO contingents
+    let (aka_utusan, ao_utusan): (Option<i64>, Option<i64>) = sqlx::query_as(
+        "SELECT a1.utusan_id, a2.utusan_id FROM backend_detailbagan d
+         LEFT JOIN backend_atlet a1 ON d.atlet1_id = a1.id
+         LEFT JOIN backend_atlet a2 ON d.atlet2_id = a2.id
+         WHERE d.id = ?"
+    )
+    .bind(parent_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let (mem_aka,): (i64,) = sqlx::query_as(
+        "INSERT INTO backend_atlet (event_id, nomor_tanding_id, utusan_id, nama_atlet, is_priority, additional_code)
+         VALUES (?, ?, ?, 'ANGGOTA AKA 1', 0, 'MEMBER_1') RETURNING id"
+    ).bind(PORPROV).bind(cat).bind(aka_utusan).fetch_one(&pool).await.unwrap();
+    let (mem_ao,): (i64,) = sqlx::query_as(
+        "INSERT INTO backend_atlet (event_id, nomor_tanding_id, utusan_id, nama_atlet, is_priority, additional_code)
+         VALUES (?, ?, ?, 'ANGGOTA AO 1', 0, 'MEMBER_1') RETURNING id"
+    ).bind(PORPROV).bind(cat).bind(ao_utusan).fetch_one(&pool).await.unwrap();
+
+    let info = s.ok("get_team_match_info", json!({ "matchId": parent_id })).await;
+    let bout1_id = info["bouts"][0]["bout_id"].as_i64().unwrap();
+
+    s.ok("assign_bout_athletes", json!({ "input": {
+        "bout_id": bout1_id,
+        "aka_atlet_id": mem_aka,
+        "ao_atlet_id": mem_ao,
+        "aka_custom_name": null,
+        "ao_custom_name": null,
+    }})).await;
+
+    let updated = s.ok("get_team_match_info", json!({ "matchId": parent_id })).await;
+    assert_eq!(updated["bouts"][0]["atlet1_id"].as_i64(), Some(mem_aka));
+    assert_eq!(updated["bouts"][0]["atlet2_id"].as_i64(), Some(mem_ao));
+    assert_eq!(updated["bouts"][0]["atlet1_nama"].as_str(), Some("ANGGOTA AKA 1"));
+    assert_eq!(updated["bouts"][0]["atlet2_nama"].as_str(), Some("ANGGOTA AO 1"));
+}
+
+/// Requirement 5: Every Kumite mouse stick input is saved in real time to SQLite (including
+/// 1-judge non-scoring presses, while match clock runs, YAME, Hantei, and Uji Stick).
+#[tokio::test]
+async fn qa_kumite_stick_log_persists_all_modes_including_single_judge() {
+    let Some(s) = server_on_real_copy().await else { return };
+    let match_id = 99001_i64;
+    let tatami = 4_i32;
+
+    let cases = [
+        ("match", true, 1, "aka", 1, "a", "1 JURI (AKA YUKO)", "none"),
+        ("yame", false, 2, "ao", 2, "k", "YAME · 1 JURI (AO WAZA)", "none"),
+        ("hantei", false, 3, "aka", 1, "m", "HANTEI 1–0", "aka"),
+        ("check", false, 4, "ao", 3, "x", "UJI J4 AO IPPON", "ao"),
+    ];
+
+    for (idx, (mode, running, judge, side, level, key_char, result, tone)) in cases.iter().enumerate() {
+        let id = s.ok("record_stick_event", json!({ "input": {
+            "event_id": PORPROV,
+            "bagan_id": 1,
+            "detail_bagan_id": match_id,
+            "tatami_number": tatami,
+            "session_id": "qa-session-1",
+            "incident_id": (idx + 1) as i64,
+            "mode": mode,
+            "match_clock": "01:45",
+            "wall_time": "10:15:00",
+            "timer_running": running,
+            "judge": judge,
+            "side": side,
+            "level": level,
+            "key_char": key_char,
+            "votes_json": format!("[{{\"side\":\"{side}\",\"level\":{level}}},null,null,null]"),
+            "result": result,
+            "tone": tone,
+        }})).await;
+        assert!(id.as_i64().unwrap_or(0) > 0, "record_stick_event must return inserted row id");
+    }
+
+    let logs = s.ok("get_stick_logs", json!({ "matchId": match_id, "tatamiNumber": tatami, "limit": 50 })).await;
+    let rows = logs.as_array().expect("logs array");
+    assert_eq!(rows.len(), 4, "all 4 modes including single-judge & uji stick must be persisted");
+    // Newest-first ordering
+    assert_eq!(rows[0]["mode"].as_str(), Some("check"));
+    assert_eq!(rows[0]["key_char"].as_str(), Some("x"));
+    assert_eq!(rows[1]["mode"].as_str(), Some("hantei"));
+    assert_eq!(rows[2]["mode"].as_str(), Some("yame"));
+    assert_eq!(rows[3]["mode"].as_str(), Some("match"));
+    assert_eq!(rows[3]["timer_running"].as_bool(), Some(true));
+    assert_eq!(rows[3]["result"].as_str(), Some("1 JURI (AKA YUKO)"));
+}
+
+/// Requirement 6: Coach VR tab stays synced with Control Panel across Kumite Beregu bouts —
+/// live-state fallback resolves the active child bout (with VR enabled & fresh cards per bout)
+/// and saving a child bout never wipes live_tatami_cache.
+#[tokio::test]
+async fn qa_coach_vr_team_live_state_and_bout_transition() {
+    let Some(s) = server_on_real_copy().await else { return };
+    let pool = s.pool().await;
+
+    let cat = make_category(&s, PORPROV, "KUMITE BEREGU PUTRA QA COACH VR", 4).await;
+    s.ok("execute_drawing_bagan", json!({ "eventId": PORPROV, "categoryIds": [cat], "shuffleType": "random" })).await;
+    s.ok("toggle_category_vr", json!({ "categoryId": cat, "hasVr": true })).await;
+
+    let bid = category_bagans(&s, PORPROV, cat).await[0]["id"].as_i64().unwrap();
+    let parent = details(&s, bid).await.into_iter().find(playable).unwrap();
+    let parent_id = parent["id"].as_i64().unwrap();
+
+    let info = s.ok("get_team_match_info", json!({ "matchId": parent_id })).await;
+    let bouts = info["bouts"].as_array().unwrap();
+    let b1_id = bouts[0]["bout_id"].as_i64().unwrap();
+    let b2_id = bouts[1]["bout_id"].as_i64().unwrap();
+
+    // Use a real tatami of PORPROV (ensure tatami 1 exists and run notify_match_running like ControlPanel does)
+    let tatami = 1_i64;
+    let _ = sqlx::query(
+        "INSERT OR IGNORE INTO backend_tatami (event_id, tatami_number) VALUES (?, ?)"
+    )
+    .bind(PORPROV).bind(tatami).execute(&pool).await;
+    s.ok("notify_match_running", json!({ "matchId": b1_id, "tatami": tatami })).await;
+
+    // Cold DB fallback for GET /api/tatami/1/live-state must return Bout 1 (child bout!) with VR active
+    s.state.live_tatami_cache.lock().await.remove(&tatami);
+    let (code, body) = s.get(&format!("/api/tatami/{tatami}/live-state")).await;
+    assert_eq!(code, 200, "live-state HTTP 200: {body}");
+    let d1 = &body["data"];
+    assert_eq!(d1["matchId"].as_i64(), Some(b1_id), "must resolve active child bout ID, not parent");
+    assert_eq!(d1["vrEnabled"].as_bool(), Some(true), "VR must be enabled on Coach VR fallback");
+    assert_eq!(d1["aka"]["vr"].as_bool(), Some(false), "AKA card held -> live state vr=false (not used)");
+    assert_eq!(d1["ao"]["vr"].as_bool(), Some(false), "AO card held -> live state vr=false (not used)");
+    assert_eq!(d1["isTeamMatch"].as_bool(), Some(true));
+    assert_eq!(d1["activeBoutRound"].as_i64(), Some(1));
+    assert_eq!(d1["totalBouts"].as_i64(), Some(5));
+
+    // Seed active live cache (as Control Panel does), confirm notify_match_running for same bout preserves it
+    s.state.live_tatami_cache.lock().await.insert(tatami, json!({
+        "tatami": tatami, "matchId": b1_id, "vrEnabled": true, "aka": { "vr": true }, "ao": { "vr": false }
+    }));
+    s.ok("notify_match_running", json!({ "matchId": b1_id, "tatami": tatami })).await;
+    assert!(
+        s.state.live_tatami_cache.lock().await.contains_key(&tatami),
+        "notify_match_running for same bout must NOT wipe active live_tatami_cache"
+    );
+
+    // Save Bout 1 (AKA spends VR card) -> must NOT wipe live_tatami_cache either
+    s.ok("save_match_result", json!({ "input": {
+        "match_id": b1_id, "bagan_id": bid,
+        "score1": "3", "score2": "1", "pemenang": "1",
+        "vr1": false, "vr2": true, "hantei": false, "selesai": true,
+    }})).await;
+    assert!(
+        s.state.live_tatami_cache.lock().await.contains_key(&tatami),
+        "saving a team child bout must NOT wipe live_tatami_cache"
+    );
+
+    // Cold DB fallback now advances automatically to Bout 2 with fresh VR cards
+    s.state.live_tatami_cache.lock().await.remove(&tatami);
+    let (code2, body2) = s.get(&format!("/api/tatami/{tatami}/live-state")).await;
+    assert_eq!(code2, 200, "live-state Bout 2 HTTP 200: {body2}");
+    let d2 = &body2["data"];
+    assert_eq!(d2["matchId"].as_i64(), Some(b2_id), "must advance to Bout 2 child ID");
+    assert_eq!(d2["vrEnabled"].as_bool(), Some(true), "VR must stay enabled on Bout 2");
+    assert_eq!(d2["aka"]["vr"].as_bool(), Some(false), "Bout 2 AKA starts with fresh VR card");
+    assert_eq!(d2["ao"]["vr"].as_bool(), Some(false), "Bout 2 AO starts with fresh VR card");
+    assert_eq!(d2["activeBoutRound"].as_i64(), Some(2));
+}

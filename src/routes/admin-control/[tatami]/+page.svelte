@@ -7,8 +7,9 @@
   import { onMount } from "svelte";
   import { page } from "$app/state";
   import { connectTatamiSocket, type TatamiSocket } from "$lib/liveSync";
-  import { getHostBaseUrl } from "$lib/api_client";
-  import type { SideResult, StickHistoryRow, StickState } from "$lib/judgeSticks";
+  import { getHostBaseUrl, invoke } from "$lib/api_client";
+  import { rowsFromStickLogs, type SideResult, type StickHistoryRow, type StickState } from "$lib/judgeSticks";
+  import type { StickLogEntry } from "$lib/types";
   import JudgeStickMonitor from "$lib/components/JudgeStickMonitor.svelte";
   import PortalExitButton from "$lib/components/PortalExitButton.svelte";
 
@@ -34,6 +35,8 @@
     at: number;
   }
   let monitor = $state<MonitorSnapshot | null>(null);
+  let savedHistory = $state<StickHistoryRow[]>([]);
+  let lastSavedFetchKey = "";
 
   // Match on the control panel (from its live state)
   let live = $state<{
@@ -48,10 +51,28 @@
     ao: { name: string; contingent: string; score: number };
   } | null>(null);
 
+  async function fetchSavedHistory(matchId: number | null) {
+    const key = `${tatamiNumber}:${matchId ?? 0}`;
+    if (key === lastSavedFetchKey) return;
+    lastSavedFetchKey = key;
+    try {
+      const entries = await invoke<StickLogEntry[]>("get_stick_logs", {
+        matchId: matchId && matchId > 0 ? matchId : null,
+        tatamiNumber,
+        limit: 200,
+      });
+      if (Array.isArray(entries)) {
+        savedHistory = rowsFromStickLogs(entries);
+      }
+    } catch {}
+  }
+
   function applyLive(d: any) {
     if (!d || Number(d.tatami) !== tatamiNumber) return;
+    if (d.isClosed && !d.aka && !d.ao) return;
+    const nextMatchId = d.matchId ?? null;
     live = {
-      matchId: d.matchId ?? null,
+      matchId: nextMatchId,
       category: String(d.category || ""),
       round: String(d.round || ""),
       matchNumber: d.matchNumber != null ? String(d.matchNumber) : "",
@@ -61,6 +82,7 @@
       aka: { name: d.aka?.name || "AKA", contingent: d.aka?.contingent || "-", score: Number(d.aka?.score) || 0 },
       ao: { name: d.ao?.name || "AO", contingent: d.ao?.contingent || "-", score: Number(d.ao?.score) || 0 },
     };
+    if (!d.isKata) fetchSavedHistory(nextMatchId);
   }
 
   function applyMonitor(msg: any) {
@@ -85,6 +107,7 @@
 
   onMount(() => {
     fetchLiveState();
+    fetchSavedHistory(null);
     socket = connectTatamiSocket(
       "admin-view",
       tatamiNumber,
@@ -168,9 +191,29 @@
     <!-- Judge sticks, exactly as the control panel computed them -->
     {#if live?.isKata}
       <div class="flex-1 flex items-center justify-center text-sm font-mono text-zinc-500 text-center">Partai kata: monitor stick juri hanya untuk kumite</div>
-    {:else if !monitor}
+    {:else if !monitor && savedHistory.length === 0}
       <div class="flex-1 flex items-center justify-center text-sm font-mono text-zinc-500 text-center">
         {linkStatus === "live" ? "Menunggu control panel tatami ini…" : "Menyambungkan ke meja utama…"}
+      </div>
+    {:else if !monitor}
+      <div class="px-3 py-2 rounded-xl bg-zinc-800/70 border border-white/10 text-zinc-300 text-xs font-semibold shrink-0">
+        Control panel belum mengirim sinyal live — menampilkan riwayat stick tersimpan di Tatami {tatamiNumber}.
+      </div>
+      <div class="admin-monitor flex-1 min-h-0 flex flex-col">
+        <JudgeStickMonitor
+          votes={[null, null, null, null]}
+          aka={null}
+          ao={null}
+          hantei={false}
+          hanteiTally={{ aka: 0, ao: 0 }}
+          timerRunning={false}
+          checkMode={false}
+          tested={[]}
+          lastKey={null}
+          history={savedHistory}
+          readOnly
+          historyAlwaysOpen
+        />
       </div>
     {:else}
       {#if !monitor.mouseMode}

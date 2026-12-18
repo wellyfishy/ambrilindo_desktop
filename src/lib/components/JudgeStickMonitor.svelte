@@ -66,6 +66,13 @@
     seri: "bg-amber-500/20 border-amber-500 text-amber-200",
     none: "bg-[#111216] border-white/10 text-zinc-400",
   };
+
+  function modeBadge(mode: StickHistoryRow["mode"]): { text: string; cls: string } | null {
+    if (mode === "check") return { text: "UJI", cls: "bg-amber-500/25 text-amber-300 border-amber-500/40" };
+    if (mode === "hantei") return { text: "HANTEI", cls: "bg-rose-500/25 text-rose-200 border-rose-500/40" };
+    if (mode === "yame") return { text: "YAME", cls: "bg-zinc-700/60 text-zinc-300 border-white/15" };
+    return null;
+  }
 </script>
 
 <div class="w-full bg-[#111216] border border-white/10 rounded-xl p-2.5 flex flex-col gap-2 text-xs font-mono">
@@ -76,7 +83,7 @@
     {:else if hantei}
       <span class="px-1.5 py-0.5 rounded bg-rose-600 text-white font-black text-[10px]">HANTEI</span>
     {:else if !timerRunning}
-      <span class="px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-400 font-bold text-[10px]" title="Banner poin hanya muncul saat timer berjalan">YAME</span>
+      <span class="px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-400 font-bold text-[10px]" title="Banner poin hanya muncul saat timer berjalan; riwayat tetap tersimpan">YAME</span>
     {/if}
     <div class="ml-auto flex items-center gap-1">
       {#if !readOnly}
@@ -84,18 +91,22 @@
         type="button"
         onclick={onToggleCheck}
         class="h-7 px-2 rounded-md border font-bold transition {checkMode ? 'bg-amber-500 border-amber-400 text-black' : 'bg-[#1e2029] border-white/10 text-zinc-300 hover:text-white'}"
-        title="Uji 24 tombol stick juri (tampil juga di TV)"
+        title="Uji 24 tombol stick juri (tampil juga di TV, semua klik tersimpan di Riwayat)"
       >
         Uji Stick
       </button>
       {/if}
-      {#if !checkMode && !historyAlwaysOpen}
+      {#if !historyAlwaysOpen}
         <button
           type="button"
           onclick={() => (showHistoryToggle = !showHistoryToggle)}
-          class="h-7 px-2 rounded-md border font-bold transition {showHistory ? 'bg-white/[0.08] border-white/20 text-white' : 'bg-[#1e2029] border-white/10 text-zinc-300 hover:text-white'}"
+          class="h-7 px-2 rounded-md border font-bold transition flex items-center gap-1 {showHistory ? 'bg-white/[0.08] border-white/20 text-white' : 'bg-[#1e2029] border-white/10 text-zinc-300 hover:text-white'}"
+          title="Riwayat semua input stick juri (tersimpan otomatis, termasuk 1 juri & uji stick)"
         >
-          Riwayat
+          <span>Riwayat</span>
+          {#if history.length > 0}
+            <span class="px-1 py-0 rounded bg-white/10 text-[9px] font-black tabular-nums">{history.length}</span>
+          {/if}
         </button>
       {/if}
     </div>
@@ -158,30 +169,36 @@
     <div class="h-8 rounded-lg border flex items-center justify-center font-black text-[12px] {toneClass[resultText?.tone ?? 'none']}">
       {resultText ? resultText.text : "Menunggu sinyal juri…"}
     </div>
+  {/if}
 
-    {#if showHistory}
-      <div class="{historyAlwaysOpen ? 'flex-1 min-h-0' : 'max-h-40'} overflow-y-auto rounded-lg border border-white/10">
-        {#if history.length === 0}
-          <div class="py-2 text-center text-zinc-500 text-[11px]">Belum ada sinyal</div>
-        {:else}
-          <table class="w-full text-[10.5px]">
-            <thead class="sticky top-0 bg-[#181a20] text-zinc-500">
-              <tr><th class="py-1">Waktu</th><th>J1</th><th>J2</th><th>J3</th><th>J4</th><th>Hasil</th></tr>
-            </thead>
-            <tbody>
-              {#each history as row (row.incidentId)}
-                <tr class="border-t border-white/5 text-center">
-                  <td class="py-1 text-zinc-300">{row.time}</td>
-                  {#each row.votes as v}
-                    <td class={v ? (v.side === "aka" ? "text-red-300" : "text-blue-300") : "text-zinc-600"}>{voteLabel(v, !!row.isHantei)}</td>
-                  {/each}
-                  <td class="font-black {row.tone === 'aka' ? 'text-red-300' : row.tone === 'ao' ? 'text-blue-300' : row.tone === 'seri' ? 'text-amber-300' : 'text-zinc-500'}">{row.result}</td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        {/if}
-      </div>
-    {/if}
+  {#if showHistory}
+    <div class="{historyAlwaysOpen ? 'flex-1 min-h-0' : 'max-h-48'} overflow-y-auto rounded-lg border border-white/10">
+      {#if history.length === 0}
+        <div class="py-2 text-center text-zinc-500 text-[11px]">Belum ada sinyal tersimpan</div>
+      {:else}
+        <table class="w-full text-[10px]">
+          <thead class="sticky top-0 bg-[#181a20] text-zinc-500 z-10">
+            <tr><th class="py-1 px-1">Waktu</th><th>J1</th><th>J2</th><th>J3</th><th>J4</th><th class="px-1">Hasil</th></tr>
+          </thead>
+          <tbody>
+            {#each history as row (row.uid ?? `${row.mode ?? 'm'}-${row.incidentId}-${row.time}`)}
+              {@const badge = modeBadge(row.mode)}
+              <tr class="border-t border-white/5 text-center">
+                <td class="py-1 px-1 text-zinc-300 whitespace-nowrap" title={row.wallTime ? `Jam ${row.wallTime}` : ""}>
+                  <div>{row.time}</div>
+                  {#if badge}
+                    <span class="inline-block px-1 py-0 rounded border text-[8px] font-black leading-tight {badge.cls}">{badge.text}</span>
+                  {/if}
+                </td>
+                {#each row.votes as v}
+                  <td class={v ? (v.side === "aka" ? "text-red-300 font-bold" : "text-blue-300 font-bold") : "text-zinc-600"}>{voteLabel(v, !!row.isHantei)}</td>
+                {/each}
+                <td class="px-1 font-black {row.tone === 'aka' ? 'text-red-300' : row.tone === 'ao' ? 'text-blue-300' : row.tone === 'seri' ? 'text-amber-300' : 'text-zinc-400'}">{row.result}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      {/if}
+    </div>
   {/if}
 </div>

@@ -42,6 +42,9 @@ export interface VrView {
   /** this match uses Video Review (kumite category with VR) */
   vrEnabled: boolean;
   isKata: boolean;
+  isTeamMatch: boolean;
+  activeBoutRound: number;
+  totalBouts: number;
   aka: VrCorner;
   ao: VrCorner;
   requests: { aka: VrRequest | null; ao: VrRequest | null };
@@ -62,6 +65,9 @@ export function emptyView(tatami: number): VrView {
     isTimerRunning: false,
     vrEnabled: false,
     isKata: false,
+    isTeamMatch: false,
+    activeBoutRound: 1,
+    totalBouts: 0,
     aka: { name: "AKA", club: "-", score: 0, cardUsed: false },
     ao: { name: "AO", club: "-", score: 0, cardUsed: false },
     requests: { aka: null, ao: null },
@@ -80,6 +86,12 @@ function readRequest(raw: any, side: VrSide): VrRequest | null {
 /** Merge one live state message (full or partial) into the view */
 export function mergeLiveState(view: VrView, data: any): VrView {
   if (!data || typeof data !== "object") return view;
+  // Ignore close-only stubs (no aka/ao/vrEnabled) so transitioning bouts or closing notifications
+  // never wipe vrEnabled or corrupt athlete cards on Coach VR / Wasit VR tablets.
+  if (data.isClosed === true && data.aka === undefined && data.ao === undefined) {
+    return view;
+  }
+  const prevMatchId = view.matchId;
   const next: VrView = {
     ...view,
     aka: { ...view.aka },
@@ -95,6 +107,9 @@ export function mergeLiveState(view: VrView, data: any): VrView {
   if (data.isTimerRunning !== undefined) next.isTimerRunning = !!data.isTimerRunning;
   if (data.vrEnabled !== undefined) next.vrEnabled = !!data.vrEnabled;
   if (data.isKata !== undefined) next.isKata = !!data.isKata;
+  if (data.isTeamMatch !== undefined) next.isTeamMatch = !!data.isTeamMatch;
+  if (data.activeBoutRound !== undefined) next.activeBoutRound = Number(data.activeBoutRound) || 1;
+  if (data.totalBouts !== undefined) next.totalBouts = Number(data.totalBouts) || 0;
   for (const side of ["aka", "ao"] as const) {
     const c = data[side];
     if (c && typeof c === "object") {
@@ -104,6 +119,7 @@ export function mergeLiveState(view: VrView, data: any): VrView {
       if (c.vr !== undefined) next[side].cardUsed = !!c.vr;
     }
   }
+  const matchChanged = prevMatchId !== null && next.matchId !== null && next.matchId !== prevMatchId;
   if (data.vrChallenges && typeof data.vrChallenges === "object") {
     next.requests = {
       aka: readRequest(data.vrChallenges.aka, "aka"),
@@ -115,6 +131,9 @@ export function mergeLiveState(view: VrView, data: any): VrView {
     const side: VrSide = single?.side === "ao" ? "ao" : "aka";
     next.requests = { aka: null, ao: null };
     if (single) next.requests[side] = readRequest(single, side);
+  } else if (matchChanged) {
+    // Switched to another bout without explicit vrChallenges payload: never carry old bout requests
+    next.requests = { aka: null, ao: null };
   }
   return next;
 }
@@ -140,6 +159,13 @@ export function connectVrLink(
 ): VrLink {
   let socket: TatamiSocket | null = null;
   let bc: BroadcastChannel | null = null;
+  let currentStatus: LinkStatus = "connecting";
+  let httpPollTimer: ReturnType<typeof setInterval> | null = null;
+
+  const setStatus = (s: LinkStatus) => {
+    currentStatus = s;
+    onStatus(s);
+  };
 
   const offlineOr = (s: LinkStatus): LinkStatus =>
     typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : s;
@@ -156,22 +182,30 @@ export function connectVrLink(
 
   const ask = (s: TatamiSocket) => s.send({ type: "request_tatami_state", tatami });
 
+  function refreshNow() {
+    if (socket) ask(socket);
+    fetchHttp();
+  }
+
   socket = connectTatamiSocket(
     role,
     tatami,
     (msg) => {
-      onStatus("live");
+      setStatus("live");
       if (msg?.type === "tatami_live_state") {
         const data = msg.payload || msg.data;
         if (data && (data.tatami === undefined || Number(data.tatami) === tatami)) onState(data);
+      } else if (msg?.type === "resync_required") {
+        refreshNow();
       }
     },
     (s) => {
-      onStatus("live");
-      // Every (re)connect: get the latest state straight away
+      setStatus("live");
+      // Every (re)connect: get the latest state straight away (from cache + active control panel)
       ask(s);
+      fetchHttp();
     },
-    () => onStatus(offlineOr("connecting")),
+    () => setStatus(offlineOr("connecting")),
     { staleMs: 15000, onStale: ask }
   );
 
@@ -190,18 +224,34 @@ export function connectVrLink(
     };
   }
 
-  onStatus(offlineOr("connecting"));
+  // When a tablet wakes up from sleep or tab returns to foreground, re-sync with control panel immediately
+  const onVisible = () => {
+    if (typeof document !== "undefined" && document.visibilityState === "visible") {
+      refreshNow();
+    }
+  };
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVisible);
+  }
+
+  // Fallback HTTP poll whenever WebSocket is not live (tablets on picky Wi-Fi)
+  httpPollTimer = setInterval(() => {
+    if (currentStatus !== "live") fetchHttp();
+  }, 3000);
+
+  setStatus(offlineOr("connecting"));
   fetchHttp();
 
   return {
     close() {
       socket?.close();
       bc?.close();
+      if (httpPollTimer) clearInterval(httpPollTimer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisible);
+      }
     },
-    refresh() {
-      if (socket) ask(socket);
-      fetchHttp();
-    },
+    refresh: refreshNow,
   };
 }
 

@@ -5,8 +5,11 @@
 // those keystrokes; nothing goes to the server except the resulting banner.
 // Ported from Ambrilindo Local `backend/static/mouse.js`.
 
+import type { StickLogEntry, StickLogMode } from "$lib/types";
+
 export type Side = "aka" | "ao";
 export type Level = 1 | 2 | 3;
+export type { StickLogMode };
 
 export interface StickKey {
   judge: 1 | 2 | 3 | 4;
@@ -84,15 +87,181 @@ export interface StickState {
   lastKey: string | null;
 }
 
-/** One exchange in the monitor's history (updated in place while it lasts) */
+/** One exchange (or test press) in the monitor's history */
 export interface StickHistoryRow {
+  /** Unique row key across sessions, Uji Stick presses, and DB reloads */
+  uid: string;
   incidentId: number;
   time: string;
+  wallTime?: string;
+  mode: StickLogMode;
   votes: StickState["votes"];
   result: string;
   tone: "aka" | "ao" | "seri" | "none";
   /** True when recorded during Hantei mode (so toggling Hantei later doesn't alter past labels) */
   isHantei?: boolean;
+  /** The specific judge press that triggered this record */
+  lastPress?: StickKey & { key: string } | null;
+}
+
+export interface ClassifiedStickEvent {
+  mode: StickLogMode;
+  votes: StickState["votes"];
+  result: string;
+  tone: StickHistoryRow["tone"];
+  isHantei: boolean;
+  lastPress: (StickKey & { key: string }) | null;
+}
+
+/**
+ * Classifies any non-decay stick state into a history entry.
+ * Always captures:
+ * - Uji Stick presses (`checkMode === true`)
+ * - Hantei votes (`isHantei === true`)
+ * - Live match (`timerRunning === true`) & YAME (`timerRunning === false`) presses,
+ *   including single-judge non-scoring presses (`1 JURI`).
+ */
+export function classifyStickEvent(
+  state: StickState,
+  opts: { checkMode?: boolean; isHantei?: boolean; timerRunning?: boolean } = {}
+): ClassifiedStickEvent | null {
+  if (state.isDecay) return null;
+
+  const key = state.lastKey ? state.lastKey.toLowerCase() : null;
+  const info = key ? KEY_MAP[key] ?? null : null;
+  const lastPress = info && key ? { ...info, key } : null;
+
+  if (opts.checkMode) {
+    if (!lastPress) return null;
+    const singleVotes: StickState["votes"] = [null, null, null, null];
+    singleVotes[lastPress.judge - 1] = {
+      side: lastPress.side,
+      level: lastPress.level,
+      key: lastPress.key,
+    };
+    const sideLabel = lastPress.side === "aka" ? "AKA" : "AO";
+    return {
+      mode: "check",
+      votes: singleVotes,
+      result: `UJI · J${lastPress.judge} ${sideLabel} ${LEVEL_SHORT[lastPress.level]}`,
+      tone: lastPress.side,
+      isHantei: false,
+      lastPress,
+    };
+  }
+
+  if (opts.isHantei) {
+    const { aka, ao } = state.hantei;
+    if (aka + ao === 0) return null;
+    const tone: StickHistoryRow["tone"] = aka > ao ? "aka" : ao > aka ? "ao" : "seri";
+    const result =
+      aka > ao
+        ? `HANTEI AKA ${aka}–${ao}`
+        : ao > aka
+          ? `HANTEI AO ${ao}–${aka}`
+          : `HANTEI SERI ${aka}–${ao}`;
+    return {
+      mode: "hantei",
+      votes: state.votes,
+      result,
+      tone,
+      isHantei: true,
+      lastPress,
+    };
+  }
+
+  const voted = state.votes.filter(Boolean).length;
+  if (voted === 0) return null;
+
+  const mode: StickLogMode = opts.timerRunning ? "match" : "yame";
+  const akaLv = state.aka.level;
+  const aoLv = state.ao.level;
+  if (akaLv || aoLv) {
+    const parts = [
+      akaLv ? `AKA ${LEVEL_SHORT[akaLv]}` : "",
+      aoLv ? `AO ${LEVEL_SHORT[aoLv]}` : "",
+    ].filter(Boolean);
+    return {
+      mode,
+      votes: state.votes,
+      result: parts.join(" / "),
+      tone: akaLv && aoLv ? "seri" : akaLv ? "aka" : "ao",
+      isHantei: false,
+      lastPress,
+    };
+  }
+
+  if (voted === 1) {
+    return {
+      mode,
+      votes: state.votes,
+      result: "1 JURI",
+      tone: "none",
+      isHantei: false,
+      lastPress,
+    };
+  }
+
+  return {
+    mode,
+    votes: state.votes,
+    result: "PECAH",
+    tone: "none",
+    isHantei: false,
+    lastPress,
+  };
+}
+
+/**
+ * Reconstructs Monitor Juri history rows (newest first) from persisted SQLite `ambrilindo_stick_log` rows.
+ * - Uji Stick (`check`) entries stay one row per keypress.
+ * - Match / YAME / Hantei entries collapse by `(session_id, incident_id, mode)` keeping the newest snapshot
+ *   of each exchange, while every raw keypress remains preserved in SQLite.
+ */
+export function rowsFromStickLogs(entries: StickLogEntry[]): StickHistoryRow[] {
+  const rows: StickHistoryRow[] = [];
+  const seenExchange = new Set<string>();
+
+  for (const e of entries) {
+    const mode: StickLogMode =
+      e.mode === "check" || e.mode === "hantei" || e.mode === "yame" ? e.mode : "match";
+    const key = mode === "check" ? `check:${e.id}` : `${e.session_id}:${e.incident_id}:${mode}`;
+    if (seenExchange.has(key)) continue;
+    seenExchange.add(key);
+
+    let votes: StickState["votes"] = [null, null, null, null];
+    try {
+      const parsed = JSON.parse(e.votes_json);
+      if (Array.isArray(parsed) && parsed.length === 4) {
+        votes = parsed.map((v) =>
+          v && (v.side === "aka" || v.side === "ao") && [1, 2, 3].includes(Number(v.level))
+            ? { side: v.side, level: Number(v.level) as Level, key: String(v.key || "") }
+            : null
+        );
+      }
+    } catch {}
+
+    const tone: StickHistoryRow["tone"] =
+      e.tone === "aka" || e.tone === "ao" || e.tone === "seri" ? e.tone : "none";
+    const judge = [1, 2, 3, 4].includes(e.judge) ? (e.judge as 1 | 2 | 3 | 4) : 1;
+    const level = [1, 2, 3].includes(e.level) ? (e.level as Level) : 1;
+    const side: Side = e.side === "ao" ? "ao" : "aka";
+
+    rows.push({
+      uid: `db-${e.id}`,
+      incidentId: e.incident_id,
+      time: e.match_clock || "00:00.00",
+      wallTime: e.wall_time || undefined,
+      mode,
+      votes,
+      result: e.result || "-",
+      tone,
+      isHantei: mode === "hantei",
+      lastPress: { judge, side, level, key: e.key_char || "" },
+    });
+  }
+
+  return rows;
 }
 
 export class StickTracker {

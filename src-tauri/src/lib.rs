@@ -29,6 +29,7 @@ use models::{
     EnrichedDetailBagan, EnrichedPerguruan, EnrichedUtusan, Event, NomorTanding, Perguruan, SaveMatchInput, SummaryBaganResult, SummaryJuaraResult, Tatami,
     UpdateMatchAthletesInput, Utusan,
     AssignBoutAthletesInput, TeamBoutItem, TeamMatchInfo,
+    StickLogInput, StickLogEntry,
 };
 use server::{ArenaMessage, NetworkInfo};
 
@@ -908,8 +909,8 @@ async fn open_control_panel_window(
         }
 
         // Immediately build live payload, store into cache, and broadcast to arena server
-        if let Ok(Some(current_m)) = state.db_snapshot().await.get_tatami_current_match(t_num_i32, None).await {
-            let live_payload = server::build_live_state_from_match(t_num, &current_m);
+        if let Ok(Some((current_m, is_team, bout_round, total_bouts))) = state.db_snapshot().await.get_tatami_live_bout(t_num_i32, Some(match_id)).await {
+            let live_payload = server::build_live_state_from_bout(t_num, &current_m, is_team, bout_round, total_bouts);
             {
                 let mut cache = state.live_tatami_cache.lock().await;
                 cache.insert(t_num, live_payload.clone());
@@ -1470,6 +1471,26 @@ async fn reset_team_match(
         notify_bracket_changed(&state);
     }
     res
+}
+
+#[tauri::command]
+async fn record_stick_event(
+    input: StickLogInput,
+    state: tauri::State<'_, DesktopState>,
+) -> Result<i64, String> {
+    let db = state.db_snapshot().await;
+    db.record_stick_event(input).await
+}
+
+#[tauri::command]
+async fn get_stick_logs(
+    match_id: Option<i64>,
+    tatami_number: Option<i32>,
+    limit: Option<i64>,
+    state: tauri::State<'_, DesktopState>,
+) -> Result<Vec<StickLogEntry>, String> {
+    let db = state.db_snapshot().await;
+    db.get_stick_logs(match_id, tatami_number, limit).await
 }
 
 #[tauri::command]
@@ -2577,31 +2598,44 @@ async fn notify_match_running(
         return Ok(());
     }
     let t_num = tatami.max(1) as i64;
-    let (pool_opt, db_path_opt, current_m) = {
+    let (pool_opt, db_path_opt, current_bout) = {
         let db = state.db_snapshot().await;
         db.notify_match_running(match_id, tatami.max(1)).await?;
-        let current = db.get_tatami_current_match(tatami.max(1), None).await.ok().flatten();
+        let current = db.get_tatami_live_bout(tatami.max(1), Some(match_id)).await.ok().flatten();
         (db.get_pool_cloned(), db.get_active_db_path_cloned(), current)
     };
-    if let Some(m) = current_m {
-        let live_payload = server::build_live_state_from_match(t_num, &m);
-        {
-            let mut cache = state.live_tatami_cache.lock().await;
-            cache.insert(t_num, live_payload.clone());
+    if let Some((m, is_team, bout_round, total_bouts)) = current_bout {
+        let already_live_same_bout = {
+            let cache = state.live_tatami_cache.lock().await;
+            cache
+                .get(&t_num)
+                .map(|v| {
+                    v.get("matchId").and_then(|x| x.as_i64()) == Some(m.id)
+                        && v.get("aka").is_some()
+                        && v.get("ao").is_some()
+                })
+                .unwrap_or(false)
+        };
+        if !already_live_same_bout {
+            let live_payload = server::build_live_state_from_bout(t_num, &m, is_team, bout_round, total_bouts);
+            {
+                let mut cache = state.live_tatami_cache.lock().await;
+                cache.insert(t_num, live_payload.clone());
+            }
+            let _ = state.server_broadcast.send(server::ArenaMessage {
+                tatami_pk: t_num,
+                channel: "bracket".to_string(),
+                payload: serde_json::json!({
+                    "type": "tatami_live_state",
+                    "payload": live_payload
+                }),
+            });
+            let mut ipc_payload = live_payload;
+            if let Some(obj) = ipc_payload.as_object_mut() {
+                obj.insert("_from_ws".into(), serde_json::json!(true));
+            }
+            let _ = app.emit("tatami_live_state", &ipc_payload);
         }
-        let _ = state.server_broadcast.send(server::ArenaMessage {
-            tatami_pk: t_num,
-            channel: "bracket".to_string(),
-            payload: serde_json::json!({
-                "type": "tatami_live_state",
-                "payload": live_payload
-            }),
-        });
-        let mut ipc_payload = live_payload;
-        if let Some(obj) = ipc_payload.as_object_mut() {
-            obj.insert("_from_ws".into(), serde_json::json!(true));
-        }
-        let _ = app.emit("tatami_live_state", &ipc_payload);
     } else {
         state.live_tatami_cache.lock().await.remove(&t_num);
     }
@@ -2725,13 +2759,14 @@ pub fn run() {
                     }
                     if let Some(t_num) = data.get("tatami").and_then(|v| v.as_i64()) {
                         let reset_cache = data.get("resetCache").and_then(|v| v.as_bool()).unwrap_or(false);
+                        let is_closed = data.get("isClosed").and_then(|v| v.as_bool()).unwrap_or(false);
                         let cache_clone = cache_arc.clone();
                         let data_clone = data.clone();
                         let bcast_clone = bcast_tx.clone();
                         tauri::async_runtime::spawn(async move {
                             {
                                 let mut cache = cache_clone.lock().await;
-                                if reset_cache {
+                                if reset_cache || is_closed {
                                     cache.remove(&t_num);
                                 } else {
                                     cache.insert(t_num, data_clone);
@@ -2841,6 +2876,8 @@ pub fn run() {
             delete_team_bout,
             finish_team_match,
             reset_team_match,
+            record_stick_event,
+            get_stick_logs,
             play_buzzer,
             get_available_monitors,
             project_scoreboard,

@@ -1,16 +1,17 @@
 <script lang="ts">
-  import { onMount, onDestroy, untrack } from "svelte";
+  import { onMount, onDestroy, untrack, tick } from "svelte";
   import PortalExitButton from "$lib/components/PortalExitButton.svelte";
   import { emit, listen } from "@tauri-apps/api/event";
   import { invoke, isHostUi, isClientMode, getHostBaseUrl, withHostParam } from "$lib/api_client";
   import { deriveBracketMeta, elimRoundsOf, getRoundTitle } from "$lib/bracket_layout";
   import { evaluateKataJudges } from "$lib/kataScoring";
-  import type { DetailBaganItem, BaganItem, SaveMatchInput, TeamMatchInfo, TeamCandidateAthlete, AssignBoutAthletesInput, BoutApprovalState } from "$lib/types";
+  import type { DetailBaganItem, BaganItem, SaveMatchInput, TeamMatchInfo, TeamCandidateAthlete, AssignBoutAthletesInput, BoutApprovalState, StickLogEntry, StickLogInput } from "$lib/types";
   import { KATA_ENTRIES, type KataItem } from "$lib/kata_data";
   import ServerStatusBadge from "$lib/components/ServerStatusBadge.svelte";
   import ScoreboardDisplay from "$lib/components/ScoreboardDisplay.svelte";
   import JudgeStickMonitor from "$lib/components/JudgeStickMonitor.svelte";
-  import { StickTracker, LEVEL_LABEL, LEVEL_SHORT, type StickState, type StickHistoryRow } from "$lib/judgeSticks";
+  import { StickTracker, LEVEL_LABEL, LEVEL_SHORT, classifyStickEvent, rowsFromStickLogs, type ClassifiedStickEvent, type StickState, type StickHistoryRow } from "$lib/judgeSticks";
+  import { evaluateTeamOutcome, type TeamResultBannerPayload } from "$lib/teamKumite";
   import { playWarningSound, playFinishSound, unlockAudio } from "$lib/sounds";
   import { startTicker, type Ticker } from "$lib/ticker";
   import { broadcastLiveMatch, initLiveSync, connectTatamiSocket, type TatamiSocket } from "$lib/liveSync";
@@ -628,6 +629,7 @@
     stopPrepCountdown(false);
     clearStickState();
     clearVrChallenges();
+    if (!isKata) loadSavedStickHistory(m.id, activeTatami);
     isMatchFinished = m.selesai || false;
     hasVr1 = vrUsedFromRecord(m.vr1);
     hasVr2 = vrUsedFromRecord(m.vr2);
@@ -721,7 +723,23 @@
   });
 
   $effect(() => {
-    const metaKey = `${match.id}_${match.atlet1_nama || ""}_${match.atlet2_nama || ""}_${match.kata1 || ""}_${match.kata2 || ""}_${match.atlet1_kontingen || ""}_${match.atlet2_kontingen || ""}`;
+    const metaKey = [
+      match.id,
+      match.atlet1_nama || "",
+      match.atlet2_nama || "",
+      match.kata1 || "",
+      match.kata2 || "",
+      match.atlet1_kontingen || "",
+      match.atlet2_kontingen || "",
+      baganInfo?.has_vr ? "1" : "0",
+      match.vr1 ? "1" : "0",
+      match.vr2 ? "1" : "0",
+      teamMatchInfo?.team_aka_score ?? "",
+      teamMatchInfo?.team_ao_score ?? "",
+      teamMatchInfo?.team_aka_points ?? "",
+      teamMatchInfo?.team_ao_points ?? "",
+      teamMatchInfo?.bouts.length ?? "",
+    ].join("_");
     if (match.id !== lastLoadedMatchId) {
       lastLoadedMatchId = match.id;
       lastLoadedMetaKey = metaKey;
@@ -737,41 +755,167 @@
 
   // Team Kumite Modal States
   // Atur atlet partai (kumite beregu): pick from the athletes registered for this
-  // team category and kontingen (team members first), as in Ambrilindo Local
+  // team category and kontingen (team members first), as in Ambrilindo Local.
+  // Can target ANY bout (P1..PN) and works even before referees / Chief Referee approval.
   let isRosterModalOpen = $state(false);
+  let rosterBoutId = $state<number | null>(null);
   let rosterAkaId = $state<number | null>(null);
   let rosterAoId = $state<number | null>(null);
   let isSavingRoster = $state(false);
+  let rosterTargetBout = $derived(
+    teamMatchInfo?.bouts.find((b) => b.bout_id === (rosterBoutId ?? match.id)) ?? null
+  );
+  let rosterNextBout = $derived.by(() => {
+    const bouts = teamMatchInfo?.bouts ?? [];
+    const idx = bouts.findIndex((b) => b.bout_id === (rosterBoutId ?? match.id));
+    return idx >= 0 && idx + 1 < bouts.length ? bouts[idx + 1] : null;
+  });
 
-  function openRosterModal() {
-    rosterAkaId = match.atlet1_id;
-    rosterAoId = match.atlet2_id;
+  function openRosterModal(targetBoutId?: number) {
+    const resolvedId = targetBoutId ?? match.id;
+    const target = teamMatchInfo?.bouts.find((b) => b.bout_id === resolvedId) ?? null;
+    rosterBoutId = target ? target.bout_id : resolvedId;
+    rosterAkaId = target ? target.atlet1_id : match.atlet1_id;
+    rosterAoId = target ? target.atlet2_id : match.atlet2_id;
     isRosterModalOpen = true;
   }
 
-  /** Bouts (other than this one) where an athlete already fought for that corner */
+  function selectRosterBout(boutId: number) {
+    const target = teamMatchInfo?.bouts.find((b) => b.bout_id === boutId);
+    if (!target) return;
+    rosterBoutId = target.bout_id;
+    rosterAkaId = target.atlet1_id;
+    rosterAoId = target.atlet2_id;
+  }
+
+  /** Bouts (other than the one being edited) where an athlete already fought for that corner */
   function rosterPlayedIn(side: "aka" | "ao", atletId: number): number[] {
     if (!teamMatchInfo) return [];
+    const editingId = rosterBoutId ?? match.id;
     return teamMatchInfo.bouts
-      .filter((b) => b.bout_id !== match.id && (side === "aka" ? b.atlet1_id : b.atlet2_id) === atletId)
+      .filter((b) => b.bout_id !== editingId && (side === "aka" ? b.atlet1_id : b.atlet2_id) === atletId)
       .map((b) => b.round);
   }
 
-  async function handleSaveRoster() {
+  async function handleSaveRoster(advanceNext = false) {
     if (isSavingRoster) return;
     isSavingRoster = true;
     try {
+      const savedBoutId = rosterBoutId ?? match.id;
+      const bouts = teamMatchInfo?.bouts ?? [];
+      const curIdx = bouts.findIndex((b) => b.bout_id === savedBoutId);
+      const nextBout = advanceNext && curIdx >= 0 && curIdx + 1 < bouts.length ? bouts[curIdx + 1] : null;
       await onAssignBoutAthletes({
-        bout_id: match.id,
+        bout_id: savedBoutId,
         aka_atlet_id: rosterAkaId,
         ao_atlet_id: rosterAoId,
         aka_custom_name: null,
         ao_custom_name: null,
       });
-      isRosterModalOpen = false;
+      if (nextBout) {
+        selectRosterBout(nextBout.bout_id);
+      } else {
+        isRosterModalOpen = false;
+      }
     } finally {
       isSavingRoster = false;
     }
+  }
+
+  // Dedicated Kumite Beregu winner / draw banner (auto-shown when bouts are exhausted or 0 bouts)
+  let showTeamResultBanner = $state<boolean>(false);
+  let teamOutcome = $derived(teamMatchInfo?.is_team_match ? evaluateTeamOutcome(teamMatchInfo) : null);
+  let teamResultBannerPayload = $derived.by<TeamResultBannerPayload | null>(() => {
+    if (!showTeamResultBanner || !teamMatchInfo?.is_team_match || !teamOutcome) return null;
+    return {
+      winner: teamOutcome.winner,
+      reason: teamOutcome.reason,
+      akaName: teamMatchInfo.team_aka_name,
+      aoName: teamMatchInfo.team_ao_name,
+      akaUtusan: teamMatchInfo.team_aka_utusan,
+      aoUtusan: teamMatchInfo.team_ao_utusan,
+      akaLogo: teamMatchInfo.team_aka_logo ? (logoMap[teamMatchInfo.team_aka_logo] || teamMatchInfo.team_aka_logo) : null,
+      aoLogo: teamMatchInfo.team_ao_logo ? (logoMap[teamMatchInfo.team_ao_logo] || teamMatchInfo.team_ao_logo) : null,
+      akaWins: teamOutcome.akaWins,
+      aoWins: teamOutcome.aoWins,
+      draws: teamOutcome.draws,
+      akaPoints: teamOutcome.akaSmallScore,
+      aoPoints: teamOutcome.aoSmallScore,
+      finishedBouts: teamOutcome.finishedBouts,
+      totalBouts: teamOutcome.totalBouts,
+    };
+  });
+
+  function toggleTeamResultBanner(force?: boolean) {
+    if (!teamMatchInfo?.is_team_match) return;
+    const next = force ?? !showTeamResultBanner;
+    showTeamResultBanner = next;
+    if (next) {
+      if (isTimerRunning) pauseTimer();
+      showWinnerBanner = false;
+    }
+    broadcastLiveState();
+  }
+
+  // Auto-show SERI banner if an unlocked Kumite Beregu opens with 0 bouts at all; dismiss if bouts are added back
+  let lastTeamParentId: number | null = null;
+  $effect(() => {
+    const isTeam = !!teamMatchInfo?.is_team_match;
+    const parentId = teamMatchInfo?.parent_match_id ?? null;
+    const total = teamOutcome?.totalBouts ?? 0;
+    const exhausted = teamOutcome?.isExhausted ?? false;
+    const locked = approvalLocked;
+    untrack(() => {
+      if (!isTeam) {
+        if (showTeamResultBanner) {
+          showTeamResultBanner = false;
+          broadcastLiveState();
+        }
+        lastTeamParentId = null;
+        return;
+      }
+      if (parentId !== lastTeamParentId) {
+        lastTeamParentId = parentId;
+        if (!locked && total === 0) {
+          showTeamResultBanner = true;
+          showWinnerBanner = false;
+          broadcastLiveState();
+        }
+      } else if (!locked && total === 0 && !showTeamResultBanner) {
+        // Unlocked right into a 0-bout team match -> show SERI banner
+        showTeamResultBanner = true;
+        showWinnerBanner = false;
+        broadcastLiveState();
+      } else if (!exhausted && showTeamResultBanner) {
+        // Extra bout added: dismiss team result banner automatically
+        showTeamResultBanner = false;
+        broadcastLiveState();
+      }
+    });
+  });
+
+  async function handleSwitchBoutAction(boutId: number) {
+    if (showTeamResultBanner) {
+      showTeamResultBanner = false;
+    }
+    await onSwitchBout(boutId);
+  }
+
+  async function handleAddBoutAction() {
+    showTeamResultBanner = false;
+    await onAddBout();
+    broadcastLiveState();
+  }
+
+  async function handleDeleteBoutAction(boutId: number) {
+    await onDeleteBout(boutId);
+    await tick();
+    // If deleting this bout left all remaining bouts finished (or 0 bouts) on an active match, show team banner
+    if (!approvalLocked && teamMatchInfo?.is_team_match && teamOutcome?.isExhausted) {
+      showWinnerBanner = false;
+      showTeamResultBanner = true;
+    }
+    broadcastLiveState();
   }
 
   let isFinishTeamModalOpen = $state(false);
@@ -1303,13 +1447,15 @@
     senshuRevokedNotice = "";
     autoWinner = null;
     showWinnerBanner = false;
+    showTeamResultBanner = false;
     stopPrepCountdown(false);
-    clearStickState();
+    clearStickState({ keepHistory: true });
     clearVrChallenges();
     isMatchFinished = false;
     hasVr1 = false;
     hasVr2 = false;
     isHantei = false;
+    clearLiveDraft(match.id);
 
     // 5. Broadcast reset state to arena scoreboard immediately
     broadcastLiveState();
@@ -1600,9 +1746,65 @@
   let stickTested = $state<string[]>([]);
   let stickLastKey = $state<string | null>(null);
   let stickHistory = $state<StickHistoryRow[]>([]);
+  // Unique per control-panel session so persisted incidentIds never collide across reloads
+  const stickSessionId =
+    typeof crypto !== "undefined" && "randomUUID" in crypto
+      ? crypto.randomUUID()
+      : `st-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  let stickEventSeq = 0;
+  let stickEpoch = 0;
   // Point banner already shown for the current exchange (so it only ever goes up)
   let stickBanner = { incidentId: -1, aka: { level: 0, judges: 0 }, ao: { level: 0, judges: 0 }, bannerId: -1 };
   const stickTracker = new StickTracker(handleStickChange);
+
+  function formatStickWallTime(d = new Date()): string {
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
+  }
+
+  function persistStickEvent(classified: ClassifiedStickEvent, state: StickState, matchClock: string, wallTime: string) {
+    const press = classified.lastPress;
+    if (!press) return;
+    const input: StickLogInput = {
+      event_id: baganInfo?.event_id ?? null,
+      bagan_id: match.bagan_id || baganInfo?.id || null,
+      detail_bagan_id: match.id || 0,
+      tatami_number: activeTatami,
+      session_id: stickSessionId,
+      incident_id: state.incidentId,
+      mode: classified.mode,
+      match_clock: matchClock,
+      wall_time: wallTime,
+      timer_running: isTimerRunning,
+      judge: press.judge,
+      side: press.side,
+      level: press.level,
+      key_char: press.key,
+      votes_json: JSON.stringify(classified.votes),
+      result: classified.result,
+      tone: classified.tone,
+    };
+    invoke("record_stick_event", { input }).catch((err) => {
+      console.warn("Gagal menyimpan riwayat stick ke database:", err);
+    });
+  }
+
+  async function loadSavedStickHistory(matchId: number, tatami: number) {
+    try {
+      const entries = await invoke<StickLogEntry[]>("get_stick_logs", {
+        matchId: matchId > 0 ? matchId : null,
+        tatamiNumber: tatami,
+        limit: 500,
+      });
+      if (match.id !== matchId || !Array.isArray(entries)) return;
+      const loaded = rowsFromStickLogs(entries);
+      if (loaded.length === 0) return;
+      // Preserve any live rows recorded in this session before the DB fetch finished
+      const liveRows = stickHistory.filter((r) => !r.uid.startsWith("db-"));
+      stickHistory = [...liveRows, ...loaded].slice(0, 500);
+    } catch (err) {
+      console.warn("Gagal memuat riwayat stick tersimpan:", err);
+    }
+  }
 
   function setMouseMode(on: boolean) {
     mouseMode = on;
@@ -1610,7 +1812,7 @@
       localStorage.setItem("ambrilindo.mouseMode", on ? "1" : "0");
     } catch {}
     if (!on) {
-      clearStickState();
+      clearStickState({ keepHistory: true });
       broadcastLiveState();
     }
   }
@@ -1636,7 +1838,7 @@
         checkMode: stickCheck,
         tested: stickTested,
         lastKey: stickLastKey,
-        history: stickHistory,
+        history: stickHistory.slice(0, 100),
         at: Date.now(),
       }),
     };
@@ -1657,12 +1859,15 @@
     });
   });
 
-  function clearStickState() {
+  function clearStickState(opts: { keepHistory?: boolean } = {}) {
     clearHanteiDecision();
     hanteiWinner = null;
+    stickEpoch++;
     stickTracker.reset();
     stickState = null;
-    stickHistory = [];
+    if (!opts.keepHistory) {
+      stickHistory = [];
+    }
     stickCheck = false;
     stickTested = [];
     stickLastKey = null;
@@ -1673,6 +1878,7 @@
     stickCheck = !stickCheck;
     stickTested = [];
     stickLastKey = null;
+    stickEpoch++;
     stickTracker.reset();
     stickState = null;
     broadcastLiveState();
@@ -1684,47 +1890,69 @@
     broadcastLiveState();
   }
 
-  function logStickIncident(state: StickState, result: string, tone: StickHistoryRow["tone"], hanteiVote = false) {
-    const row: StickHistoryRow = { incidentId: state.incidentId, time: timerFormatted.full, votes: state.votes, result, tone, isHantei: hanteiVote };
-    if (stickHistory[0]?.incidentId === state.incidentId) {
+  function recordStickHistory(state: StickState, classified: ClassifiedStickEvent) {
+    const matchClock = timerFormatted.full;
+    const wallTime = formatStickWallTime();
+    const row: StickHistoryRow = {
+      uid:
+        classified.mode === "check"
+          ? `${stickSessionId}:chk:${++stickEventSeq}`
+          : `${stickSessionId}:e${stickEpoch}:${classified.mode}:${state.incidentId}`,
+      incidentId: state.incidentId,
+      time: matchClock,
+      wallTime,
+      mode: classified.mode,
+      votes: classified.votes,
+      result: classified.result,
+      tone: classified.tone,
+      isHantei: classified.isHantei,
+      lastPress: classified.lastPress,
+    };
+
+    if (
+      classified.mode !== "check" &&
+      stickHistory[0]?.uid === row.uid
+    ) {
       stickHistory = [row, ...stickHistory.slice(1)];
     } else {
-      stickHistory = [row, ...stickHistory].slice(0, 8);
+      stickHistory = [row, ...stickHistory].slice(0, 500);
     }
+
+    // Persist every keypress immediately in SQLite (works during live match, YAME, Hantei, and Uji Stick)
+    persistStickEvent(classified, state, matchClock, wallTime);
   }
 
   function handleStickChange(state: StickState) {
     stickState = state;
 
-    // Stick test: just record which buttons work
+    // Expiring votes never change what is already decided or recorded
+    if (state.isDecay) return;
+
+    // Stick test (Uji Stick): record which buttons work AND save every keypress to history & DB
     if (stickCheck) {
-      if (!state.isDecay && state.lastKey) {
+      if (state.lastKey) {
         if (!stickTested.includes(state.lastKey)) stickTested = [...stickTested, state.lastKey];
         stickLastKey = state.lastKey;
+        const classified = classifyStickEvent(state, { checkMode: true, timerRunning: isTimerRunning });
+        if (classified) recordStickHistory(state, classified);
         broadcastLiveState();
       }
       return;
     }
-    // Expiring votes never change what is already decided
-    if (state.isDecay) return;
 
     if (isHantei) {
       handleHanteiVotes(state);
       return;
     }
 
-    const voted = state.votes.filter(Boolean).length;
+    // Always log & save every judge keypress (even 1 judge alone without forming a score)
+    const classified = classifyStickEvent(state, { timerRunning: isTimerRunning });
+    if (classified) {
+      recordStickHistory(state, classified);
+    }
+
     const akaLv = state.aka.level;
     const aoLv = state.ao.level;
-    if (akaLv || aoLv) {
-      const parts = [
-        akaLv ? `AKA ${LEVEL_SHORT[akaLv]}` : "",
-        aoLv ? `AO ${LEVEL_SHORT[aoLv]}` : "",
-      ].filter(Boolean);
-      logStickIncident(state, parts.join(" / "), akaLv && aoLv ? "seri" : akaLv ? "aka" : "ao");
-    } else if (voted >= 2) {
-      logStickIncident(state, "-", "none");
-    }
 
     // Point banner on the board only while the match clock runs (no output on YAME)
     if (!isTimerRunning || (!akaLv && !aoLv)) return;
@@ -1799,6 +2027,7 @@
     }
     hanteiWinner = null;
     stickTracker.setHold(on);
+    stickEpoch++;
     stickTracker.reset();
     stickState = null;
     if (bannerClearTimeout) clearTimeout(bannerClearTimeout);
@@ -1816,8 +2045,8 @@
     const { aka, ao } = state.hantei;
     const total = aka + ao;
     if (total === 0) return;
-    const tone = aka > ao ? "aka" : ao > aka ? "ao" : "seri";
-    logStickIncident(state, aka > ao ? `HANTEI AKA ${aka}–${ao}` : ao > aka ? `HANTEI AO ${ao}–${aka}` : `HANTEI SERI ${aka}–${ao}`, tone, true);
+    const classified = classifyStickEvent(state, { isHantei: true, timerRunning: isTimerRunning });
+    if (classified) recordStickHistory(state, classified);
     // Wait for all 4 judges; once decided it stays (turn Hantei off/on to vote again)
     if (hanteiLocked || total < 4) return;
     hanteiLocked = true;
@@ -1946,6 +2175,8 @@
       vrEnabled: vrEnabled && !isKata,
       // Banner pemenang layar penuh di scoring board: "1" AKA, "2" AO, "3" seri, "" tutup
       winnerBanner: showWinnerBanner ? matchWinner : "",
+      // Banner khusus hasil akhir Kumite Beregu saat partai habis (atau 0 partai = seri)
+      teamResultBanner: teamResultBannerPayload,
       // Pop up timer persiapan kata (35 detik); board menghitung sendiri dari remainingMs
       // Layar uji stick juri di TV (mode mouse)
       stickCheck: !isKata && mouseMode && stickCheck ? { tested: [...stickTested], last: stickLastKey } : null,
@@ -1992,12 +2223,14 @@
     // The preview in this panel draws exactly what the TV gets, without the network
     previewState = $state.snapshot(payload);
 
-    // A window that does not hold the tatami must not overwrite the owner's scoreboard.
-    if (claimStatus !== "owned") return;
+    // A window that does not hold the tatami (or is license-locked) must not overwrite the scoreboard.
+    if (claimStatus !== "owned" || licenseBlocked) return;
 
-    // Keep the running score on this computer until it is saved (see liveDraft.ts)
-    if (!isMatchFinished) {
-      saveLiveDraft(match.id, {
+    // Keep the running score on this computer until it is saved (see liveDraft.ts).
+    // Only persist when the bout actually has unsaved progress (and is unlocked), so merely opening
+    // an untouched bout never writes a stale draft that can later clobber category VR updates.
+    if (!isMatchFinished && !approvalLocked) {
+      const draftSnapshot = {
         akaScore, aoScore, akaSenshu, aoSenshu,
         akaPenalties: { ...akaPenalties }, aoPenalties: { ...aoPenalties },
         hasVr1, hasVr2, isHantei, matchWinner, timerMs,
@@ -2006,7 +2239,13 @@
         boardAkaScore, boardAoScore, isScorePublished,
         manualFlags: manualFlags ? { ...manualFlags } : null,
         winReason,
-      });
+      };
+      const initialVr = { vr1: vrUsedFromRecord(match.vr1), vr2: vrUsedFromRecord(match.vr2) };
+      if (draftHasProgress({ ...draftSnapshot, savedAt: 0 }, selectedPresetSeconds * 1000, initialVr)) {
+        saveLiveDraft(match.id, draftSnapshot);
+      } else {
+        clearLiveDraft(match.id);
+      }
     }
 
     // Universal broadcast to local IPC, local BroadcastChannel, and LAN WebSocket relay
@@ -2049,6 +2288,26 @@
           else if (aoScore > akaScore) effectiveWinner = "2";
           else if (akaSenshu) effectiveWinner = "1";
           else if (aoSenshu) effectiveWinner = "2";
+        }
+      }
+
+      // In Kumite Beregu, a tied bout without Senshu is Hikiwake ("3"): offer to save as Hikiwake
+      // so both corners' points properly count toward accumulated small scores (skor kecil).
+      if (
+        teamMatchInfo?.is_team_match &&
+        !isKata &&
+        !effectiveWinner &&
+        akaScore === aoScore &&
+        !akaSenshu &&
+        !aoSenshu
+      ) {
+        const saveAsHikiwake = confirm(
+          `Skor partai beregu ini seri (${akaScore} – ${aoScore}) tanpa Senshu.\n\n` +
+            `Simpan sebagai HIKIWAKE (Seri)? Poin (${akaScore} – ${aoScore}) akan tetap dihitung ke akumulasi skor kecil tim.`
+        );
+        if (saveAsHikiwake) {
+          effectiveWinner = "3";
+          matchWinner = "3";
         }
       }
 
@@ -2111,16 +2370,28 @@
       }
 
       await onSave(input);
+      await tick();
 
-      // Notify ChannelSidebar, TatamiManager, and other LAN laptops that match is finished
-      broadcastLiveMatch({
-        tatami: activeTatami,
-        matchId: match.id,
-        baganId: match.bagan_id || baganInfo?.id || null,
-        isFinished: true,
-        isClosed: true,
-        isTimerRunning: false,
-      });
+      if (teamMatchInfo?.is_team_match) {
+        // Team match stays open and advances to the next bout (or displays the Team Result Banner
+        // when all bouts are exhausted). NEVER send an `isClosed: true` stub here, because that
+        // would clear live_tatami_cache and drop VR on Coach VR / Wasit VR tablets!
+        if (teamOutcome?.isExhausted) {
+          showWinnerBanner = false;
+          showTeamResultBanner = true;
+        }
+        broadcastLiveState();
+      } else {
+        // Notify ChannelSidebar, TatamiManager, and other LAN laptops that match is finished
+        broadcastLiveMatch({
+          tatami: activeTatami,
+          matchId: match.id,
+          baganId: match.bagan_id || baganInfo?.id || null,
+          isFinished: true,
+          isClosed: true,
+          isTimerRunning: false,
+        });
+      }
     } catch (err: any) {
       console.error("Gagal menyimpan hasil partai:", err);
     } finally {
@@ -2311,6 +2582,12 @@
     const handleKeyDown = (e: KeyboardEvent) => {
       // Ignore OS key-repeat to prevent rapid bouncing
       if (e.repeat) return;
+      // Allow closing the Kumite Beregu Roster Modal with Escape even while waiting for Chief Referee
+      if (e.key === "Escape" && isRosterModalOpen) {
+        e.preventDefault();
+        isRosterModalOpen = false;
+        return;
+      }
       // waiting for chief referee, license lock, or tatami taken over: no hotkeys
       if (approvalLocked || licenseBlocked || claimStatus !== "owned") return;
 
@@ -2324,6 +2601,11 @@
         if (activeJudgePicker !== null) {
           e.preventDefault();
           activeJudgePicker = null;
+          return;
+        }
+        if (showTeamResultBanner) {
+          e.preventDefault();
+          toggleTeamResultBanner(false);
           return;
         }
         if (activeBanner !== null) {
@@ -2422,9 +2704,9 @@
       </div>
       <span class="text-xs font-mono text-zinc-400 shrink-0">Partai #{match.urutan || 1}</span>
     </div>
-    <div class="flex-1 flex items-center justify-center p-6">
-      <div class="w-full max-w-2xl text-center">
-        <div class="flex items-center justify-center gap-3 text-base font-bold text-white mb-8 flex-wrap">
+    <div class="flex-1 overflow-y-auto flex flex-col items-center justify-center p-6">
+      <div class="w-full max-w-3xl text-center my-auto">
+        <div class="flex items-center justify-center gap-3 text-base font-bold text-white mb-6 flex-wrap">
           <span class="px-2 py-0.5 rounded bg-red-600 text-xs font-mono font-black">AKA</span>
           <span>{teamMatchInfo?.is_team_match ? teamMatchInfo.team_aka_name : match.atlet1_nama || "-"}</span>
           <span class="text-zinc-500 text-xs font-mono">VS</span>
@@ -2444,6 +2726,85 @@
           <div class="mx-auto mb-5 w-12 h-12 rounded-full border-4 border-violet-400/30 border-t-violet-300 animate-spin"></div>
           <h2 id="approval-title" class="text-3xl font-black uppercase text-violet-100">Menunggu persetujuan Chief Referee</h2>
           <p class="mt-4 text-sm text-zinc-400">Wasit &amp; juri partai ini sedang diperiksa. Panel terbuka otomatis setelah disetujui.</p>
+        {/if}
+
+        {#if teamMatchInfo?.is_team_match}
+          <div class="mt-7 rounded-2xl border border-white/10 bg-[#14161c] p-4 text-left shadow-xl">
+            <div class="flex items-center justify-between gap-2 flex-wrap pb-3 mb-3 border-b border-white/[0.08]">
+              <div>
+                <div class="text-xs font-black uppercase tracking-wider text-white">Susunan Anggota Kumite Beregu</div>
+                <div class="text-[11px] text-zinc-400 mt-0.5">
+                  Anggota setiap partai dapat diatur sekarang sambil menunggu penetapan wasit &amp; persetujuan Chief Referee.
+                </div>
+              </div>
+              <button
+                type="button"
+                onclick={handleAddBoutAction}
+                class="h-8 px-3 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-emerald-300 text-xs font-bold transition flex items-center gap-1.5"
+              >
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 4v16m8-8H4"/></svg>
+                <span>Tambah Partai</span>
+              </button>
+            </div>
+
+            {#if teamMatchInfo.bouts.length === 0}
+              <div class="py-6 text-center text-xs text-zinc-400">
+                Belum ada partai beregu. Klik <span class="font-bold text-emerald-300">Tambah Partai</span> untuk menambahkan.
+              </div>
+            {:else}
+              <div class="flex flex-col gap-2">
+                {#each teamMatchInfo.bouts as bout (bout.bout_id)}
+                  {@const aoAssigned = !!bout.atlet2_nama && bout.atlet2_nama !== teamMatchInfo.team_ao_name}
+                  {@const akaAssigned = !!bout.atlet1_nama && bout.atlet1_nama !== teamMatchInfo.team_aka_name}
+                  <div class="rounded-xl border border-white/[0.08] bg-[#181a20] px-3 py-2.5 flex items-center gap-3 flex-wrap sm:flex-nowrap">
+                    <span class="px-2 py-1 rounded-lg bg-white/[0.06] border border-white/10 font-mono font-black text-xs text-amber-300 shrink-0">
+                      P{bout.round}
+                    </span>
+                    <div class="flex-1 min-w-0 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                      <div class="min-w-0 flex items-center gap-1.5">
+                        <span class="px-1.5 py-0.5 rounded bg-blue-600 text-white font-mono font-black text-[9px] shrink-0">AO</span>
+                        <span class="truncate font-bold {aoAssigned ? 'text-white' : 'text-zinc-400 italic'}">
+                          {bout.atlet2_nama || teamMatchInfo.team_ao_name}
+                        </span>
+                        {#if !aoAssigned}
+                          <span class="text-[9px] font-mono px-1 py-0 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">Tim</span>
+                        {/if}
+                      </div>
+                      <div class="min-w-0 flex items-center gap-1.5">
+                        <span class="px-1.5 py-0.5 rounded bg-red-600 text-white font-mono font-black text-[9px] shrink-0">AKA</span>
+                        <span class="truncate font-bold {akaAssigned ? 'text-white' : 'text-zinc-400 italic'}">
+                          {bout.atlet1_nama || teamMatchInfo.team_aka_name}
+                        </span>
+                        {#if !akaAssigned}
+                          <span class="text-[9px] font-mono px-1 py-0 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">Tim</span>
+                        {/if}
+                      </div>
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0 ml-auto">
+                      <button
+                        type="button"
+                        onclick={() => openRosterModal(bout.bout_id)}
+                        class="h-8 px-3 rounded-lg bg-white text-black hover:bg-zinc-200 font-bold text-xs transition active:scale-95"
+                      >
+                        Atur Atlet
+                      </button>
+                      {#if !bout.selesai}
+                        <button
+                          type="button"
+                          onclick={() => handleDeleteBoutAction(bout.bout_id)}
+                          class="w-8 h-8 flex items-center justify-center rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 border border-white/[0.08] transition"
+                          title="Hapus partai {bout.round}"
+                          aria-label="Hapus partai {bout.round}"
+                        >
+                          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                        </button>
+                      {/if}
+                    </div>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </div>
         {/if}
       </div>
     </div>
@@ -2769,13 +3130,14 @@
       <button
         type="button"
         onclick={handleSaveAndExit}
-        disabled={isSaving}
+        disabled={isSaving || (!!teamMatchInfo?.is_team_match && teamMatchInfo.bouts.length === 0)}
+        title={teamMatchInfo?.is_team_match && teamMatchInfo.bouts.length === 0 ? "Tambahkan partai (+) atau gunakan Selesaikan Beregu" : ""}
         class="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg transition flex items-center space-x-1.5 shadow-sm active:scale-95 disabled:opacity-50"
       >
         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4" />
         </svg>
-        <span>{isSaving ? "Menyimpan..." : teamMatchInfo?.is_team_match ? `Simpan Partai #${teamMatchInfo.bouts.find((b) => b.bout_id === match.id)?.round ?? match.urutan ?? 1}` : "Simpan & Keluar"}</span>
+        <span>{isSaving ? "Menyimpan..." : teamMatchInfo?.is_team_match ? (teamMatchInfo.bouts.length === 0 ? "0 Partai" : `Simpan Partai #${teamMatchInfo.bouts.find((b) => b.bout_id === match.id)?.round ?? match.urutan ?? 1}`) : "Simpan & Keluar"}</span>
       </button>
 
       <!-- Reset Option Button -->
@@ -2947,13 +3309,18 @@
   <!-- ==================== TEAM KUMITE (KUMITE BEREGU): bout bar ==================== -->
   {#if teamMatchInfo && teamMatchInfo.is_team_match}
     <div class="flex items-center gap-2 overflow-x-auto mb-3 shrink-0 scrollbar-thin">
+      {#if teamMatchInfo.bouts.length === 0}
+        <span class="shrink-0 px-3 py-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-300 text-xs font-mono font-bold">
+          0 Partai (Seri)
+        </span>
+      {/if}
       {#each teamMatchInfo.bouts as bout, bIdx}
         {@const isCurrent = bout.bout_id === match.id}
         {@const isLast = bIdx === teamMatchInfo.bouts.length - 1}
         <div class="shrink-0 flex items-center rounded-xl border transition {isCurrent ? 'bg-amber-500/20 border-amber-400 shadow-md shadow-amber-500/20' : 'bg-[#181a20] border-white/10 hover:border-white/20'}">
           <button
             type="button"
-            onclick={() => onSwitchBout(bout.bout_id)}
+            onclick={() => handleSwitchBoutAction(bout.bout_id)}
             class="pl-3 {isCurrent ? 'pr-1.5' : 'pr-3'} py-1.5 text-xs font-mono font-bold flex items-center gap-2 {isCurrent ? 'text-amber-300' : 'text-zinc-300 hover:text-white'}"
           >
             <span>Partai {bout.round}</span>
@@ -2975,7 +3342,7 @@
             <!-- Atur atlet partai ini -->
             <button
               type="button"
-              onclick={openRosterModal}
+              onclick={() => openRosterModal(bout.bout_id)}
               class="mr-1.5 w-6 h-6 flex items-center justify-center rounded-lg text-amber-300 hover:text-white hover:bg-amber-500/30 transition"
               title="Atur atlet partai {bout.round}"
               aria-label="Atur atlet partai {bout.round}"
@@ -2984,29 +3351,51 @@
             </button>
           {/if}
         </div>
-        {#if isLast}
-          {#if teamMatchInfo.bouts.length > 1 && !bout.selesai}
-            <button
-              type="button"
-              onclick={() => onDeleteBout(bout.bout_id)}
-              class="shrink-0 w-7 h-7 flex items-center justify-center text-zinc-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition"
-              title="Hapus partai {bout.round}"
-              aria-label="Hapus partai {bout.round}"
-            >
-              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
-            </button>
-          {/if}
+        {#if isLast && !bout.selesai}
           <button
             type="button"
-            onclick={onAddBout}
-            class="shrink-0 w-7 h-7 flex items-center justify-center text-emerald-400 hover:text-white hover:bg-emerald-600/30 border border-emerald-500/30 rounded-lg transition"
-            title="Tambah partai (extra / playoff bila seri)"
-            aria-label="Tambah partai"
+            onclick={() => handleDeleteBoutAction(bout.bout_id)}
+            class="shrink-0 w-7 h-7 flex items-center justify-center text-zinc-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition"
+            title="Hapus partai {bout.round}"
+            aria-label="Hapus partai {bout.round}"
           >
-            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 4v16m8-8H4"/></svg>
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
           </button>
         {/if}
       {/each}
+      <button
+        type="button"
+        onclick={handleAddBoutAction}
+        class="shrink-0 w-7 h-7 flex items-center justify-center text-emerald-400 hover:text-white hover:bg-emerald-600/30 border border-emerald-500/30 rounded-lg transition"
+        title="Tambah partai (extra / playoff bila seri)"
+        aria-label="Tambah partai"
+      >
+        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 4v16m8-8H4"/></svg>
+      </button>
+
+      {#if teamOutcome}
+        <button
+          type="button"
+          onclick={() => toggleTeamResultBanner()}
+          class="ml-auto shrink-0 px-3 py-1.5 rounded-xl border text-xs font-mono font-black transition flex items-center gap-1.5 {showTeamResultBanner
+            ? 'bg-amber-400 border-amber-200 text-black shadow-md shadow-amber-500/30'
+            : teamOutcome.isExhausted
+              ? 'bg-amber-500/20 border-amber-400/70 text-amber-200 hover:bg-amber-500/30'
+              : 'bg-[#181a20] border-white/10 text-zinc-400 hover:text-white hover:border-white/25'}"
+          title="Tampilkan / tutup banner hasil akhir Kumite Beregu di Scoreboard"
+        >
+          <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 20 20"><path d="M10 2a1 1 0 011 1v1h3a1 1 0 011 1v2a3 3 0 01-3 3h-1.1a4.99 4.99 0 01-1.9 3.1V15h2a1 1 0 110 2H8a1 1 0 110-2h2v-1.9A4.99 4.99 0 018.1 10H7a3 3 0 01-3-3V5a1 1 0 011-1h3V3a1 1 0 011-1z" /></svg>
+          <span>
+            {#if showTeamResultBanner}
+              Tutup Banner Tim
+            {:else if teamOutcome.isExhausted}
+              {teamOutcome.winner === "1" ? "Banner Tim: AKA" : teamOutcome.winner === "2" ? "Banner Tim: AO" : "Banner Tim: SERI"}
+            {:else}
+              Banner Tim
+            {/if}
+          </span>
+        </button>
+      {/if}
     </div>
   {/if}
 
@@ -3709,6 +4098,16 @@
           </div>
         {/if}
 
+        {#if showTeamResultBanner}
+          <button
+            type="button"
+            onclick={() => toggleTeamResultBanner(false)}
+            class="w-full py-1.5 px-2 shrink-0 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs rounded-lg transition uppercase tracking-wider shadow-lg flex items-center justify-center gap-1.5"
+          >
+            <span>Tutup Banner Tim Beregu (Esc)</span>
+          </button>
+        {/if}
+
         {#if activeBanner}
           <button
             type="button"
@@ -4031,7 +4430,7 @@
   {@const members = all.filter((c) => c.same_nomor)}
   {@const others = all.filter((c) => !c.same_nomor)}
   {@const selectedId = side === "aka" ? rosterAkaId : rosterAoId}
-  {@const currentName = side === "aka" ? match.atlet1_nama : match.atlet2_nama}
+  {@const currentName = side === "aka" ? (rosterTargetBout?.atlet1_nama ?? match.atlet1_nama) : (rosterTargetBout?.atlet2_nama ?? match.atlet2_nama)}
   {@const selected = all.find((c) => c.id === selectedId)}
   <div class="min-w-0 flex flex-col rounded-xl border p-3 {side === 'aka' ? 'bg-red-950/20 border-red-500/30' : 'bg-blue-950/20 border-blue-500/30'}">
     <div class="flex items-center justify-between gap-2 mb-2">
@@ -4094,12 +4493,29 @@
 {/snippet}
 
 {#if isRosterModalOpen && teamMatchInfo}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4">
+  <div class="fixed inset-0 z-[160] flex items-center justify-center bg-black/75 backdrop-blur-xs p-4">
     <div class="relative w-full max-w-3xl max-h-[92vh] bg-[#181a20] border border-white/10 rounded-2xl shadow-2xl overflow-hidden flex flex-col">
-      <div class="px-5 py-4 border-b border-[#2b2d31] flex items-center justify-between bg-[#14161b] shrink-0">
-        <h3 class="text-sm font-black text-white uppercase tracking-wider">
-          Atur Atlet Partai #{teamMatchInfo.active_bout_round || match.urutan || 1}
-        </h3>
+      <div class="px-5 py-3.5 border-b border-[#2b2d31] flex items-center justify-between gap-3 bg-[#14161b] shrink-0 flex-wrap">
+        <div class="flex items-center gap-3 flex-wrap">
+          <h3 class="text-sm font-black text-white uppercase tracking-wider">
+            Atur Atlet Partai #{rosterTargetBout?.round ?? match.urutan ?? 1}
+          </h3>
+          {#if teamMatchInfo.bouts.length > 1}
+            <div class="flex items-center gap-1">
+              {#each teamMatchInfo.bouts as b (b.bout_id)}
+                <button
+                  type="button"
+                  onclick={() => selectRosterBout(b.bout_id)}
+                  class="px-2 py-0.5 rounded-md font-mono text-[11px] font-bold border transition {b.bout_id === (rosterBoutId ?? match.id)
+                    ? 'bg-amber-500 text-black border-amber-300'
+                    : 'bg-[#111216] text-zinc-400 border-white/10 hover:text-white'}"
+                >
+                  P{b.round}
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </div>
         <button type="button" onclick={() => (isRosterModalOpen = false)} aria-label="Tutup modal roster" class="w-7 h-7 flex items-center justify-center text-zinc-400 hover:text-white rounded-lg">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
@@ -4110,7 +4526,7 @@
         {@render rosterColumn("aka")}
       </div>
 
-      <div class="px-4 py-3 bg-[#14161b] border-t border-[#2b2d31] flex items-center justify-end gap-2 shrink-0">
+      <div class="px-4 py-3 bg-[#14161b] border-t border-[#2b2d31] flex items-center justify-end gap-2 shrink-0 flex-wrap">
         <button
           type="button"
           onclick={() => (isRosterModalOpen = false)}
@@ -4118,9 +4534,19 @@
         >
           Batal
         </button>
+        {#if rosterNextBout}
+          <button
+            type="button"
+            onclick={() => handleSaveRoster(true)}
+            disabled={isSavingRoster}
+            class="h-9 px-4 bg-amber-400 hover:bg-amber-300 text-black font-bold text-xs rounded-xl shadow-md transition disabled:opacity-50"
+          >
+            {isSavingRoster ? "Menyimpan..." : `Simpan & Lanjut P${rosterNextBout.round}`}
+          </button>
+        {/if}
         <button
           type="button"
-          onclick={handleSaveRoster}
+          onclick={() => handleSaveRoster(false)}
           disabled={isSavingRoster}
           class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl shadow-md transition disabled:opacity-50"
         >
@@ -4185,16 +4611,30 @@
             <span class="text-[10px] font-mono font-bold text-red-400 uppercase">TIM AKA</span>
             <div class="text-sm font-black text-white uppercase mt-0.5 truncate">{teamMatchInfo.team_aka_name}</div>
             <div class="text-3xl font-mono font-black text-red-400 mt-2">{teamMatchInfo.team_aka_score}</div>
-            <div class="text-[11px] font-mono text-zinc-400">{teamMatchInfo.team_aka_points} Total Poin</div>
+            <div class="text-[11px] font-mono text-zinc-400">{teamMatchInfo.team_aka_points} Skor Kecil</div>
           </div>
 
           <div class="bg-blue-950/30 border-2 {selectedTeamWinner === '2' ? 'border-blue-500 shadow-md shadow-blue-500/20' : 'border-blue-500/30'} rounded-xl p-3 text-center">
             <span class="text-[10px] font-mono font-bold text-blue-400 uppercase">TIM AO</span>
             <div class="text-sm font-black text-white uppercase mt-0.5 truncate">{teamMatchInfo.team_ao_name}</div>
             <div class="text-3xl font-mono font-black text-blue-400 mt-2">{teamMatchInfo.team_ao_score}</div>
-            <div class="text-[11px] font-mono text-zinc-400">{teamMatchInfo.team_ao_points} Total Poin</div>
+            <div class="text-[11px] font-mono text-zinc-400">{teamMatchInfo.team_ao_points} Skor Kecil</div>
           </div>
         </div>
+
+        {#if teamOutcome && teamOutcome.reason === "small_score"}
+          <div class="rounded-xl border border-emerald-500/40 bg-emerald-500/[0.08] p-3 text-xs text-emerald-100">
+            <span class="font-black">Penentuan Skor Kecil:</span> Kemenangan partai seri ({teamOutcome.akaWins}–{teamOutcome.aoWins}{teamOutcome.draws > 0 ? `, ${teamOutcome.draws} Hikiwake` : ""}), pemenang ditentukan dari akumulasi skor kecil (<span class="font-mono font-bold">AKA {teamOutcome.akaSmallScore}</span> vs <span class="font-mono font-bold">AO {teamOutcome.aoSmallScore}</span>) → <span class="font-black">{teamOutcome.winner === "1" ? `TIM AKA (${teamMatchInfo.team_aka_name})` : `TIM AO (${teamMatchInfo.team_ao_name})`}</span> unggul.
+          </div>
+        {:else if teamOutcome && (teamOutcome.reason === "draw" || teamOutcome.reason === "no_bouts")}
+          <div class="rounded-xl border border-amber-500/40 bg-amber-500/[0.08] p-3 text-xs text-amber-100">
+            {#if teamOutcome.reason === "no_bouts"}
+              <span class="font-black">Belum ada partai:</span> Belum ada partai beregu yang dimainkan (seri 0–0). Tambahkan partai baru atau pilih pemenang manual.
+            {:else}
+              <span class="font-black">Skor Beregu Seri Total:</span> Kemenangan partai ({teamOutcome.akaWins}–{teamOutcome.aoWins}) dan akumulasi skor kecil ({teamOutcome.akaSmallScore}–{teamOutcome.aoSmallScore}) sama. Tambah partai penentu (<span class="font-mono font-bold">+</span>) atau pilih pemenang manual.
+            {/if}
+          </div>
+        {/if}
 
         <!-- Winner Selection Option -->
         <div>

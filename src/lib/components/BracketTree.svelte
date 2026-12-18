@@ -274,7 +274,13 @@
               {/if}
             </div>
           </div>
-          <div class="shrink-0 flex items-center" class:hidden={hideScores} class:invisible={blank}>
+          <div class="shrink-0 flex items-center space-x-0.5" class:hidden={hideScores} class:invisible={blank}>
+            {#if match.scorekecil1 !== null && match.scorekecil1 !== undefined && String(match.scorekecil1).trim() !== ''}
+              <span
+                class="text-[7px] font-mono font-bold {isDarkMode ? 'text-zinc-400' : 'text-slate-600'}"
+                title="Skor kecil / akumulasi poin AKA: {match.scorekecil1}"
+              >({match.scorekecil1})</span>
+            {/if}
             <span class="score-box min-w-[18px] h-[15px] px-0.5 font-mono text-[8.5px] flex items-center justify-center rounded border {match.pemenang === '1' ? (isDarkMode ? 'bg-amber-400/20 border-amber-400 text-amber-300 font-black' : 'bg-[#fde047] border-amber-500 text-amber-950 font-black') : (isDarkMode ? 'bg-white/[0.08] border-white/20 text-white font-black' : 'bg-slate-100 border-slate-400 text-black font-black')}">
               {match.score1 ?? '-'}
             </span>
@@ -364,7 +370,13 @@
               {/if}
             </div>
           </div>
-          <div class="shrink-0 flex items-center" class:hidden={hideScores} class:invisible={blank}>
+          <div class="shrink-0 flex items-center space-x-0.5" class:hidden={hideScores} class:invisible={blank}>
+            {#if match.scorekecil2 !== null && match.scorekecil2 !== undefined && String(match.scorekecil2).trim() !== ''}
+              <span
+                class="text-[7px] font-mono font-bold {isDarkMode ? 'text-zinc-400' : 'text-slate-600'}"
+                title="Skor kecil / akumulasi poin AO: {match.scorekecil2}"
+              >({match.scorekecil2})</span>
+            {/if}
             <span class="score-box min-w-[18px] h-[15px] px-0.5 font-mono text-[8.5px] flex items-center justify-center rounded border {match.pemenang === '2' ? (isDarkMode ? 'bg-amber-400/20 border-amber-400 text-amber-300 font-black' : 'bg-[#fde047] border-amber-500 text-amber-950 font-black') : (isDarkMode ? 'bg-white/[0.08] border-white/20 text-white font-black' : 'bg-slate-100 border-slate-400 text-black font-black')}">
               {match.score2 ?? '-'}
             </span>

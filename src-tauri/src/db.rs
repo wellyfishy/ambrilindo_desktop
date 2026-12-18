@@ -28,6 +28,7 @@ use crate::models::{
     ResultsBookletBeritaAcara, ResultsBookletData, ResultsBookletEventInfo, ResultsBookletSignatory,
     BobBaganResult, BobSourceCategory, CategoryKataHistoryItem, CreateBobBaganInput,
     ManualBracketPreview, ManualDrawingAthlete, ManualPreviewMatch, ManualSlotInput,
+    StickLogEntry, StickLogInput,
 };
 use crate::referee::evaluate_panel_conflicts;
 
@@ -64,6 +65,23 @@ fn next_bout_rev(current: i64) -> i64 {
 
 fn is_kata_name(name: &str) -> bool {
     name.to_uppercase().split(|c: char| !c.is_alphanumeric()).any(|w| w == "KATA")
+}
+
+/// True when a bracket is Kumite (individual or beregu) rather than Kata.
+fn is_kumite_bagan(tipe_tanding: Option<&str>, nama_bagan: Option<&str>, nama_nomor_tanding: Option<&str>) -> bool {
+    match tipe_tanding.map(str::trim) {
+        Some("1") => false,
+        Some("2") => true,
+        _ => {
+            let n1 = nama_bagan.unwrap_or("");
+            let n2 = nama_nomor_tanding.unwrap_or("");
+            if is_kata_name(n1) || is_kata_name(n2) {
+                false
+            } else {
+                n1.to_uppercase().contains("KUMITE") || n2.to_uppercase().contains("KUMITE")
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -125,6 +143,8 @@ impl DatabaseManager {
         Self::ensure_timetable_part_column(&pool).await;
         Self::ensure_wasit_columns(&pool).await;
         Self::ensure_referee_panel_tables(&pool).await;
+        Self::ensure_stick_log_table(&pool).await;
+        Self::ensure_repechage_vr_defaults(&pool).await;
         Self::ensure_berita_acara_table(&pool).await;
         Self::auto_heal_legacy_master_data(&pool).await;
         // Reset only active running tatami pointers on database mount (preserve finished match tatami history)
@@ -476,6 +496,121 @@ impl DatabaseManager {
         .await;
     }
 
+    /// App-only persistent log of every Kumite judge mouse-stick keypress (including 1-judge
+    /// non-scoring presses, live match presses, YAME, Hantei, and Uji Stick).
+    async fn ensure_stick_log_table(pool: &Pool<Sqlite>) {
+        let _ = sqlx::query(
+            "CREATE TABLE IF NOT EXISTS ambrilindo_stick_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_id INTEGER NULL,
+                bagan_id INTEGER NULL,
+                detail_bagan_id INTEGER NOT NULL DEFAULT 0,
+                tatami_number INTEGER NOT NULL DEFAULT 1,
+                session_id TEXT NOT NULL,
+                incident_id INTEGER NOT NULL,
+                mode TEXT NOT NULL,
+                match_clock TEXT NOT NULL,
+                wall_time TEXT NOT NULL,
+                timer_running INTEGER NOT NULL DEFAULT 0,
+                judge INTEGER NOT NULL,
+                side TEXT NOT NULL,
+                level INTEGER NOT NULL,
+                key_char TEXT NOT NULL,
+                votes_json TEXT NOT NULL,
+                result TEXT NOT NULL,
+                tone TEXT NOT NULL
+            )",
+        )
+        .execute(pool)
+        .await;
+        let _ = sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_stick_log_match ON ambrilindo_stick_log (detail_bagan_id, id DESC)",
+        )
+        .execute(pool)
+        .await;
+        let _ = sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_stick_log_tatami ON ambrilindo_stick_log (tatami_number, id DESC)",
+        )
+        .execute(pool)
+        .await;
+        // Tracks Kumite Beregu parent matches whose default bouts have already been initialized,
+        // so deliberately deleting all bouts down to 0 stays at 0 (SERI / no bouts) instead of
+        // auto-respawning default bouts on reload.
+        let _ = sqlx::query(
+            "CREATE TABLE IF NOT EXISTS ambrilindo_team_initialized (
+                detail_bagan_id INTEGER PRIMARY KEY
+            )",
+        )
+        .execute(pool)
+        .await;
+    }
+
+    /// Backfills WKF repechage VR defaults on existing brackets:
+    /// - Every Kumite repechage (individual or beregu) has VR active on the bracket and every unfinished untouched bout.
+    /// - Kata repechage never has VR active.
+    async fn ensure_repechage_vr_defaults(pool: &Pool<Sqlite>) {
+        let rows: Vec<(i64, Option<String>, Option<String>, Option<String>, bool)> = sqlx::query_as(
+            "SELECT b.id, CAST(b.tipe_tanding AS TEXT), b.nama_bagan, nt.nama_nomor_tanding, COALESCE(b.has_vr, 0)
+             FROM backend_bagan b
+             LEFT JOIN backend_nomortanding nt ON nt.id = b.nomor_tanding_id
+             WHERE COALESCE(b.bagan_kind, '') = 'repechage'
+                OR UPPER(COALESCE(b.nama_bagan, '')) LIKE '%REFERCHANGE%'
+                OR UPPER(COALESCE(b.nama_bagan, '')) LIKE '%REPECHAGE%'"
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+
+        for (bagan_id, tipe_tanding, nama_bagan, nama_nt, cur_vr) in rows {
+            let want_vr = is_kumite_bagan(tipe_tanding.as_deref(), nama_bagan.as_deref(), nama_nt.as_deref());
+            if cur_vr != want_vr {
+                let _ = sqlx::query("UPDATE backend_bagan SET has_vr = ? WHERE id = ?")
+                    .bind(want_vr)
+                    .bind(bagan_id)
+                    .execute(pool)
+                    .await;
+            }
+            if want_vr {
+                // Only activate untouched unfinished bouts (never restore a single-corner spent card)
+                let _ = sqlx::query(
+                    "UPDATE backend_detailbagan SET vr1 = 1, vr2 = 1
+                     WHERE bagan_id = ? AND COALESCE(selesai, 0) = 0
+                       AND COALESCE(vr1, 0) = 0 AND COALESCE(vr2, 0) = 0"
+                )
+                .bind(bagan_id)
+                .execute(pool)
+                .await;
+            } else {
+                let _ = sqlx::query(
+                    "UPDATE backend_detailbagan SET vr1 = 0, vr2 = 0
+                     WHERE bagan_id = ? AND COALESCE(selesai, 0) = 0"
+                )
+                .bind(bagan_id)
+                .execute(pool)
+                .await;
+            }
+        }
+
+        // Also ensure completely untouched unplayed bouts in ANY Kumite bracket with has_vr = 1
+        // start with both VR cards active (fixes pre-existing brackets created with vr1=0, vr2=0).
+        let _ = sqlx::query(
+            "UPDATE backend_detailbagan SET vr1 = 1, vr2 = 1
+             WHERE bagan_id IN (
+                 SELECT id FROM backend_bagan
+                 WHERE COALESCE(has_vr, 0) = 1 AND CAST(COALESCE(tipe_tanding, '') AS TEXT) != '1'
+             )
+             AND COALESCE(selesai, 0) = 0
+             AND COALESCE(vr1, 0) = 0 AND COALESCE(vr2, 0) = 0
+             AND (score1 IS NULL OR TRIM(score1) IN ('', '0'))
+             AND (score2 IS NULL OR TRIM(score2) IN ('', '0'))
+             AND (pemenang IS NULL OR TRIM(pemenang) = '')
+             AND (penalties1 IS NULL OR TRIM(penalties1) = '')
+             AND (penalties2 IS NULL OR TRIM(penalties2) = '')"
+        )
+        .execute(pool)
+        .await;
+    }
+
     /// Auto-heals orphaned/unassigned master data records from older databases or imports
     async fn auto_heal_legacy_master_data(pool: &Pool<Sqlite>) {
         let _ = sqlx::query(
@@ -801,27 +936,56 @@ impl DatabaseManager {
         let pool = self.get_pool()?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(|e| format!("Gagal memulai transaksi: {}", e))?;
 
+        let is_kata = is_kata_name(&input.nama_nomor_tanding);
+        let is_kumite = !is_kata && input.nama_nomor_tanding.to_uppercase().contains("KUMITE");
+        let effective_has_vr = if is_kata { false } else { input.has_vr };
+
         sqlx::query(
             "UPDATE backend_nomortanding SET nama_nomor_tanding = ?, is_bob = ?, has_vr = ? WHERE id = ?"
         )
         .bind(&input.nama_nomor_tanding)
         .bind(input.is_bob)
-        .bind(input.has_vr)
+        .bind(effective_has_vr)
         .bind(cat_id)
         .execute(&mut *tx)
         .await
         .map_err(|e| format!("Gagal memperbarui kategori: {}", e))?;
 
-        // Synchronize VR & is_bob to related bagans if existing
+        // Synchronize is_bob to all brackets; VR follows category for non-repechage brackets,
+        // while Kumite repechage brackets always keep VR active (Kata repechage never has VR).
+        sqlx::query("UPDATE backend_bagan SET is_bob = ? WHERE nomor_tanding_id = ?")
+            .bind(input.is_bob)
+            .bind(cat_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("Gagal menyinkronkan status BOB ke bagan: {}", e))?;
+
         sqlx::query(
-            "UPDATE backend_bagan SET is_bob = ?, has_vr = ? WHERE nomor_tanding_id = ?"
+            "UPDATE backend_bagan SET has_vr = ?
+             WHERE nomor_tanding_id = ?
+               AND COALESCE(bagan_kind, '') != 'repechage'
+               AND NOT (UPPER(COALESCE(nama_bagan, '')) LIKE '%REFERCHANGE%' OR UPPER(COALESCE(nama_bagan, '')) LIKE '%REPECHAGE%')"
         )
-        .bind(input.is_bob)
-        .bind(input.has_vr)
+        .bind(effective_has_vr)
         .bind(cat_id)
         .execute(&mut *tx)
         .await
-        .map_err(|e| format!("Gagal menyinkronkan status ke bagan: {}", e))?;
+        .map_err(|e| format!("Gagal menyinkronkan status VR ke bagan: {}", e))?;
+
+        sqlx::query(
+            "UPDATE backend_bagan SET has_vr = ?
+             WHERE nomor_tanding_id = ?
+               AND (COALESCE(bagan_kind, '') = 'repechage'
+                    OR UPPER(COALESCE(nama_bagan, '')) LIKE '%REFERCHANGE%'
+                    OR UPPER(COALESCE(nama_bagan, '')) LIKE '%REPECHAGE%')"
+        )
+        .bind(is_kumite)
+        .bind(cat_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Gagal menyinkronkan status VR ke bagan referchange: {}", e))?;
+
+        Self::sync_category_bouts_vr(&mut tx, cat_id, effective_has_vr, is_kumite).await?;
 
         tx.commit().await.map_err(|e| format!("Gagal menyimpan transaksi: {}", e))?;
 
@@ -861,24 +1025,120 @@ impl DatabaseManager {
         Ok(enriched)
     }
 
+    /// Keeps unfinished bouts' VR cards aligned with their bracket's `has_vr` setting when
+    /// category VR is toggled, while preserving Kumite repechage VR cards as always active.
+    async fn sync_category_bouts_vr(
+        tx: &mut sqlx::Transaction<'_, Sqlite>,
+        category_id: i64,
+        non_rep_vr: bool,
+        kumite_repechage_vr: bool,
+    ) -> Result<(), String> {
+        if non_rep_vr {
+            sqlx::query(
+                "UPDATE backend_detailbagan SET vr1 = 1, vr2 = 1
+                 WHERE bagan_id IN (
+                     SELECT id FROM backend_bagan
+                     WHERE nomor_tanding_id = ?
+                       AND COALESCE(bagan_kind, '') != 'repechage'
+                       AND NOT (UPPER(COALESCE(nama_bagan, '')) LIKE '%REFERCHANGE%' OR UPPER(COALESCE(nama_bagan, '')) LIKE '%REPECHAGE%')
+                 )
+                 AND COALESCE(selesai, 0) = 0
+                 AND COALESCE(vr1, 0) = 0 AND COALESCE(vr2, 0) = 0"
+            )
+            .bind(category_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| format!("Gagal mengaktifkan kartu VR partai: {}", e))?;
+        } else {
+            sqlx::query(
+                "UPDATE backend_detailbagan SET vr1 = 0, vr2 = 0
+                 WHERE bagan_id IN (
+                     SELECT id FROM backend_bagan
+                     WHERE nomor_tanding_id = ?
+                       AND COALESCE(bagan_kind, '') != 'repechage'
+                       AND NOT (UPPER(COALESCE(nama_bagan, '')) LIKE '%REFERCHANGE%' OR UPPER(COALESCE(nama_bagan, '')) LIKE '%REPECHAGE%')
+                 )
+                 AND COALESCE(selesai, 0) = 0"
+            )
+            .bind(category_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| format!("Gagal menonaktifkan kartu VR partai: {}", e))?;
+        }
+
+        if kumite_repechage_vr {
+            sqlx::query(
+                "UPDATE backend_detailbagan SET vr1 = 1, vr2 = 1
+                 WHERE bagan_id IN (
+                     SELECT id FROM backend_bagan
+                     WHERE nomor_tanding_id = ?
+                       AND (COALESCE(bagan_kind, '') = 'repechage'
+                            OR UPPER(COALESCE(nama_bagan, '')) LIKE '%REFERCHANGE%'
+                            OR UPPER(COALESCE(nama_bagan, '')) LIKE '%REPECHAGE%')
+                 )
+                 AND COALESCE(selesai, 0) = 0
+                 AND COALESCE(vr1, 0) = 0 AND COALESCE(vr2, 0) = 0"
+            )
+            .bind(category_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| format!("Gagal menjaga kartu VR partai referchange: {}", e))?;
+        }
+        Ok(())
+    }
+
     /// Toggles Video Review (VR) status for a category and its associated brackets
     pub async fn toggle_category_vr(&self, category_id: i64, has_vr: bool) -> Result<(), String> {
         let pool = self.get_pool()?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(|e| format!("Gagal memulai transaksi: {}", e))?;
 
+        let cat_name: Option<String> = sqlx::query_scalar(
+            "SELECT nama_nomor_tanding FROM backend_nomortanding WHERE id = ?"
+        )
+        .bind(category_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| format!("Gagal memuat kategori: {}", e))?
+        .flatten();
+
+        let name_str = cat_name.as_deref().unwrap_or("");
+        let is_kata = is_kata_name(name_str);
+        let is_kumite = !is_kata && name_str.to_uppercase().contains("KUMITE");
+        let effective_has_vr = if is_kata { false } else { has_vr };
+
         sqlx::query("UPDATE backend_nomortanding SET has_vr = ? WHERE id = ?")
-            .bind(has_vr)
+            .bind(effective_has_vr)
             .bind(category_id)
             .execute(&mut *tx)
             .await
             .map_err(|e| format!("Gagal memperbarui status VR kategori: {}", e))?;
 
-        sqlx::query("UPDATE backend_bagan SET has_vr = ? WHERE nomor_tanding_id = ?")
-            .bind(has_vr)
-            .bind(category_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| format!("Gagal menyinkronkan status VR ke bagan: {}", e))?;
+        sqlx::query(
+            "UPDATE backend_bagan SET has_vr = ?
+             WHERE nomor_tanding_id = ?
+               AND COALESCE(bagan_kind, '') != 'repechage'
+               AND NOT (UPPER(COALESCE(nama_bagan, '')) LIKE '%REFERCHANGE%' OR UPPER(COALESCE(nama_bagan, '')) LIKE '%REPECHAGE%')"
+        )
+        .bind(effective_has_vr)
+        .bind(category_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Gagal menyinkronkan status VR ke bagan: {}", e))?;
+
+        sqlx::query(
+            "UPDATE backend_bagan SET has_vr = ?
+             WHERE nomor_tanding_id = ?
+               AND (COALESCE(bagan_kind, '') = 'repechage'
+                    OR UPPER(COALESCE(nama_bagan, '')) LIKE '%REFERCHANGE%'
+                    OR UPPER(COALESCE(nama_bagan, '')) LIKE '%REPECHAGE%')"
+        )
+        .bind(is_kumite)
+        .bind(category_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Gagal menyinkronkan status VR ke bagan referchange: {}", e))?;
+
+        Self::sync_category_bouts_vr(&mut tx, category_id, effective_has_vr, is_kumite).await?;
 
         tx.commit().await.map_err(|e| format!("Gagal menyimpan transaksi: {}", e))?;
         Ok(())
@@ -1679,16 +1939,25 @@ impl DatabaseManager {
         // From any bagan of the category: the category's final decides the repechage.
         let main_bagan_id = self.repechage_main_bagan(main_bagan_id).await?;
 
-        // 1. Fetch main bagan metadata
-        let main_bagan: (i64, Option<i64>, Option<String>, Option<i64>, Option<String>, bool) = sqlx::query_as(
-            "SELECT id, event_id, nama_bagan, nomor_tanding_id, tipe_tanding, has_vr FROM backend_bagan WHERE id = ?"
+        // 1. Fetch main bagan metadata (and category name to reliably distinguish Kumite vs Kata)
+        let main_bagan: (i64, Option<i64>, Option<String>, Option<i64>, Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT b.id, b.event_id, b.nama_bagan, b.nomor_tanding_id, CAST(b.tipe_tanding AS TEXT), nt.nama_nomor_tanding
+             FROM backend_bagan b
+             LEFT JOIN backend_nomortanding nt ON nt.id = b.nomor_tanding_id
+             WHERE b.id = ?"
         )
         .bind(main_bagan_id)
         .fetch_one(pool)
         .await
         .map_err(|e| format!("Bagan utama #{} tidak ditemukan: {}", main_bagan_id, e))?;
 
-        let (_b_id, event_id, nama_bagan_opt, nomor_tanding_id, tipe_tanding, has_vr) = main_bagan;
+        let (_b_id, event_id, nama_bagan_opt, nomor_tanding_id, tipe_tanding, nama_nt_opt) = main_bagan;
+        // WKF rule: every Kumite repechage (individual & team) always has VR active on every bout; Kata does not.
+        let rep_has_vr = is_kumite_bagan(
+            tipe_tanding.as_deref(),
+            nama_bagan_opt.as_deref(),
+            nama_nt_opt.as_deref(),
+        );
         let mut base_name = nama_bagan_opt.unwrap_or_else(|| "BAGAN".to_string()).trim().to_string();
         // "<category> - Final" (final of a category split into pools): one repechage per category
         for suffix in [" - FINAL", " FINAL"] {
@@ -1756,9 +2025,10 @@ impl DatabaseManager {
                     .execute(&mut *tx)
                     .await
                     .map_err(|e| format!("Gagal membersihkan partai repechage lama: {}", e))?;
-                // Bronze of the old plan (a direct bronze) no longer holds
-                sqlx::query("UPDATE backend_bagan SET nama_bagan = ?, juara_3a_id = NULL, juara_3b_id = NULL WHERE id = ?")
+                // Bronze of the old plan (a direct bronze) no longer holds; enforce repechage VR rule
+                sqlx::query("UPDATE backend_bagan SET nama_bagan = ?, has_vr = ?, bagan_kind = 'repechage', juara_3a_id = NULL, juara_3b_id = NULL WHERE id = ?")
                     .bind(&rep_name)
+                    .bind(rep_has_vr)
                     .bind(id)
                     .execute(&mut *tx)
                     .await
@@ -1790,7 +2060,7 @@ impl DatabaseManager {
                 .bind(&rep_name)
                 .bind(nomor_tanding_id)
                 .bind(&tipe_tanding)
-                .bind(has_vr)
+                .bind(rep_has_vr)
                 .bind(&kode)
                 .fetch_one(&mut *tx)
                 .await
@@ -1800,7 +2070,7 @@ impl DatabaseManager {
             }
         };
 
-        // 6. Insert matches into backend_detailbagan (inherit has_vr for repechage bouts)
+        // 6. Insert matches into backend_detailbagan (VR always active for Kumite repechage, off for Kata)
         let mut matches_created = 0;
         for m in &plan.matches {
             sqlx::query(
@@ -1817,8 +2087,8 @@ impl DatabaseManager {
             .bind(m.urutan)
             .bind(m.atlet1_id)
             .bind(m.atlet2_id)
-            .bind(has_vr)
-            .bind(has_vr)
+            .bind(rep_has_vr)
+            .bind(rep_has_vr)
             .execute(&mut *tx)
             .await
             .map_err(|e| format!("Gagal menyimpan partai repechage: {}", e))?;
@@ -2514,7 +2784,9 @@ impl DatabaseManager {
                 END as atlet2_kontingen,
                 u2.logo as atlet2_logo,
                 a2.is_priority as atlet2_is_priority,
-                b.nama_bagan as nama_bagan
+                b.nama_bagan as nama_bagan,
+                COALESCE(b.has_vr, 0) as has_vr,
+                CAST(b.tipe_tanding AS TEXT) as tipe_tanding
             FROM backend_detailbagan d
             JOIN backend_tatami t ON t.detail_bagan_id = d.id
             LEFT JOIN backend_bagan b ON b.id = d.bagan_id
@@ -2535,6 +2807,52 @@ impl DatabaseManager {
         .fetch_optional(pool)
         .await
         .map_err(|e| format!("Gagal memuat partai aktif tatami: {}", e))
+    }
+
+    /// Resolves the active bout for live-state consumers (Coach VR, Wasit VR, Scoreboard fallback):
+    /// when the tatami's running match is a Kumite Beregu parent, returns the active child bout
+    /// (preferred_match_id if it belongs to this team match, else first unfinished bout, else last bout)
+    /// along with `(is_team_match, active_bout_round, total_bouts)` and `has_vr` / `tipe_tanding`.
+    pub async fn get_tatami_live_bout(
+        &self,
+        tatami_num: i32,
+        preferred_match_id: Option<i64>,
+    ) -> Result<Option<(EnrichedDetailBagan, bool, i32, usize)>, String> {
+        let Some(parent) = self.get_tatami_current_match(tatami_num, None).await? else {
+            return Ok(None);
+        };
+        let pool = self.get_pool()?;
+        let child_rows: Vec<(i64, i32, bool)> = sqlx::query_as(
+            "SELECT m.db_id, m.round, COALESCE(db.selesai, 0)
+             FROM backend_matchup m
+             JOIN backend_detailbagan db ON db.id = m.db_id
+             WHERE m.detail_bagan_id = ?
+             ORDER BY m.round ASC"
+        )
+        .bind(parent.id)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+
+        if child_rows.is_empty() {
+            return Ok(Some((parent, false, 1, 0)));
+        }
+
+        let total = child_rows.len();
+        let chosen = preferred_match_id
+            .and_then(|pid| child_rows.iter().find(|(db_id, _, _)| *db_id == pid).copied())
+            .or_else(|| child_rows.iter().find(|(_, _, selesai)| !*selesai).copied())
+            .or_else(|| child_rows.last().copied());
+
+        if let Some((bout_id, bout_round, _)) = chosen {
+            if let Ok(Some(mut bout)) = self.get_detail_bagan_by_id(bout_id).await {
+                bout.nama_bagan = parent.nama_bagan.clone();
+                bout.has_vr = parent.has_vr;
+                bout.tipe_tanding = parent.tipe_tanding.clone();
+                return Ok(Some((bout, true, bout_round, total)));
+            }
+        }
+        Ok(Some((parent, true, 1, total)))
     }
 
     /// Fetches all matches assigned to a specific tatami number
@@ -5399,9 +5717,10 @@ impl DatabaseManager {
                     .unwrap_or(None);
 
                     if let Some((next_id,)) = next_match {
-                        // Advance winner to next round's slot (atlet1_id)
-                        sqlx::query("UPDATE backend_detailbagan SET atlet1_id = ? WHERE id = ?")
+                        // Advance winner to next round's slot (atlet1_id) and keep Kumite repechage VR active
+                        sqlx::query("UPDATE backend_detailbagan SET atlet1_id = ?, vr1 = ? WHERE id = ?")
                             .bind(w_id)
+                            .bind(bagan_has_vr)
                             .bind(next_id)
                             .execute(&mut *tx)
                             .await
@@ -9361,10 +9680,18 @@ impl DatabaseManager {
             });
         }
 
-        // 3. Initialize child bouts if not already generated.
+        // 3. Initialize child bouts if not already generated AND never explicitly initialized before.
         //    Double-check inside BEGIN IMMEDIATE so two concurrent opens of a fresh team match
         //    cannot both insert duplicate child bouts.
-        if existing_bouts_count == 0 {
+        let already_initialized: bool = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM ambrilindo_team_initialized WHERE detail_bagan_id = ?"
+        )
+        .bind(parent_match_id)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0) > 0;
+
+        if existing_bouts_count == 0 && !already_initialized {
             // WKF Kumite Beregu: Putra Senior/U-21/Open = 5 bouts; Putri & age groups (Usia Dini/Pemula/Kadet/Junior) = 3 bouts.
             // Never match arbitrary digit '3' (which misclassified "U-23", "2023", "POOL 3", "+63KG").
             let default_count = if cat_name.contains("putri")
@@ -9393,7 +9720,15 @@ impl DatabaseManager {
             .await
             .unwrap_or(0);
 
-            if count_in_tx == 0 {
+            let init_in_tx: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM ambrilindo_team_initialized WHERE detail_bagan_id = ?"
+            )
+            .bind(parent_match_id)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap_or(0);
+
+            if count_in_tx == 0 && init_in_tx == 0 {
                 for r in 1..=default_count {
                     let child_id: i64 = sqlx::query_scalar(
                         r#"
@@ -9427,6 +9762,12 @@ impl DatabaseManager {
                     .await
                     .map_err(|e| format!("Gagal membuat matchup relasi #{}: {}", r, e))?;
                 }
+                let _ = sqlx::query(
+                    "INSERT OR IGNORE INTO ambrilindo_team_initialized (detail_bagan_id) VALUES (?)"
+                )
+                .bind(parent_match_id)
+                .execute(&mut *tx)
+                .await;
             }
 
             tx.commit()
@@ -9541,6 +9882,8 @@ impl DatabaseManager {
 
         let resolved_active_round = if active_bout_id > 0 {
             active_bout_round
+        } else if bouts.is_empty() {
+            0
         } else {
             first_unfinished_round
         };
@@ -9849,15 +10192,22 @@ impl DatabaseManager {
         .await
         .map_err(|e| format!("Partai utama #{} tidak ditemukan: {}", parent_match_id, e))?;
 
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM backend_matchup WHERE detail_bagan_id = ?"
+        let max_round: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(round), 0) FROM backend_matchup WHERE detail_bagan_id = ?"
         )
         .bind(parent_match_id)
         .fetch_one(&mut *tx)
         .await
         .unwrap_or(0);
 
-        let next_round = (count + 1) as i32;
+        let next_round = (max_round + 1) as i32;
+
+        let _ = sqlx::query(
+            "INSERT OR IGNORE INTO ambrilindo_team_initialized (detail_bagan_id) VALUES (?)"
+        )
+        .bind(parent_match_id)
+        .execute(&mut *tx)
+        .await;
 
         // Every athlete starts a bout with a VR card when the category uses VR
         let bagan_has_vr: bool = sqlx::query_scalar("SELECT COALESCE(has_vr, 0) FROM backend_bagan WHERE id = ?")
@@ -9929,6 +10279,22 @@ impl DatabaseManager {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|e| format!("Gagal memulai transaksi: {}", e))?;
+
+        // Mark parent as initialized so deleting down to 0 bouts never re-spawns default bouts
+        if let Ok(Some(parent_id)) = sqlx::query_scalar::<_, i64>(
+            "SELECT detail_bagan_id FROM backend_matchup WHERE db_id = ? LIMIT 1"
+        )
+        .bind(bout_id)
+        .fetch_optional(&mut *tx)
+        .await
+        {
+            let _ = sqlx::query(
+                "INSERT OR IGNORE INTO ambrilindo_team_initialized (detail_bagan_id) VALUES (?)"
+            )
+            .bind(parent_id)
+            .execute(&mut *tx)
+            .await;
+        }
 
         for sql in [
             "UPDATE backend_tatami SET detail_bagan_id = NULL WHERE detail_bagan_id = ?",
@@ -10090,14 +10456,24 @@ impl DatabaseManager {
             ));
         }
 
-        // 2. Winner: the operator's choice, else wins, else total points. A full tie needs a
-        //    deciding bout (or the operator's choice); never hand it to AKA silently.
-        let final_pemenang = match winner_override.as_deref().map(str::trim) {
-            Some(w @ ("1" | "2")) => w.to_string(),
+        // 2. Winner: the operator's choice, else wins, else accumulated small points (skor kecil).
+        //    A full tie (or 0 bouts) needs a deciding bout or the operator's choice; never hand it to AKA silently.
+        let (final_pemenang, win_reason) = match winner_override.as_deref().map(str::trim) {
+            Some(w @ ("1" | "2")) => {
+                let reason = if t_aka_score != t_ao_score {
+                    "normal"
+                } else if t_aka_points != t_ao_points {
+                    "small_score"
+                } else {
+                    "override"
+                };
+                (w.to_string(), Some(reason.to_string()))
+            }
             Some(other) if !other.is_empty() => return Err(format!("Pemenang beregu tidak valid: {}", other)),
-            _ if t_aka_score != t_ao_score => if t_aka_score > t_ao_score { "1" } else { "2" }.to_string(),
-            _ if t_aka_points != t_ao_points => if t_aka_points > t_ao_points { "1" } else { "2" }.to_string(),
-            _ => return Err("Skor beregu seri (kemenangan dan poin sama). Tambah partai penentu atau pilih pemenang.".to_string()),
+            _ if bouts.is_empty() => return Err("Belum ada partai beregu yang dimainkan (seri 0-0). Tambah partai atau pilih pemenang.".to_string()),
+            _ if t_aka_score != t_ao_score => (if t_aka_score > t_ao_score { "1" } else { "2" }.to_string(), Some("normal".to_string())),
+            _ if t_aka_points != t_ao_points => (if t_aka_points > t_ao_points { "1" } else { "2" }.to_string(), Some("small_score".to_string())),
+            _ => return Err("Skor beregu seri (kemenangan dan skor kecil sama). Tambah partai penentu atau pilih pemenang.".to_string()),
         };
 
         // 3. Save the team result like any bout of the bracket, so the same rules apply:
@@ -10132,7 +10508,7 @@ impl DatabaseManager {
             senshu: None,
             penalties1: None,
             penalties2: None,
-            win_reason: None,
+            win_reason,
         })
         .await?;
 
@@ -10145,6 +10521,112 @@ impl DatabaseManager {
                 .await;
         }
         Ok(())
+    }
+
+    // --- KUMITE JUDGE STICK (MOUSE MODE) PERSISTENT LOGS ---
+
+    /// Appends one judge mouse-stick keypress to SQLite immediately (works during live match,
+    /// YAME, Hantei, Uji Stick, and single-judge non-scoring presses).
+    pub async fn record_stick_event(&self, input: StickLogInput) -> Result<i64, String> {
+        let pool = self.get_pool()?;
+        let row_id: i64 = sqlx::query_scalar(
+            r#"
+            INSERT INTO ambrilindo_stick_log (
+                event_id, bagan_id, detail_bagan_id, tatami_number,
+                session_id, incident_id, mode, match_clock, wall_time,
+                timer_running, judge, side, level, key_char,
+                votes_json, result, tone
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            RETURNING id
+            "#
+        )
+        .bind(input.event_id)
+        .bind(input.bagan_id)
+        .bind(input.detail_bagan_id)
+        .bind(input.tatami_number)
+        .bind(&input.session_id)
+        .bind(input.incident_id)
+        .bind(&input.mode)
+        .bind(&input.match_clock)
+        .bind(&input.wall_time)
+        .bind(input.timer_running)
+        .bind(input.judge)
+        .bind(&input.side)
+        .bind(input.level)
+        .bind(&input.key_char)
+        .bind(&input.votes_json)
+        .bind(&input.result)
+        .bind(&input.tone)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| format!("Gagal menyimpan riwayat stick juri: {}", e))?;
+        Ok(row_id)
+    }
+
+    /// Loads persisted judge stick logs (newest first). When `match_id` > 0, filters to that bout
+    /// (including Uji Stick performed while that bout was open); when `match_id` is None/0, filters by tatami.
+    pub async fn get_stick_logs(
+        &self,
+        match_id: Option<i64>,
+        tatami_number: Option<i32>,
+        limit: Option<i64>,
+    ) -> Result<Vec<StickLogEntry>, String> {
+        let pool = self.get_pool()?;
+        let lim = limit.unwrap_or(500).clamp(1, 2000);
+        if let Some(mid) = match_id.filter(|&id| id > 0) {
+            sqlx::query_as::<_, StickLogEntry>(
+                r#"
+                SELECT id, event_id, bagan_id, detail_bagan_id, tatami_number,
+                       session_id, incident_id, mode, match_clock, wall_time,
+                       timer_running, judge, side, level, key_char,
+                       votes_json, result, tone
+                FROM ambrilindo_stick_log
+                WHERE detail_bagan_id = ?
+                ORDER BY id DESC
+                LIMIT ?
+                "#
+            )
+            .bind(mid)
+            .bind(lim)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| format!("Gagal memuat riwayat stick partai #{}: {}", mid, e))
+        } else if let Some(t_num) = tatami_number.filter(|&t| t > 0) {
+            sqlx::query_as::<_, StickLogEntry>(
+                r#"
+                SELECT id, event_id, bagan_id, detail_bagan_id, tatami_number,
+                       session_id, incident_id, mode, match_clock, wall_time,
+                       timer_running, judge, side, level, key_char,
+                       votes_json, result, tone
+                FROM ambrilindo_stick_log
+                WHERE detail_bagan_id = 0 AND tatami_number = ?
+                ORDER BY id DESC
+                LIMIT ?
+                "#
+            )
+            .bind(t_num)
+            .bind(lim)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| format!("Gagal memuat riwayat stick Tatami {}: {}", t_num, e))
+        } else {
+            sqlx::query_as::<_, StickLogEntry>(
+                r#"
+                SELECT id, event_id, bagan_id, detail_bagan_id, tatami_number,
+                       session_id, incident_id, mode, match_clock, wall_time,
+                       timer_running, judge, side, level, key_char,
+                       votes_json, result, tone
+                FROM ambrilindo_stick_log
+                ORDER BY id DESC
+                LIMIT ?
+                "#
+            )
+            .bind(lim)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| format!("Gagal memuat riwayat stick: {}", e))
+        }
     }
 
     pub async fn get_wasits(&self, event_id: i64) -> Result<Vec<EnrichedWasit>, String> {

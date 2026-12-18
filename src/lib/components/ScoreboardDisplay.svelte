@@ -9,6 +9,7 @@
   import { startTicker, type Ticker } from "$lib/ticker";
   import { getHostBaseUrl } from "$lib/api_client";
   import { JUDGE_KEYS } from "$lib/judgeSticks";
+  import type { TeamResultBannerPayload } from "$lib/teamKumite";
   import "@fontsource/oswald/500.css";
   import "@fontsource/oswald/700.css";
   import { fly, fade } from "svelte/transition";
@@ -160,6 +161,9 @@
   // True when the board moved on to another match while the banner was up: the banner
   // is then cut at once instead of playing its closing wipe with the new match's names.
   let winnerInstant = $state(false);
+  // Dedicated Kumite Beregu final banner (shown when bouts are exhausted or 0 bouts = SERI)
+  let teamResultBanner = $state<TeamResultBannerPayload | null>(null);
+  let teamResultView = $state<TeamResultBannerPayload | null>(null);
 
   // Kata preparation countdown (35 s). The board counts down on its own from
   // the remaining time it is sent and only re-syncs when it drifts.
@@ -443,6 +447,13 @@
     return `${getHostBaseUrl()}/media/${clean}`;
   }
 
+  /** Avoid duplicate "TIM TEAM ..." when a team name already starts with TIM / TEAM */
+  function formatTeamTag(name: string): string {
+    const clean = name.trim();
+    if (!clean) return "";
+    return /^(tim|team)\b/i.test(clean) ? clean : `TIM ${clean}`;
+  }
+
   function runScoreboardTimerLoop() {
     if (!isTimerRunning) {
       timerTicker?.stop();
@@ -716,6 +727,16 @@
         winnerBanner = "";
       }
     }
+    if (data.teamResultBanner !== undefined) {
+      if (data.teamResultBanner && typeof data.teamResultBanner === "object") {
+        teamResultView = data.teamResultBanner as TeamResultBannerPayload;
+        teamResultBanner = data.teamResultBanner as TeamResultBannerPayload;
+      } else {
+        teamResultBanner = null;
+      }
+    } else if (isMatchChanged) {
+      teamResultBanner = null;
+    }
     if (data.isFinished !== undefined) isMatchFinished = !!data.isFinished;
     if (isInitialHydration || isMatchChanged || isMatchFinished) {
       suppressGapBuzzer = true;
@@ -890,7 +911,7 @@
     <div class="sb-details">
       {#if isTeamMatch && c.teamName}
         <div class="sb-status-strip">
-          <span class="sb-team-name-tag">TIM {c.teamName}</span>
+          <span class="sb-team-name-tag">{formatTeamTag(c.teamName)}</span>
         </div>
       {/if}
 
@@ -946,7 +967,99 @@
 <div class="sb-root">
   <!-- Header + arena; the winner banner covers this whole stage, never the footer -->
   <div class="sb-stage">
-  {#if winnerBanner}
+  {#if teamResultBanner && teamResultView}
+    {@const tr = teamResultView}
+    {#if tr.winner === "3"}
+      <!-- Kumite Beregu Draw (both wins & small scores tied, or 0 bouts) -->
+      <div class="sb-winner sb-winner-draw sb-winner-team" role="status" transition:wipe|global={{ from: "center", duration: 750 }}>
+        <div class="sb-winner-ribbon" in:fly|global={riseIn(0)} out:fade|global={{ duration: 180 }}>KUMITE BEREGU</div>
+        <div class="sb-draw-title" in:fly|global={riseIn(1)} out:fade|global={{ duration: 180 }}>SERI</div>
+        <div class="sb-team-reason-pill is-draw" in:fly|global={riseIn(1)} out:fade|global={{ duration: 180 }}>
+          {tr.reason === "no_bouts" ? "TIDAK ADA PARTAI" : "SKOR & SKOR KECIL IMBANG"}
+        </div>
+        <div class="sb-draw-names" in:fly|global={riseIn(2)} out:fade|global={{ duration: 180 }}>
+          <span class="sb-draw-chip aka">{tr.akaName || "TIM AKA"}</span>
+          <span class="sb-draw-score">{tr.akaWins} – {tr.aoWins}</span>
+          <span class="sb-draw-chip ao">{tr.aoName || "TIM AO"}</span>
+        </div>
+        {#if tr.totalBouts > 0}
+          <div class="sb-team-small-summary" in:fly|global={riseIn(2)} out:fade|global={{ duration: 180 }}>
+            SKOR KECIL · AKA {tr.akaPoints} – {tr.aoPoints} AO
+          </div>
+        {/if}
+        <div class="sb-winner-foot" in:fly|global={riseIn(3)} out:fade|global={{ duration: 180 }}>
+          {categoryName} · {matchRound} · {tr.totalBouts === 0 ? "0 PARTAI" : `${tr.finishedBouts}/${tr.totalBouts} PARTAI SELESAI`}
+        </div>
+      </div>
+    {:else}
+      {@const akaWon = tr.winner === "1"}
+      {@const winTeamName = akaWon ? tr.akaName : tr.aoName}
+      {@const winUtusan = akaWon ? tr.akaUtusan : tr.aoUtusan}
+      {@const winLogo = akaWon ? tr.akaLogo : tr.aoLogo}
+      {@const winWins = akaWon ? tr.akaWins : tr.aoWins}
+      {@const loseWins = akaWon ? tr.aoWins : tr.akaWins}
+      {@const winPts = akaWon ? tr.akaPoints : tr.aoPoints}
+      {@const losePts = akaWon ? tr.aoPoints : tr.akaPoints}
+      <div
+        class="sb-winner sb-winner-{akaWon ? 'aka' : 'ao'} sb-winner-team"
+        role="status"
+        transition:wipe|global={{ from: akaWon ? "top" : "bottom", duration: 750 }}
+      >
+        <div class="sb-winner-shine" aria-hidden="true"></div>
+
+        <div class="sb-winner-head" in:fly|global={riseIn(0)} out:fade|global={{ duration: 180 }}>
+          <span class="sb-winner-ribbon">
+            <svg class="sb-winner-trophy" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M10 2a1 1 0 011 1v1h3a1 1 0 011 1v2a3 3 0 01-3 3h-1.1a4.99 4.99 0 01-1.9 3.1V15h2a1 1 0 110 2H8a1 1 0 110-2h2v-1.9A4.99 4.99 0 018.1 10H7a3 3 0 01-3-3V5a1 1 0 011-1h3V3a1 1 0 011-1z" />
+            </svg>
+            PEMENANG KUMITE BEREGU
+          </span>
+          <span class="sb-winner-corner">{akaWon ? "AKA" : "AO"}</span>
+        </div>
+
+        {#if tr.reason === "small_score"}
+          <div class="sb-team-reason-pill" in:fly|global={riseIn(1)} out:fade|global={{ duration: 180 }}>
+            MENANG AKUMULASI SKOR KECIL
+          </div>
+        {/if}
+
+        <div class="sb-winner-body">
+          <div class="sb-winner-logo" in:fly|global={riseIn(1)} out:fade|global={{ duration: 180 }}>
+            <img
+              src={formatLogoUrl(winLogo)}
+              alt="Logo Tim {akaWon ? 'AKA' : 'AO'}"
+              onerror={(e) => { (e.currentTarget as HTMLImageElement).src = "/img/idn-flag.png"; }}
+            />
+          </div>
+
+          <div class="sb-winner-info" in:fly|global={riseIn(2)} out:fade|global={{ duration: 180 }}>
+            <div class="sb-winner-team">TIM PEMENANG</div>
+            <div class="sb-winner-name" use:fitTwoLines={winTeamName || (akaWon ? "TIM AKA" : "TIM AO")}>{winTeamName || (akaWon ? "TIM AKA" : "TIM AO")}</div>
+            {#if winUtusan && winUtusan.trim().toUpperCase() !== (winTeamName || "").trim().toUpperCase()}
+              <div class="sb-winner-club" use:fitText={winUtusan}>{winUtusan}</div>
+            {/if}
+          </div>
+
+          <div class="sb-winner-side" in:fly|global={riseIn(1)} out:fade|global={{ duration: 180 }}>
+            <div class="sb-winner-team-scores">
+              <div class="sb-winner-score" class:is-tied={winWins === loseWins}>
+                <span class="sb-winner-score-main">{winWins}</span>
+                <span class="sb-winner-score-sep">–</span>
+                <span class="sb-winner-score-other">{loseWins}</span>
+              </div>
+              <div class="sb-winner-small-score" class:is-decider={tr.reason === "small_score"}>
+                SKOR KECIL {winPts} – {losePts}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="sb-winner-foot" in:fly|global={riseIn(3)} out:fade|global={{ duration: 180 }}>
+          {categoryName} · {matchRound} · {tr.finishedBouts}/{tr.totalBouts} PARTAI SELESAI{tr.draws > 0 ? ` · ${tr.draws} HIKIWAKE` : ""}
+        </div>
+      </div>
+    {/if}
+  {:else if winnerBanner}
     {#if winnerView === "3"}
       <!-- Draw (hikiwake) -->
       <div class="sb-winner sb-winner-draw" role="status" transition:wipe|global={{ from: "center", duration: winnerInstant ? 0 : 750 }}>
@@ -1261,7 +1374,9 @@
         {#if isTeamMatch}
           <div class="sb-team-standings">
             <!-- AO left, AKA right: the operator's view of the tatami -->
-            <div class="sb-team-meta">BEREGU P{activeBoutRound}/{totalBouts} · POIN {teamAoPoints}–{teamAkaPoints}</div>
+            <div class="sb-team-meta" use:fitText={`${activeBoutRound}/${totalBouts}·${teamAoPoints}-${teamAkaPoints}`}>
+              {totalBouts === 0 ? "BEREGU · 0 PARTAI" : `BEREGU P${activeBoutRound}/${totalBouts} · POIN ${teamAoPoints}–${teamAkaPoints}`}
+            </div>
             <div class="sb-team-score-display">
               <span class="sb-team-num ao">{teamAoScore}</span>
               <span class="sb-team-num-dash">–</span>
@@ -1730,6 +1845,10 @@
 .sb-winner-score-main { font-size: 14cqh; color: var(--sb-white); }
 .sb-winner-score-sep { font-size: 5cqh; color: rgba(255, 255, 255, 0.5); }
 .sb-winner-score-other { font-size: 7cqh; color: rgba(255, 255, 255, 0.65); }
+.sb-winner-score.is-tied { align-items: center; }
+.sb-winner-score.is-tied .sb-winner-score-main,
+.sb-winner-score.is-tied .sb-winner-score-other { font-size: 10.5cqh; color: var(--sb-white); }
+.sb-winner-score.is-tied .sb-winner-score-sep { font-size: 6cqh; color: rgba(255, 255, 255, 0.65); }
 
 .sb-winner-foot {
   font-size: 4cqh;
@@ -1780,6 +1899,53 @@
   color: var(--sb-gold);
 }
 
+/* Dedicated Kumite Beregu Result Banner */
+.sb-winner-team {
+  z-index: 66;
+}
+.sb-team-reason-pill {
+  font-size: 4.4cqh;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1;
+  padding: 1.1cqh 2.8cqh;
+  border-radius: 999px;
+  background-color: rgba(0, 0, 0, 0.42);
+  border: 0.35cqh solid var(--sb-gold);
+  color: var(--sb-gold);
+}
+.sb-team-reason-pill.is-draw {
+  border-color: rgba(255, 255, 255, 0.35);
+  color: var(--sb-white);
+}
+.sb-winner-team-scores {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1.2cqh;
+}
+.sb-winner-small-score {
+  font-size: 4.2cqh;
+  font-weight: 700;
+  line-height: 1;
+  padding: 0.8cqh 1.8cqh;
+  border-radius: 1cqh;
+  background-color: rgba(0, 0, 0, 0.38);
+  color: rgba(255, 255, 255, 0.88);
+  white-space: nowrap;
+}
+.sb-winner-small-score.is-decider {
+  background-color: var(--sb-gold);
+  color: var(--sb-ink);
+}
+.sb-team-small-summary {
+  font-size: 5cqh;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.06em;
+  color: var(--sb-gold);
+}
+
 /* ==================== HEADER ==================== */
 .sb-header {
   height: 6cqh;
@@ -1806,14 +1972,27 @@
 .sb-header-center {
   flex: 1;
   min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   overflow: hidden;
   white-space: nowrap;
-  text-overflow: ellipsis;
   font-size: 3.6cqh;
   font-weight: 500;
   line-height: 1;
-  text-align: center;
   text-transform: uppercase;
+}
+
+.sb-header-cat {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sb-header-round,
+.sb-header-partai,
+.sb-header-sep {
+  flex-shrink: 0;
 }
 
 .sb-header-round {
@@ -2232,21 +2411,21 @@
 .sb-team-standings {
   display: flex;
   flex-direction: column;
-  align-items: stretch;
+  align-items: flex-end;
   gap: 0.8cqh;
   min-width: 0;
+  max-width: 100%;
 }
 
 .sb-team-meta {
   font-family: var(--sb-display);
-  font-size: 3.2cqh;
+  font-size: 2.9cqh;
   font-weight: 700;
   line-height: 1;
   color: var(--sb-gold);
-  text-align: center;
+  text-align: right;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  max-width: 100%;
 }
 
 .sb-team-score-display {

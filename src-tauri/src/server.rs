@@ -484,8 +484,8 @@ async fn handle_socket(
             Some(c) => Some(c),
             None => {
                 let db = state.db_snapshot().await;
-                if let Ok(Some(m)) = db.get_tatami_current_match(tatami_pk as i32, None).await {
-                    let live = build_live_state_from_match(tatami_pk, &m);
+                if let Ok(Some((m, is_team, bout_round, total_bouts))) = db.get_tatami_live_bout(tatami_pk as i32, None).await {
+                    let live = build_live_state_from_bout(tatami_pk, &m, is_team, bout_round, total_bouts);
                     drop(db);
                     let mut cache = state.live_tatami_cache.lock().await;
                     cache.insert(tatami_pk, live.clone());
@@ -539,8 +539,8 @@ async fn handle_socket(
                                     Some(c) => Some(c),
                                     None => {
                                         let db = state.db_snapshot().await;
-                                        if let Ok(Some(m)) = db.get_tatami_current_match(req_tatami as i32, None).await {
-                                            let live = build_live_state_from_match(req_tatami, &m);
+                                        if let Ok(Some((m, is_team, bout_round, total_bouts))) = db.get_tatami_live_bout(req_tatami as i32, None).await {
+                                            let live = build_live_state_from_bout(req_tatami, &m, is_team, bout_round, total_bouts);
                                             drop(db);
                                             let mut cache = cache_arc.lock().await;
                                             cache.insert(req_tatami, live.clone());
@@ -566,16 +566,33 @@ async fn handle_socket(
                                 if !send_ws_text_timeout(&mut socket, text).await {
                                     break;
                                 }
+                                // Also ask the active control panel (host or LAN operator) to push its
+                                // authoritative state (open VR challenges, live card status, stick monitor).
+                                if req_tatami > 0 {
+                                    let fwd = ArenaMessage {
+                                        tatami_pk: req_tatami,
+                                        channel: channel.clone(),
+                                        payload: parsed.clone(),
+                                    };
+                                    let _ = state.broadcast_tx.send(fwd.clone());
+                                    if !from_host_ui {
+                                        if let Some(app) = &state.app_handle {
+                                            let _ = app.emit("tatami_remote_input", &fwd);
+                                        }
+                                    }
+                                }
                                 continue;
                             }
 
                             // Cache live state sequentially (so rapid updates cannot reorder).
+                            // Never cache close-only stubs (which lack vrEnabled / aka / ao).
                             if msg_type.as_deref() == Some("tatami_live_state") {
                                 let data_payload = parsed.get("payload").unwrap_or(&parsed);
                                 if let Some(t_num) = data_payload.get("tatami").and_then(|v| v.as_i64()) {
                                     let reset_cache = data_payload.get("resetCache").and_then(|v| v.as_bool()).unwrap_or(false);
+                                    let is_closed = data_payload.get("isClosed").and_then(|v| v.as_bool()).unwrap_or(false);
                                     let mut cache = state.live_tatami_cache.lock().await;
-                                    if reset_cache {
+                                    if reset_cache || is_closed {
                                         cache.remove(&t_num);
                                     } else {
                                         cache.insert(t_num, data_payload.clone());
@@ -1323,19 +1340,13 @@ pub struct SaveKopSuratHttpInput {
     pub logo: Option<String>,
 }
 
-async fn invalidate_cache_for_tatami(state: &AppState, tatami: i64) {
-    if tatami > 0 {
-        state.live_tatami_cache.lock().await.remove(&tatami);
-    }
-}
-
 async fn invalidate_cache_for_match(state: &AppState, pool_opt: Option<&sqlx::Pool<sqlx::Sqlite>>, match_id: i64) {
     if match_id <= 0 {
         return;
     }
     let Some(pool) = pool_opt else { return };
-    if let Ok(Some(tatami_num)) = sqlx::query_scalar::<_, i64>(
-        "SELECT COALESCE(t.tatami_number, d.assigned_tatami_id)
+    if let Ok(Some((tatami_num, is_team_child))) = sqlx::query_as::<_, (i64, bool)>(
+        "SELECT COALESCE(t.tatami_number, d.assigned_tatami_id, 0), COALESCE(d.team, 0)
          FROM backend_detailbagan d
          LEFT JOIN backend_tatami t ON t.id = d.assigned_tatami_id
          WHERE d.id = ?"
@@ -1344,7 +1355,9 @@ async fn invalidate_cache_for_match(state: &AppState, pool_opt: Option<&sqlx::Po
     .fetch_optional(pool)
     .await
     {
-        if tatami_num > 0 {
+        // Team child bouts keep the Control Panel open and transition straight to the next bout;
+        // clearing the cache mid-transition would leave Coach VR / Wasit VR on a cold DB fallback.
+        if tatami_num > 0 && !is_team_child {
             state.live_tatami_cache.lock().await.remove(&tatami_num);
         }
     }
@@ -2245,7 +2258,19 @@ async fn dispatch_command_api(
                 drop(db);
                 match res {
                     Ok(_) => {
-                        invalidate_cache_for_tatami(&state, tatami as i64).await;
+                        // Only drop cache if it holds a different bout (never wipe a full live state
+                        // that the operator's Control Panel already pushed for this same matchId).
+                        {
+                            let mut cache = state.live_tatami_cache.lock().await;
+                            let same_match = cache
+                                .get(&(tatami as i64))
+                                .and_then(|v| v.get("matchId"))
+                                .and_then(|v| v.as_i64())
+                                == Some(match_id);
+                            if !same_match {
+                                cache.remove(&(tatami as i64));
+                            }
+                        }
                         // Send the "match running" status now, not on the next 12 s worker tick.
                         perform_match_save_effects(&state, pool_opt, db_path_opt).await;
                         (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": null }))).into_response()
@@ -3135,6 +3160,25 @@ async fn dispatch_command_api(
                     });
                     (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response()
                 },
+                Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
+            }
+        },
+        "record_stick_event" => {
+            let src = payload.get("input").filter(|v| v.is_object()).unwrap_or(&payload);
+            match serde_json::from_value::<StickLogInput>(src.clone()) {
+                Ok(input) => match db.record_stick_event(input).await {
+                    Ok(id) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": id }))).into_response(),
+                    Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
+                },
+                Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "status": "error", "message": format!("Data stick log tidak valid: {}", e) }))).into_response(),
+            }
+        },
+        "get_stick_logs" => {
+            let m_id = get_i64_val(&payload, &["matchId", "match_id"]);
+            let t_num = get_i32_val(&payload, &["tatamiNumber", "tatami_number", "tatami"]);
+            let limit = get_i64_val(&payload, &["limit"]);
+            match db.get_stick_logs(m_id, t_num, limit).await {
+                Ok(rows) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": rows }))).into_response(),
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
             }
         },
@@ -4047,6 +4091,23 @@ pub async fn announce_database_switched(
 }
 
 pub fn build_live_state_from_match(tatami_num: i64, m: &crate::models::EnrichedDetailBagan) -> serde_json::Value {
+    build_live_state_from_bout(tatami_num, m, false, 1, 0)
+}
+
+pub fn build_live_state_from_bout(
+    tatami_num: i64,
+    m: &crate::models::EnrichedDetailBagan,
+    is_team_match: bool,
+    active_bout_round: i32,
+    total_bouts: usize,
+) -> serde_json::Value {
+    let is_kata = m.tipe_tanding.as_deref().map(str::trim) == Some("1")
+        || m.kata1.is_some()
+        || m.kata2.is_some()
+        || is_kata_name(m.nama_bagan.as_deref());
+    let vr_enabled = m.has_vr && !is_kata;
+    let aka_score = m.score1.as_deref().and_then(|s| s.trim().parse::<i32>().ok()).unwrap_or(0);
+    let ao_score = m.score2.as_deref().and_then(|s| s.trim().parse::<i32>().ok()).unwrap_or(0);
     serde_json::json!({
         "tatami": tatami_num,
         "matchId": m.id,
@@ -4056,33 +4117,38 @@ pub fn build_live_state_from_match(tatami_num: i64, m: &crate::models::EnrichedD
         "matchNumber": m.urutan.unwrap_or(1),
         // Kata by its category, like the frontend's isKataCategory: a kata bout whose kata is
         // not chosen yet is still kata (tablets otherwise show "Partai Ini Adalah Kumite").
-        "isKata": m.kata1.is_some() || m.kata2.is_some() || is_kata_name(m.nama_bagan.as_deref()),
-        "isFinished": m.selesai,
+        "isKata": is_kata,
+        "vrEnabled": vr_enabled,
         "aka": {
             "name": m.atlet1_nama.as_deref().unwrap_or("Sudut Merah"),
             "contingent": m.atlet1_kontingen.as_deref().unwrap_or("-"),
             "kataName": m.kata1.as_deref().unwrap_or(""),
-            "totalPoints": 0,
+            "totalPoints": aka_score,
             "judgeScores": ["", "", "", "", ""],
-            "score": 0,
-            "senshu": false,
+            "score": aka_score,
+            "senshu": m.senshu.as_deref() == Some("1"),
             "penalties": { "c1": false, "c2": false, "c3": false, "hc": false, "h": false },
-            "vr": false,
+            // In live state, vr = true means card used (hangus); DB vr1 = true means card held.
+            "vr": vr_enabled && !m.vr1,
             "logo": m.atlet1_logo
         },
         "ao": {
             "name": m.atlet2_nama.as_deref().unwrap_or("Sudut Biru"),
             "contingent": m.atlet2_kontingen.as_deref().unwrap_or("-"),
             "kataName": m.kata2.as_deref().unwrap_or(""),
-            "totalPoints": 0,
+            "totalPoints": ao_score,
             "judgeScores": ["", "", "", "", ""],
-            "score": 0,
-            "senshu": false,
+            "score": ao_score,
+            "senshu": m.senshu.as_deref() == Some("2"),
             "penalties": { "c1": false, "c2": false, "c3": false, "hc": false, "h": false },
-            "vr": false,
+            "vr": vr_enabled && !m.vr2,
             "logo": m.atlet2_logo
         },
-        "winner": "",
+        "vrChallenges": { "aka": null, "ao": null },
+        "isTeamMatch": is_team_match,
+        "activeBoutRound": active_bout_round,
+        "totalBouts": total_bouts,
+        "winner": m.pemenang.as_deref().unwrap_or(""),
         "isFinished": m.selesai,
         "isClosed": false,
         "isTimerRunning": false
@@ -4105,11 +4171,11 @@ async fn tatami_live_state_api(
         }))).into_response();
     }
 
-    // Fallback: Query active match from database
+    // Fallback: Query active match (or active child bout for team kumite) from database
     let db = state.db_snapshot().await;
-    match db.get_tatami_current_match(tatami_num as i32, None).await {
-        Ok(Some(m)) => {
-            let live = build_live_state_from_match(tatami_num, &m);
+    match db.get_tatami_live_bout(tatami_num as i32, None).await {
+        Ok(Some((m, is_team, bout_round, total_bouts))) => {
+            let live = build_live_state_from_bout(tatami_num, &m, is_team, bout_round, total_bouts);
             drop(db);
             let mut cache = state.live_tatami_cache.lock().await;
             cache.insert(tatami_num, live.clone());

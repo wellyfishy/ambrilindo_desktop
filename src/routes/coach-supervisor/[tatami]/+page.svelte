@@ -134,7 +134,7 @@
       <div class="min-w-0">
         <div class="text-[11px] font-bold uppercase tracking-wider text-zinc-400">Video Review · Pelatih</div>
         <div class="text-xs font-black text-white uppercase truncate">
-          {view.category || "Menunggu data partai…"}{view.round ? ` · ${view.round}` : ""}{view.matchNumber ? ` · Partai ${view.matchNumber}` : ""}
+          {view.category || "Menunggu data partai…"}{view.round ? ` · ${view.round}` : ""}{view.isTeamMatch && view.totalBouts > 0 ? ` · Beregu P${view.activeBoutRound}/${view.totalBouts}` : view.matchNumber ? ` · Partai ${view.matchNumber}` : ""}
         </div>
       </div>
     </div>
@@ -153,6 +153,9 @@
         <span class="w-2 h-2 rounded-full {status === 'live' ? 'bg-emerald-400' : status === 'offline' ? 'bg-rose-500' : 'bg-amber-400 animate-pulse'}"></span>
         {status === "live" ? "ONLINE" : status === "offline" ? "OFFLINE" : "MENYAMBUNG ULANG…"}
       </span>
+      <button type="button" onclick={() => link?.refresh()} class="w-8 h-8 rounded-lg border border-white/10 text-zinc-400 hover:text-white flex items-center justify-center" title="Sinkronkan ulang dengan Control Panel" aria-label="Sinkronkan ulang">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+      </button>
       <button type="button" onclick={toggleFullscreen} class="w-8 h-8 rounded-lg border border-white/10 text-zinc-400 hover:text-white flex items-center justify-center" aria-label="Layar penuh">
         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4"/></svg>
       </button>
