@@ -950,7 +950,6 @@
 
     <div
       class="sb-score-box"
-      class:is-leading={scoreVisible && c.score > c.otherScore}
       class:is-gap-win={gapWinner === c.side}
     >
       {#if !isKata && c.senshu}
@@ -2245,7 +2244,7 @@
   align-self: stretch;
   min-width: 36cqh;
   background-color: rgba(0, 0, 0, 0.55);
-  border: 0.5cqh solid transparent;
+  border: 0.5cqh solid rgba(255, 255, 255, 0.9);
   border-radius: 1.6cqh;
   display: flex;
   align-items: center;
@@ -2253,10 +2252,6 @@
   padding: 0 2.4cqh;
   /* clips the senshu corner tag to the rounded corner */
   overflow: hidden;
-}
-
-.sb-score-box.is-leading {
-  border-color: rgba(255, 255, 255, 0.9);
 }
 
 /* 8-point lead: the winner's number blinks hard until the bout changes */

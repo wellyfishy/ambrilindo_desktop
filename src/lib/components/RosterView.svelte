@@ -97,7 +97,7 @@
     }
     for (const path of needed) {
       if (logoMap[path]) continue;
-      if (path.startsWith("http://") || path.startsWith("https://") || path.startsWith("data:")) {
+      if (path.startsWith("http://") || path.startsWith("https://") || path.startsWith("data:") || path.startsWith("/img/")) {
         logoMap[path] = path;
         continue;
       }

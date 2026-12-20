@@ -58,7 +58,7 @@
   let rosterKopLogo = $derived.by(() => {
     const path = timetable?.kop_surat?.logo;
     if (!path) return null;
-    return logoMap[path] || (path.startsWith("data:") || path.startsWith("http") ? path : null);
+    return logoMap[path] || (path.startsWith("data:") || path.startsWith("http") || path.startsWith("/img/") ? path : null);
   });
   let selectedGroup = $derived(
     rosterSelection
@@ -181,7 +181,8 @@
     if (cover.logoMode === "none") return null;
     if (cover.logoMode === "custom") return cover.customLogo;
     const path = bookletData?.event_info?.logo;
-    return path ? logoMap[path] || null : null;
+    if (!path) return null;
+    return logoMap[path] || (path.startsWith("data:") || path.startsWith("http") || path.startsWith("/img/") ? path : null);
   });
 
   let topKontingen = $derived(bookletData?.standings_kontingen?.[0]);
@@ -380,7 +381,13 @@ $effect(() => {
       if (name === undefined) {
         name = "";
         if (src.startsWith("data:")) {
-          const ext = src.startsWith("data:image/jpeg") ? "jpg" : src.startsWith("data:image/svg") ? "svg" : "png";
+          const ext = src.startsWith("data:image/jpeg")
+            ? "jpg"
+            : src.startsWith("data:image/svg")
+            ? "svg"
+            : src.startsWith("data:image/webp")
+            ? "webp"
+            : "png";
           name = `img_${nameBySrc.size}.${ext}`;
           assets[name] = src;
         } else if (ctx && orig.naturalWidth > 0 && orig.naturalHeight > 0) {

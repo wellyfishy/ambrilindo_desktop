@@ -1,10 +1,19 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { invoke, withHostParam } from "$lib/api_client";
   import { listen } from "@tauri-apps/api/event";
-  import type { ActiveChannel, AppMode, BaganItem, EventItem, FestivalFormat, FestivalFormatInfo, TatamiItem } from "$lib/types";
-  import { initLiveSync, getLiveTatamisForBagan, runningTatamis, subscribeLiveSync } from "$lib/liveSync";
+  import type { ActiveChannel, AppMode, BaganItem, BracketGroup, EventItem, FestivalFormat, FestivalFormatInfo, TatamiItem } from "$lib/types";
+  import { initLiveSync, getLiveTatamisForBagan, runningTatamis, subscribeBracketUpdates, subscribeLiveSync } from "$lib/liveSync";
+  import {
+    extractDayOptions,
+    extractTatamiOptions,
+    filterBagansBySchedule,
+    resolveDefaultBaganFilter,
+    type DayFilterValue,
+    type TatamiFilterValue,
+  } from "$lib/baganFilter";
   import { hasModule } from "$lib/license.svelte";
+  import BaganCompletionRing from "$lib/components/BaganCompletionRing.svelte";
 
   interface MonitorOption {
     id: number;
@@ -38,12 +47,15 @@
     events?: EventItem[];
     onSelectEvent?: (eventId: number) => void;
     onAddEvent?: () => void;
+    /** Optional preloaded schedule groups (when omitted, loaded via get_bracket_groups). */
+    bracketGroups?: BracketGroup[];
   }
 
   let {
     events = [],
     onSelectEvent,
     onAddEvent,
+    bracketGroups: bracketGroupsProp = undefined,
     activeChannel,
     mode,
     activeEvent,
@@ -278,10 +290,23 @@
     const unsubLive = subscribeLiveSync(() => {
       liveSyncVersion++;
     });
+    const unsubBracket = subscribeBracketUpdates(() => {
+      if (bracketGroupsProp === undefined && activeEvent?.id) {
+        void loadBracketGroups(activeEvent.id, false);
+      }
+    });
+    const onTimetableUpdated = () => {
+      if (bracketGroupsProp === undefined && activeEvent?.id) {
+        void loadBracketGroups(activeEvent.id, false);
+      }
+    };
+    window.addEventListener("ambrilindo:timetable_updated", onTimetableUpdated);
 
     return () => {
       if (unlisten) unlisten();
       unsubLive();
+      unsubBracket();
+      window.removeEventListener("ambrilindo:timetable_updated", onTimetableUpdated);
       if (closeMenuTimer) clearTimeout(closeMenuTimer);
     };
   });
@@ -331,6 +356,138 @@
     window.addEventListener("mouseup", onMouseUp);
   }
 
+  // --- Schedule-based Day & Tatami filter for bagans ---
+  let loadedBracketGroups = $state<BracketGroup[]>([]);
+  let effectiveBracketGroups = $derived(bracketGroupsProp ?? loadedBracketGroups);
+
+  let selectedDayId = $state<DayFilterValue>("all");
+  let selectedTatami = $state<TatamiFilterValue>("all");
+
+  let dayOptions = $derived(extractDayOptions(effectiveBracketGroups));
+  let tatamiOptions = $derived(extractTatamiOptions(effectiveBracketGroups));
+  let hasScheduleFilter = $derived(dayOptions.length > 0 || tatamiOptions.length > 0);
+  let isScheduleFilterActive = $derived(selectedDayId !== "all" || selectedTatami !== "all");
+
+  let activeFilterSummary = $derived.by(() => {
+    const parts: string[] = [];
+    if (selectedDayId !== "all") {
+      const d = dayOptions.find((x) => x.dayId === selectedDayId);
+      parts.push(d ? d.label : "Hari terpilih");
+    }
+    if (selectedTatami !== "all") {
+      parts.push(`Tatami ${selectedTatami}`);
+    }
+    return parts.join(" · ");
+  });
+
+  function resetScheduleFilter() {
+    selectedDayId = "all";
+    selectedTatami = "all";
+  }
+
+  let scheduleLoadSeq = 0;
+  let defaultsAppliedForEventId: number | null = null;
+  let defaultsHadGroups = false;
+  let lastSeenRole: string | null = null;
+
+  function applySmartDefaults(groups: BracketGroup[], role: string) {
+    const defaults = resolveDefaultBaganFilter(groups, { activeRole: role });
+    selectedDayId = defaults.dayId;
+    selectedTatami = defaults.tatami;
+  }
+
+  async function loadBracketGroups(eventId: number, resetDefaults: boolean) {
+    const seq = ++scheduleLoadSeq;
+    try {
+      const groups = await invoke<BracketGroup[]>("get_bracket_groups", { eventId });
+      if (seq !== scheduleLoadSeq || activeEvent?.id !== eventId) return;
+      const nextGroups = groups || [];
+      const hadNone = loadedBracketGroups.length === 0;
+      loadedBracketGroups = nextGroups;
+      if (resetDefaults || (hadNone && nextGroups.length > 0)) {
+        applySmartDefaults(nextGroups, activeRole);
+        defaultsAppliedForEventId = eventId;
+        defaultsHadGroups = nextGroups.length > 0;
+        lastSeenRole = activeRole;
+      } else {
+        const validDays = extractDayOptions(nextGroups);
+        const validTatamis = extractTatamiOptions(nextGroups);
+        if (selectedDayId !== "all" && !validDays.some((d) => d.dayId === selectedDayId)) {
+          selectedDayId = "all";
+        }
+        if (selectedTatami !== "all" && !validTatamis.some((t) => t.tatamiNumber === selectedTatami)) {
+          selectedTatami = "all";
+        }
+      }
+    } catch (err) {
+      console.warn("Gagal memuat jadwal bagan:", err);
+      if (seq === scheduleLoadSeq && activeEvent?.id === eventId) {
+        loadedBracketGroups = [];
+        if (resetDefaults) {
+          selectedDayId = "all";
+          selectedTatami = "all";
+        }
+      }
+    }
+  }
+
+  // Load schedule groups when event changes (or sync defaults when external bracketGroups prop arrives)
+  $effect(() => {
+    const evId = activeEvent?.id ?? null;
+    const propGroups = bracketGroupsProp;
+    untrack(() => {
+      if (propGroups !== undefined) {
+        const isNewEvent = defaultsAppliedForEventId !== evId;
+        const firstPopulated = !defaultsHadGroups && propGroups.length > 0;
+        if (isNewEvent || firstPopulated) {
+          applySmartDefaults(propGroups, activeRole);
+          defaultsAppliedForEventId = evId;
+          defaultsHadGroups = propGroups.length > 0;
+          lastSeenRole = activeRole;
+        }
+        return;
+      }
+      if (!evId) {
+        loadedBracketGroups = [];
+        selectedDayId = "all";
+        selectedTatami = "all";
+        defaultsAppliedForEventId = null;
+        defaultsHadGroups = false;
+        return;
+      }
+      const isNewEvent = defaultsAppliedForEventId !== evId;
+      void loadBracketGroups(evId, isNewEvent);
+    });
+  });
+
+  // Refresh schedule silently when brackets are drawn/removed on the active event
+  $effect(() => {
+    const evId = activeEvent?.id ?? null;
+    const count = bagans.length;
+    if (bracketGroupsProp !== undefined || !evId || count === 0) return;
+    untrack(() => {
+      if (defaultsAppliedForEventId === evId) {
+        void loadBracketGroups(evId, false);
+      }
+    });
+  });
+
+  // Adapt Tatami filter automatically when operator switches role (Admin Utama <-> Admin Tatami N)
+  $effect(() => {
+    const role = activeRole;
+    untrack(() => {
+      if (lastSeenRole === null) {
+        lastSeenRole = role;
+        return;
+      }
+      if (role !== lastSeenRole) {
+        lastSeenRole = role;
+        const defaults = resolveDefaultBaganFilter(effectiveBracketGroups, { activeRole: role });
+        selectedTatami = defaults.tatami;
+      }
+    });
+  });
+
   // Separate Open / Prestasi bagans and Festival bagans
   let openBagans = $derived(
     bagans.filter(
@@ -344,8 +501,12 @@
     )
   );
 
+  let scheduleOpenBagans = $derived(
+    filterBagansBySchedule(openBagans, effectiveBracketGroups, selectedDayId, selectedTatami)
+  );
+
   let filteredOpenBagans = $derived(
-    openBagans.filter(
+    scheduleOpenBagans.filter(
       (b) =>
         (b.nama_bagan || "").toLowerCase().includes(searchBagan.toLowerCase()) ||
         (b.kode || "").toLowerCase().includes(searchBagan.toLowerCase())
@@ -355,8 +516,12 @@
   let collapseFestival = $state(false);
   let searchFestival = $state("");
 
+  let scheduleFestivalBagans = $derived(
+    filterBagansBySchedule(festivalBagans, effectiveBracketGroups, selectedDayId, selectedTatami)
+  );
+
   let filteredFestivalBagans = $derived(
-    festivalBagans.filter(
+    scheduleFestivalBagans.filter(
       (b) =>
         (b.nama_bagan || "").toLowerCase().includes(searchFestival.toLowerCase()) ||
         (b.kode || "").toLowerCase().includes(searchFestival.toLowerCase())
@@ -370,6 +535,39 @@
     }
     return "Admin Utama";
   });
+
+  type BaganProgressStatus = "idle" | "running" | "done";
+
+  function baganProgressStatus(
+    finished: number,
+    total: number,
+    hasPodium: boolean,
+    hasRunningTatami: boolean
+  ): BaganProgressStatus {
+    if ((total > 0 && finished >= total) || (total === 0 && hasPodium)) {
+      return "done";
+    }
+    if (finished > 0 || hasRunningTatami) {
+      return "running";
+    }
+    return "idle";
+  }
+
+  function baganRowClasses(status: BaganProgressStatus, isActive: boolean): string {
+    if (status === "done") {
+      return isActive
+        ? "bg-emerald-500/[0.22] border-emerald-400/60 shadow-sm ring-1 ring-emerald-400/25"
+        : "bg-emerald-500/[0.10] border-emerald-500/[0.18] hover:bg-emerald-500/[0.16] hover:border-emerald-500/[0.30]";
+    }
+    if (status === "running") {
+      return isActive
+        ? "bg-amber-500/[0.24] border-amber-400/60 shadow-sm ring-1 ring-amber-400/25"
+        : "bg-amber-500/[0.11] border-amber-500/[0.20] hover:bg-amber-500/[0.18] hover:border-amber-500/[0.32]";
+    }
+    return isActive
+      ? "bg-red-500/[0.22] border-red-400/60 shadow-sm ring-1 ring-red-400/25"
+      : "bg-red-500/[0.10] border-red-500/[0.18] hover:bg-red-500/[0.16] hover:border-red-500/[0.30]";
+  }
 </script>
 
 <!-- The role menu says "ESC untuk tutup"; make it true (also closes the scoreboard flyout). -->
@@ -704,18 +902,20 @@
 
     <!-- Group 4: Bagan Kategori ({openBagans.length}) -->
     <div>
-      <div class="flex items-center justify-between gap-2 px-2.5 py-1">
+      <div class="flex items-center justify-between gap-1.5 px-1 py-1">
         <button
           type="button"
           onclick={() => (collapseBagan = !collapseBagan)}
           aria-expanded={!collapseBagan}
-          class="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-500 hover:text-zinc-300 transition rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+          class="flex items-center gap-1 text-[11px] font-semibold text-zinc-500 hover:text-zinc-300 transition rounded-md min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
         >
-          <span>Bagan ({openBagans.length})</span>
-          <svg class="w-3.5 h-3.5 transition-transform {collapseBagan ? '-rotate-90' : ''}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" /></svg>
+          <span class="whitespace-nowrap">
+            Bagan ({isScheduleFilterActive ? `${filteredOpenBagans.length}/${openBagans.length}` : openBagans.length})
+          </span>
+          <svg class="w-3.5 h-3.5 shrink-0 transition-transform {collapseBagan ? '-rotate-90' : ''}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" /></svg>
         </button>
 
-        <div class="flex items-center gap-1">
+        <div class="flex items-center gap-1 shrink-0">
         <button
           type="button"
           onclick={(e) => {
@@ -723,9 +923,9 @@
             onOpenManualDrawing?.();
           }}
           title="Buat bagan prestasi dengan menempatkan atlet sendiri"
-          class="h-7 px-2 rounded-lg text-[11px] font-semibold text-zinc-200 hover:text-white hover:bg-white/[0.06] border border-white/[0.14] transition flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+          class="h-6.5 px-1.5 rounded-md text-[10.5px] font-semibold text-zinc-200 hover:text-white hover:bg-white/[0.06] border border-white/[0.14] transition flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
         >
-          <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h6v4H4zM4 14h6v4H4zM10 8h4v8h-4M14 12h6" /></svg>
+          <svg class="w-3 h-3 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h6v4H4zM4 14h6v4H4zM10 8h4v8h-4M14 12h6" /></svg>
           <span>Manual</span>
         </button>
         <button
@@ -735,12 +935,12 @@
             onOpenDrawingModal?.();
           }}
           title="Drawing bagan prestasi otomatis"
-          class="h-7 px-2 rounded-lg text-[11px] font-semibold text-amber-300 hover:text-amber-200 hover:bg-amber-400/10 border border-amber-500/25 transition flex items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/50"
+          class="h-6.5 px-1.5 rounded-md text-[10.5px] font-semibold text-amber-300 hover:text-amber-200 hover:bg-amber-400/10 border border-amber-500/25 transition flex items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/50"
         >
           {#if !hasModule("drawing")}
-            <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-label="Terkunci"><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 018 0v4" /></svg>
+            <svg class="w-3 h-3 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-label="Terkunci"><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 018 0v4" /></svg>
           {:else}
-            <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14" /></svg>
+            <svg class="w-3 h-3 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14" /></svg>
           {/if}
           <span>Drawing</span>
         </button>
@@ -749,48 +949,130 @@
 
       {#if !collapseBagan}
         {#if openBagans.length > 5}
-          <div class="px-2 my-1">
+          <div class="mt-1.5">
             <input
               type="text"
               bind:value={searchBagan}
               placeholder="Cari bagan atau kode"
               aria-label="Cari bagan"
-              class="w-full bg-black/40 text-zinc-200 text-[13px] px-2.5 py-1.5 rounded-lg border border-white/[0.08] focus:border-white/[0.3] outline-none select-text"
+              class="w-full bg-black/40 text-zinc-200 text-[12.5px] px-2.5 py-1.5 rounded-lg border border-white/[0.08] focus:border-white/[0.3] outline-none select-text"
             />
           </div>
         {/if}
 
-        <div class="mt-1 space-y-0.5">
+        {#if hasScheduleFilter}
+          <div class="mt-1.5 p-2 rounded-lg bg-black/30 border border-white/[0.08] space-y-1.5">
+            {#if dayOptions.length > 0}
+              <div class="flex items-start gap-1.5">
+                <span class="text-[10px] font-medium text-zinc-500 w-[34px] shrink-0 pt-[3px]">Hari</span>
+                <div class="flex items-center flex-wrap gap-1 flex-1 min-w-0">
+                  <button
+                    type="button"
+                    onclick={() => (selectedDayId = "all")}
+                    class="px-1.5 py-0.5 rounded-md text-[10px] leading-tight transition cursor-pointer {selectedDayId === 'all'
+                      ? 'bg-white text-black font-bold border border-transparent'
+                      : 'bg-white/[0.04] text-zinc-400 hover:text-white hover:bg-white/[0.09] border border-white/[0.06]'}"
+                  >
+                    All
+                  </button>
+                  {#each dayOptions as d (d.dayId)}
+                    <button
+                      type="button"
+                      onclick={() => (selectedDayId = d.dayId)}
+                      title={d.date ? `${d.label} (${d.date}${d.isToday ? ' · Hari ini' : ''})` : d.label}
+                      class="px-1.5 py-0.5 rounded-md text-[10px] leading-tight transition cursor-pointer inline-flex items-center gap-1 {selectedDayId === d.dayId
+                        ? 'bg-white text-black font-bold border border-transparent'
+                        : 'bg-white/[0.04] text-zinc-400 hover:text-white hover:bg-white/[0.09] border border-white/[0.06]'}"
+                    >
+                      <span>{d.label}</span>
+                      {#if d.isToday}
+                        <span
+                          class="w-1.5 h-1.5 rounded-full {selectedDayId === d.dayId ? 'bg-emerald-600' : 'bg-emerald-400'}"
+                          aria-label="Hari ini"
+                        ></span>
+                      {/if}
+                    </button>
+                  {/each}
+                </div>
+              </div>
+            {/if}
+
+            {#if tatamiOptions.length > 0}
+              <div class="flex items-start gap-1.5">
+                <span class="text-[10px] font-medium text-zinc-500 w-[34px] shrink-0 pt-[3px]">Tatami</span>
+                <div class="flex items-center flex-wrap gap-1 flex-1 min-w-0">
+                  <button
+                    type="button"
+                    onclick={() => (selectedTatami = "all")}
+                    class="px-1.5 py-0.5 rounded-md text-[10px] leading-tight transition cursor-pointer {selectedTatami === 'all'
+                      ? 'bg-white text-black font-bold border border-transparent'
+                      : 'bg-white/[0.04] text-zinc-400 hover:text-white hover:bg-white/[0.09] border border-white/[0.06]'}"
+                  >
+                    All
+                  </button>
+                  {#each tatamiOptions as t (t.tatamiNumber)}
+                    <button
+                      type="button"
+                      onclick={() => (selectedTatami = t.tatamiNumber)}
+                      title={t.label}
+                      class="px-1.5 py-0.5 rounded-md text-[10px] leading-tight font-mono transition cursor-pointer {selectedTatami === t.tatamiNumber
+                        ? 'bg-white text-black font-bold border border-transparent'
+                        : 'bg-white/[0.04] text-zinc-400 hover:text-white hover:bg-white/[0.09] border border-white/[0.06]'}"
+                    >
+                      {t.shortLabel}
+                    </button>
+                  {/each}
+                </div>
+              </div>
+            {/if}
+          </div>
+        {/if}
+
+        <div class="mt-1.5 space-y-1">
           {#if filteredOpenBagans.length > 0}
             {#each filteredOpenBagans as bagan}
               {@const isKata = String(bagan.tipe_tanding) === '1'}
               {@const isActive = activeChannel.type === 'bagan' && activeChannel.id === bagan.id}
               {@const baganCode = bagan.kode || String(bagan.id).padStart(3, '0')}
               {@const runningTatamis = liveSyncVersion >= 0 ? getLiveTatamisForBagan(bagan.id, tatamis) : []}
+              {@const totalMatches = bagan.total_matches ?? 0}
+              {@const finishedMatches = bagan.finished_matches ?? 0}
+              {@const hasPodium = !!(bagan.juara_1_id || bagan.juara_3a_id || bagan.juara_3b_id)}
+              {@const progressStatus = baganProgressStatus(finishedMatches, totalMatches, hasPodium, runningTatamis.length > 0)}
+              {@const progressHint = totalMatches > 0 ? ` — ${finishedMatches}/${totalMatches} partai selesai` : (hasPodium ? ' — Selesai' : '')}
               <button
                 onclick={() =>
                   onSelectChannel({
                     type: "bagan",
                     id: bagan.id,
                     name: bagan.nama_bagan || `bagan-${bagan.id}`,
-                    subtitle: `Bagan [${baganCode}]: ${bagan.nama_bagan || ''}`,
+                    subtitle: `Bagan [${baganCode}]`,
                   })}
-                title={`[${baganCode}] ${bagan.nama_bagan || `bagan-${bagan.id}`}`}
-                class="w-full flex items-start space-x-2 px-2.5 py-1.5 rounded-lg text-[13px] font-medium transition text-left group {isActive ? (isKata ? 'bg-sky-500/10 text-sky-200 font-semibold border border-sky-500/20 shadow-sm' : 'bg-amber-500/10 text-amber-200 font-semibold border border-amber-500/20 shadow-sm') : 'hover:bg-white/[0.04]'}"
+                title={`[${baganCode}] ${bagan.nama_bagan || `bagan-${bagan.id}`}${progressHint}`}
+                class="w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg border text-[13px] font-medium text-white transition text-left group {baganRowClasses(progressStatus, isActive)}"
               >
-                <!-- Monospace Bagan Code Badge -->
-                <span class="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded tracking-wider shrink-0 mt-0.5 {isKata ? 'bg-sky-950/50 text-sky-400/80 border border-sky-500/20' : 'bg-amber-950/50 text-amber-400/80 border border-amber-500/20'}">
-                  {baganCode}
-                </span>
+                <!-- Left Column: Bagan Code Badge + Circular Completion Meter -->
+                <div class="flex flex-col items-center gap-1.5 shrink-0 pt-[2px] min-w-[36px]">
+                  <span class="w-full text-center font-mono text-[10px] font-bold px-1.5 py-[3px] leading-none rounded tracking-wider bg-black/35 text-white border border-white/[0.16]">
+                    {baganCode}
+                  </span>
+                  <BaganCompletionRing
+                    finished={finishedMatches}
+                    total={totalMatches}
+                    completedFallback={hasPodium}
+                    isLive={runningTatamis.length > 0}
+                    size={16}
+                  />
+                </div>
 
                 <div class="flex-1 min-w-0">
-                  <span class="line-clamp-2 leading-snug break-words block {isActive ? (isKata ? 'text-sky-200 font-bold' : 'text-amber-200 font-bold') : (isKata ? 'text-sky-300/80 group-hover:text-sky-200' : 'text-amber-300/80 group-hover:text-amber-200')}">
+                  <span class="line-clamp-2 leading-snug break-words block text-white {isActive ? 'font-bold' : 'font-medium'}">
                     {bagan.nama_bagan || `bagan-${bagan.id}`}
                   </span>
-                  <div class="mt-0.5 flex items-center gap-1.5 flex-wrap text-[11px]">
-                    <span class="text-zinc-500">{isKata ? "Kata" : "Kumite"}</span>
+                  <div class="mt-1 flex items-center gap-1.5 flex-wrap text-[11px] leading-tight">
+                    <span class="text-white/75">{isKata ? "Kata" : "Kumite"}</span>
                     {#each runningTatamis as tNum}
-                      <span class="inline-flex items-center gap-1 text-amber-300 font-semibold">
+                      <span class="inline-flex items-center gap-1 text-amber-200 font-semibold">
                         <span class="w-1.5 h-1.5 rounded-full bg-amber-400" aria-hidden="true"></span>
                         Tatami {tNum}
                       </span>
@@ -800,8 +1082,25 @@
               </button>
             {/each}
           {:else}
-            <div class="px-3 py-2 text-[13px] text-zinc-500">
-              {openBagans.length === 0 ? 'Belum ada bagan. Klik Drawing untuk membuat.' : 'Bagan tidak ditemukan'}
+            <div class="px-3 py-2 text-[12px] text-zinc-500 space-y-1.5">
+              <div>
+                {#if openBagans.length === 0}
+                  Belum ada bagan. Klik Drawing untuk membuat.
+                {:else if isScheduleFilterActive && !searchBagan.trim()}
+                  Tidak ada bagan di {activeFilterSummary}.
+                {:else}
+                  Bagan tidak ditemukan
+                {/if}
+              </div>
+              {#if isScheduleFilterActive && openBagans.length > 0}
+                <button
+                  type="button"
+                  onclick={resetScheduleFilter}
+                  class="px-2 py-1 rounded-md text-[11px] font-semibold text-zinc-200 bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] transition cursor-pointer"
+                >
+                  Tampilkan semua
+                </button>
+              {/if}
             </div>
           {/if}
         </div>
@@ -817,7 +1116,9 @@
           aria-expanded={!collapseFestival}
           class="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-400/90 hover:text-emerald-300 transition rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300/50"
         >
-          <span class="whitespace-nowrap">Festival{isBaganFormat ? ` (${festivalBagans.length})` : ""}</span>
+          <span class="whitespace-nowrap">
+            Festival{isBaganFormat ? ` (${isScheduleFilterActive ? `${filteredFestivalBagans.length}/${festivalBagans.length}` : festivalBagans.length})` : ""}
+          </span>
           <svg class="w-3.5 h-3.5 transition-transform {collapseFestival ? '-rotate-90' : ''}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" /></svg>
         </button>
 
@@ -864,7 +1165,7 @@
       {/if}
 
       {#if !collapseFestival && isBaganFormat}
-        <div class="px-2 mt-1">
+        <div class="mt-1.5">
           <button
             type="button"
             onclick={() => onOpenDrawingFestivalModal?.()}
@@ -878,17 +1179,17 @@
           </button>
         </div>
         {#if festivalBagans.length > 5}
-          <div class="px-2 my-1">
+          <div class="mt-1.5">
             <input
               type="text"
               bind:value={searchFestival}
               placeholder="Cari kategori festival..."
-              class="w-full bg-black/40 text-zinc-200 text-[11px] px-2.5 py-1.5 rounded-lg border border-white/[0.08] focus:border-emerald-500/40 outline-none"
+              class="w-full bg-black/40 text-zinc-200 text-[12px] px-2.5 py-1.5 rounded-lg border border-white/[0.08] focus:border-emerald-500/40 outline-none"
             />
           </div>
         {/if}
 
-        <div class="mt-1 space-y-0.5">
+        <div class="mt-1.5 space-y-1">
           {#if filteredFestivalBagans.length > 0}
             {#each filteredFestivalBagans as bagan}
               {@const isKata = String(bagan.tipe_tanding) === '1'}
@@ -896,36 +1197,50 @@
               {@const baganCode = bagan.kode || String(bagan.id).padStart(3, '0')}
               {@const poolCount = bagan.pool || 1}
               {@const runningTatamis = liveSyncVersion >= 0 ? getLiveTatamisForBagan(bagan.id, tatamis) : []}
+              {@const totalMatches = bagan.total_matches ?? 0}
+              {@const finishedMatches = bagan.finished_matches ?? 0}
+              {@const hasPodium = !!bagan.juara_1_id}
+              {@const progressStatus = baganProgressStatus(finishedMatches, totalMatches, hasPodium, runningTatamis.length > 0)}
+              {@const progressHint = totalMatches > 0 ? ` — ${finishedMatches}/${totalMatches} partai selesai` : (hasPodium ? ' — Selesai' : '')}
               <button
                 onclick={() =>
                   onSelectChannel({
                     type: "bagan",
                     id: bagan.id,
                     name: bagan.nama_bagan || `festival-${bagan.id}`,
-                    subtitle: `Bagan Festival [${baganCode}]: ${bagan.nama_bagan || ''} (${poolCount} Grup)`,
+                    subtitle: `Bagan Festival [${baganCode}] · ${poolCount} Grup`,
                   })}
-                title={`[${baganCode}] ${bagan.nama_bagan || `festival-${bagan.id}`} (${poolCount} Grup)`}
-                class="w-full flex items-start space-x-2 px-2.5 py-1.5 rounded-lg text-xs font-medium transition text-left group {isActive ? 'bg-emerald-500/15 text-emerald-200 font-semibold border border-emerald-500/30 shadow-sm' : 'hover:bg-emerald-500/[0.06] text-zinc-300'}"
+                title={`[${baganCode}] ${bagan.nama_bagan || `festival-${bagan.id}`} (${poolCount} Grup)${progressHint}`}
+                class="w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg border text-[13px] font-medium text-white transition text-left group {baganRowClasses(progressStatus, isActive)}"
               >
-                <!-- Monospace Bagan Code Badge -->
-                <span class="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded tracking-wider shrink-0 mt-0.5 bg-emerald-950/70 text-emerald-400 border border-emerald-500/30">
-                  {baganCode}
-                </span>
+                <!-- Left Column: Bagan Code Badge + Circular Completion Meter -->
+                <div class="flex flex-col items-center gap-1.5 shrink-0 pt-[2px] min-w-[36px]">
+                  <span class="w-full text-center font-mono text-[10px] font-bold px-1.5 py-[3px] leading-none rounded tracking-wider bg-black/35 text-white border border-white/[0.16]">
+                    {baganCode}
+                  </span>
+                  <BaganCompletionRing
+                    finished={finishedMatches}
+                    total={totalMatches}
+                    completedFallback={hasPodium}
+                    isLive={runningTatamis.length > 0}
+                    size={16}
+                  />
+                </div>
 
                 <!-- Title & Group Tag -->
                 <div class="flex-1 min-w-0">
-                  <span class="line-clamp-2 leading-snug break-words block {isActive ? 'text-emerald-200 font-bold' : 'text-emerald-300/80 group-hover:text-emerald-200'}">
+                  <span class="line-clamp-2 leading-snug break-words block text-white {isActive ? 'font-bold' : 'font-medium'}">
                     {bagan.nama_bagan || `festival-${bagan.id}`}
                   </span>
-                  <div class="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                    <span class="text-[9px] font-mono px-1 py-0.2 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                  <div class="mt-1 flex items-center gap-1.5 flex-wrap text-[11px] leading-tight">
+                    <span class="text-[9px] font-mono px-1.5 py-0.5 leading-none rounded bg-black/30 text-white/90 border border-white/[0.14]">
                       {poolCount} Grup
                     </span>
-                    <span class="text-[9px] font-mono text-zinc-400">
+                    <span class="text-white/75">
                       {isKata ? 'Kata' : 'Kumite'}
                     </span>
                     {#each runningTatamis as tNum}
-                      <span class="inline-flex items-center gap-1 text-[11px] text-amber-300 font-semibold">
+                      <span class="inline-flex items-center gap-1 text-amber-200 font-semibold">
                         <span class="w-1.5 h-1.5 rounded-full bg-amber-400" aria-hidden="true"></span>
                         Tatami {tNum}
                       </span>
@@ -935,8 +1250,25 @@
               </button>
             {/each}
           {:else}
-            <div class="px-3 py-2 text-[11px] text-zinc-500 italic">
-              {festivalBagans.length === 0 ? 'Belum ada bagan festival' : 'Bagan festival tidak ditemukan'}
+            <div class="px-3 py-2 text-[11px] text-zinc-500 space-y-1.5">
+              <div>
+                {#if festivalBagans.length === 0}
+                  Belum ada bagan festival
+                {:else if isScheduleFilterActive && !searchFestival.trim()}
+                  Tidak ada festival di {activeFilterSummary}
+                {:else}
+                  Bagan festival tidak ditemukan
+                {/if}
+              </div>
+              {#if isScheduleFilterActive && festivalBagans.length > 0}
+                <button
+                  type="button"
+                  onclick={resetScheduleFilter}
+                  class="px-2 py-1 rounded-md text-[10px] font-semibold text-zinc-200 bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] transition cursor-pointer"
+                >
+                  Tampilkan semua
+                </button>
+              {/if}
             </div>
           {/if}
         </div>

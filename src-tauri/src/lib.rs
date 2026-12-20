@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod bracket;
 pub mod db;
+pub mod demo_event;
 pub mod excel_exporter;
 pub mod license;
 pub mod models;
@@ -424,6 +425,18 @@ async fn create_event(
 ) -> Result<Event, String> {
     let db = state.db_snapshot().await;
     db.create_event(&nama_event, kode_event).await
+}
+
+#[tauri::command]
+async fn create_demo_event(
+    nama_event: Option<String>,
+    kode_event: Option<String>,
+    preset: Option<String>,
+    state: tauri::State<'_, DesktopState>,
+) -> Result<demo_event::CreateDemoEventResult, String> {
+    let parsed_preset = demo_event::DemoEventPreset::parse(preset.as_deref().unwrap_or("ready"))?;
+    let db = state.db_snapshot().await;
+    db.create_demo_event(nama_event, kode_event, parsed_preset).await
 }
 
 #[tauri::command]
@@ -1144,6 +1157,13 @@ async fn get_media_data_url(
     relative_path: String,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Option<String>, String> {
+    // Bundled static assets (e.g. "/img/perguruan/inkai.webp") are served directly by the frontend/Axum
+    if relative_path.starts_with("/img/") {
+        if relative_path.contains("..") || relative_path.contains('\\') || relative_path.contains(':') {
+            return Err("Path media statis tidak valid.".into());
+        }
+        return Ok(Some(relative_path));
+    }
     let db = state.db_snapshot().await;
     if let Some(media_dir) = db.get_media_dir() {
         let clean_path = relative_path.trim_start_matches('/').trim_start_matches('\\');
@@ -2812,6 +2832,7 @@ pub fn run() {
             backup_database_to_file,
             get_events,
             create_event,
+            create_demo_event,
             get_tatamis,
             create_tatami,
             delete_tatami,

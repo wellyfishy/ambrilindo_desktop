@@ -5,6 +5,7 @@
 -->
 <script lang="ts">
   import ResultsBookletView from "$lib/components/ResultsBookletView.svelte";
+  import PerguruanLogoPickerModal from "$lib/components/PerguruanLogoPickerModal.svelte";
   import { invoke } from "$lib/api_client";
   import type { BaganDaysResult, BeritaAcaraConfig, KopSurat, ResultsBookletSignatory, TatamiItem } from "$lib/types";
   import {
@@ -85,6 +86,7 @@
   let kopAlamat = $state("");
   let kopKontak = $state("");
   let kopLogo = $state<string | null>(null);
+  let kopLogoPickerOpen = $state(false);
   let kopSaved = $state({ nama: "", alamat: "", kontak: "", logo: null as string | null });
   let isSavingKop = $state(false);
   let kopDirty = $derived(
@@ -370,6 +372,13 @@
               {kopLogo ? "Ganti logo" : "Unggah logo"}
               <input type="file" accept="image/*" onchange={handleKopLogoFile} class="hidden" />
             </label>
+            <button
+              type="button"
+              onclick={() => (kopLogoPickerOpen = true)}
+              class="py-1.5 px-2.5 rounded-lg bg-[#181a20] hover:bg-white/[0.06] border border-white/[0.1] text-xs font-medium text-zinc-200 transition cursor-pointer shrink-0"
+            >
+              Perguruan
+            </button>
             {#if kopLogo}
               <button
                 type="button"
@@ -722,3 +731,14 @@
     {/if}
   </div>
 </div>
+
+{#if kopLogoPickerOpen}
+  <PerguruanLogoPickerModal
+    selectedPath={kopLogo}
+    onSelect={(item) => {
+      kopLogo = item.path;
+      kopLogoPickerOpen = false;
+    }}
+    onClose={() => (kopLogoPickerOpen = false)}
+  />
+{/if}

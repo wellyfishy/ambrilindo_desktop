@@ -179,6 +179,10 @@ export function initLiveSync(hostUrl?: string) {
       liveBroadcastChannel = new BroadcastChannel("ambrilindo_live_sync");
       liveBroadcastChannel.onmessage = (event) => {
         if (event.data) {
+          if (event.data.type === "bracket_updated") {
+            notifyBracketListeners();
+            return;
+          }
           applyLiveMatchPayload(event.data);
         }
       };
@@ -189,6 +193,9 @@ export function initLiveSync(hostUrl?: string) {
   if (!isInitialized && (window as any).__TAURI_INTERNALS__) {
     tauriListen("tatami_live_state", (event: any) => {
       applyLiveMatchPayload(event.payload);
+    }).catch(() => {});
+    tauriListen("bracket_updated", () => {
+      notifyBracketListeners();
     }).catch(() => {});
     tauriListen("database_switched", () => {
       handleDatabaseSwitched();

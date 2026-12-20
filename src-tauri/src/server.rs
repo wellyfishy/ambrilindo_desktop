@@ -1195,6 +1195,16 @@ pub struct CreateEventHttpInput {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct CreateDemoEventHttpInput {
+    #[serde(default)]
+    pub nama_event: Option<String>,
+    #[serde(default)]
+    pub kode_event: Option<String>,
+    #[serde(default)]
+    pub preset: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct CreateTatamiHttpInput {
     pub event_id: i64,
     pub tatami_number: i32,
@@ -1585,6 +1595,21 @@ async fn create_event_api(
 ) -> impl IntoResponse {
     let db = state.db_snapshot().await;
     match db.create_event(&payload.nama_event, payload.kode_event).await {
+        Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
+    }
+}
+
+async fn create_demo_event_api(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<CreateDemoEventHttpInput>,
+) -> impl IntoResponse {
+    let preset = match crate::demo_event::DemoEventPreset::parse(payload.preset.as_deref().unwrap_or("ready")) {
+        Ok(p) => p,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
+    };
+    let db = state.db_snapshot().await;
+    match db.create_demo_event(payload.nama_event, payload.kode_event, preset).await {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
     }
@@ -2289,6 +2314,19 @@ async fn dispatch_command_api(
             let nama = get_str_val(&payload, &["namaEvent", "nama_event", "nama"]).unwrap_or_default();
             let kode = get_str_val(&payload, &["kodeEvent", "kode_event", "kode"]);
             match db.create_event(&nama, kode).await {
+                Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
+                Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
+            }
+        },
+        "create_demo_event" => {
+            let nama = get_str_val(&payload, &["namaEvent", "nama_event", "nama"]);
+            let kode = get_str_val(&payload, &["kodeEvent", "kode_event", "kode"]);
+            let preset_str = get_str_val(&payload, &["preset"]).unwrap_or_else(|| "ready".to_string());
+            let preset = match crate::demo_event::DemoEventPreset::parse(&preset_str) {
+                Ok(p) => p,
+                Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
+            };
+            match db.create_demo_event(nama, kode, preset).await {
                 Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
             }
@@ -4282,6 +4320,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         // Event routes
         .route("/api/events", get(list_events_api))
         .route("/api/events/create", post(create_event_api))
+        .route("/api/events/create-demo", post(create_demo_event_api))
         // Tatami routes
         .route("/api/tatamis/:event_id", get(list_tatamis_api))
         .route("/api/tatami/:tatami_number/current-match", get(tatami_current_match_api))

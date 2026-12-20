@@ -469,16 +469,42 @@
     }
   }
 
-  async function handleSaveMatchResult(input: SaveMatchInput) {
+  async function handleSaveMatchResult(input: SaveMatchInput, opts?: { keepOpen?: boolean }) {
     try {
       await invoke("save_match_result", { input });
       clearLiveDraft(input.match_id);
-      activeMatchForControl = null;
+      if (!opts?.keepOpen) {
+        activeMatchForControl = null;
+      }
       await loadBracketData();
+      if (opts?.keepOpen && activeMatchForControl) {
+        activeMatchForControl = matches.find((m) => m.id === input.match_id) ?? activeMatchForControl;
+      }
     } catch (err: any) {
       console.error("Gagal menyimpan hasil partai:", err);
       // Never show an unsaved result as saved: the operator must see that it was refused.
       onShowToast?.(`Hasil partai tidak tersimpan: ${err?.message || err}`, "error");
+      throw err;
+    }
+  }
+
+  async function handleLoadMatchInControl(targetMatchId: number, targetBaganId: number) {
+    if (targetBaganId === baganId) {
+      await loadBracketData();
+      const found = matches.find((m) => m.id === targetMatchId);
+      if (found) {
+        activeMatchForControl = found;
+        return;
+      }
+    }
+    try {
+      const targetList = await invoke<DetailBaganItem[]>("get_detail_bagan", { baganId: targetBaganId });
+      const found = targetList.find((m) => m.id === targetMatchId);
+      if (found) {
+        await handleOpenMatchControl(found);
+      }
+    } catch (err: any) {
+      onShowToast?.(`Gagal memuat partai berikutnya: ${err?.message || err}`, "error");
     }
   }
 
@@ -652,7 +678,7 @@
 
     for (const path of needed) {
       if (logoMap[path]) continue;
-      if (path.startsWith("http://") || path.startsWith("https://") || path.startsWith("data:")) {
+      if (path.startsWith("http://") || path.startsWith("https://") || path.startsWith("data:") || path.startsWith("/img/")) {
         logoMap[path] = path;
         continue;
       }
@@ -751,7 +777,7 @@
         const logosToResolve = [data.j1?.logo, data.j2?.logo, data.j3a?.logo, data.j3b?.logo].filter(Boolean) as string[];
         for (const path of logosToResolve) {
           if (!logoMap[path]) {
-            if (path.startsWith("http://") || path.startsWith("https://") || path.startsWith("data:")) {
+            if (path.startsWith("http://") || path.startsWith("https://") || path.startsWith("data:") || path.startsWith("/img/")) {
               logoMap[path] = path;
             } else {
               try {
@@ -801,7 +827,25 @@
 
   // Main elimination tree rounds (1 to 4)
   let elimRounds = $derived(rounds.filter(([r]) => r <= 4));
-  let elimMatchesCount = $derived(matches.filter((m) => (m.round || 1) <= 4).length);
+
+  // Unified bagan completion progress (0% - 100%), aligned with backend get_bagan_by_id counts
+  let completionStats = $derived.by(() => {
+    if (isRoundRobin && roundRobinData) {
+      const total = Math.max(0, roundRobinData.total_matches || 0);
+      const finished = Math.min(total, Math.max(0, roundRobinData.finished_matches || 0));
+      const pct = total > 0 ? Math.round((finished / total) * 100) : 0;
+      return { finished, total, pct };
+    }
+    const info = currentBaganInfo ?? baganInfo;
+    const total = Math.max(0, info?.total_matches ?? 0);
+    const finished =
+      total > 0
+        ? Math.min(total, Math.max(0, info?.finished_matches ?? finishedHere))
+        : 0;
+    const hasPodium = !!(info?.juara_1_id || info?.juara_3a_id || info?.juara_3b_id);
+    const pct = total > 0 ? Math.round((finished / total) * 100) : hasPodium ? 100 : 0;
+    return { finished, total, pct };
+  });
 
   let poolCount = $derived.by(() => {
     const p = currentBaganInfo?.pool ?? (baganInfo?.pool ?? 1);
@@ -954,25 +998,47 @@
     tatamiNumber={activeRole && activeRole.startsWith("admin_tatami_") ? (parseInt(activeRole.replace("admin_tatami_", ""), 10) || 1) : resolveTatamiNumber(activeMatchForControl.assigned_tatami_id)}
     hostUrl={hostUrl}
     logoMap={logoMap}
+    allMatchesInBagan={matches}
     onBack={() => { activeMatchForControl = null; }}
     onSave={handleSaveMatchResult}
+    onLoadMatch={handleLoadMatchInControl}
   />
 {:else}
 <div class="h-full flex flex-col p-4 select-none {isDarkMode ? 'bg-[#14161b] text-zinc-200' : 'bg-slate-100 text-slate-800'} overflow-hidden font-sans print-sheet {isRoundRobin ? '' : 'has-paper-print'}">
   <!-- Top Control Bar (Hidden on Print) -->
-  <div class="no-print flex items-center justify-between pb-2.5 mb-2 border-b {isDarkMode ? 'border-white/[0.08]' : 'border-slate-300'} shrink-0">
-    <div class="flex items-center space-x-2">
-      <span class="text-xs font-black {isDarkMode ? 'text-white' : 'text-slate-800'} uppercase tracking-wider">
-        Bagan Pertandingan
+  <div class="no-print flex items-center justify-between gap-3 pb-2.5 mb-2.5 border-b {isDarkMode ? 'border-white/[0.08]' : 'border-slate-300'} shrink-0 flex-wrap">
+    <!-- Left: Blue Completion Bar (0% - 100%) -->
+    <div
+      class="flex items-center gap-2.5 min-w-0"
+      title={completionStats.total > 0
+        ? `${completionStats.finished} dari ${completionStats.total} partai selesai (${completionStats.pct}%)`
+        : completionStats.pct === 100
+          ? "Selesai (langsung podium)"
+          : "Belum ada partai"}
+    >
+      <div
+        class="w-36 sm:w-48 h-2 rounded-full overflow-hidden shrink-0 {isDarkMode ? 'bg-white/[0.08]' : 'bg-slate-200'}"
+        role="progressbar"
+        aria-label="Progres penyelesaian bagan"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={completionStats.pct}
+      >
+        <div
+          class="h-full rounded-full bg-gradient-to-r from-blue-600 via-blue-500 to-sky-400 transition-all duration-300 ease-out"
+          style="width: {completionStats.pct}%;"
+        ></div>
+      </div>
+      <span class="text-xs font-mono font-bold tabular-nums {isDarkMode ? 'text-blue-400' : 'text-blue-600'} shrink-0">
+        {completionStats.pct}%
       </span>
-      <span class="{isDarkMode ? 'text-zinc-600' : 'text-slate-300'}">•</span>
-      <span class="text-xs {isDarkMode ? 'text-zinc-400' : 'text-slate-500'} font-mono">
-        {elimMatchesCount} Partai Terdaftar
+      <span class="text-[11px] font-mono tabular-nums {isDarkMode ? 'text-zinc-400' : 'text-slate-500'} shrink-0">
+        {completionStats.finished}/{completionStats.total} partai
       </span>
     </div>
 
     <!-- Zoom & Action Toolbar -->
-    <div class="flex items-center space-x-2">
+    <div class="flex items-center gap-2 flex-wrap">
       <!-- Zoom Toolbar -->
       <div class="flex items-center {isDarkMode ? 'bg-[#181a20] border-white/[0.08]' : 'bg-white border-slate-300'} border rounded-lg p-0.5 text-xs font-mono shadow-xs">
         <button
@@ -1036,19 +1102,28 @@
         <span>Cetak (A4)</span>
       </button>
 
-      <!-- Festival Indicator -->
+      <!-- Festival Template Selector & Compact Indicator -->
       {#if isFestivalBagan}
-        <div class="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[11px] font-bold flex items-center gap-1.5 shadow-xs">
+        <select
+          value={currentBaganInfo?.layout_type || "quadrant"}
+          onchange={(e) => handleUpdateLayoutType(e.currentTarget.value)}
+          class="h-8 px-2 text-[11px] font-semibold rounded-lg border {isDarkMode ? 'bg-[#181a20] text-zinc-200 border-white/[0.1]' : 'bg-white text-slate-800 border-slate-300 shadow-xs'} outline-none cursor-pointer"
+          title="Pilih Template Layout Bagan Festival"
+        >
+          <option value="quadrant">4-Quadrant Grid</option>
+          <option value="bands">Horizontal Bands</option>
+        </select>
+        <div class="px-2 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[11px] font-semibold flex items-center gap-1.5">
           <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-          <span>BAGAN FESTIVAL (4 ATLET / GRUP • {festivalGroupCount} GRUP)</span>
+          <span>Festival · {festivalGroupCount} Grup</span>
         </div>
       {/if}
 
       <!-- Round Robin or Repechage Actions -->
       {#if isRoundRobin}
-        <div class="px-2.5 py-1 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 text-[11px] font-bold flex items-center gap-1.5 shadow-xs">
+        <div class="px-2 py-1 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 text-[11px] font-semibold flex items-center gap-1.5">
           <span class="w-1.5 h-1.5 rounded-full bg-indigo-400"></span>
-          <span>ROUND-ROBIN (BERGER)</span>
+          <span>Round-Robin</span>
         </div>
       {:else if !isRepechageBagan && !isFestivalBagan}
         {#if repechageInfo?.repechage_bagan_id}
@@ -1094,17 +1169,16 @@
             <span>{isGeneratingRepechage ? "Membuat..." : "+ Generate Referchange"}</span>
           </button>
         {/if}
-      {:else}
-        <div class="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-bold flex items-center gap-1.5">
+      {:else if isRepechageBagan}
+        <div class="px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-semibold flex items-center gap-1.5">
           <span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
-          <span>WKF REPECHAGE (JUARA 3A & 3B)</span>
+          <span>Repechage</span>
         </div>
       {/if}
 
       {#if isBobBagan}
-        <div class="px-2.5 py-1 rounded-lg bg-gradient-to-r from-amber-500/25 to-yellow-500/25 border border-amber-500/50 text-amber-300 text-[11px] font-black tracking-wide flex items-center gap-1.5 shadow-sm">
-          <span>👑</span>
-          <span>BEST OF THE BEST (BOB)</span>
+        <div class="px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[11px] font-bold tracking-wide">
+          BOB
         </div>
       {/if}
 
@@ -1183,96 +1257,45 @@
     </div>
   </div>
 
-  <!-- Tournament Header Banner -->
-  <div class="bracket-banner relative flex items-center justify-center pb-2.5 pt-1 border-b-2 {isDarkMode ? 'border-white/[0.15]' : 'border-slate-900'} mb-3 shrink-0">
-    <!-- Top-Left Official Logo Cluster: FORKI & Ambrilindo -->
-    <div class="banner-logos-left absolute left-1 top-2 flex items-center space-x-2 shrink-0 bg-white/95 dark:bg-white p-1 rounded shadow-xs border border-slate-200 dark:border-zinc-700 z-10">
-      <img
-        src={FORKI_LOGO_DATA_URL}
-        alt="Logo FORKI"
-        class="banner-logo-forki h-8 w-auto max-w-[34px] max-h-8 object-contain shrink-0"
-      />
-      <div class="banner-logo-divider h-6 w-[1.2px] bg-slate-300 shrink-0"></div>
-      <img
-        src={AMBRILINDO_LOGO_DATA_URL}
-        alt="Logo Ambrilindo"
-        class="banner-logo-ambrilindo h-5 w-auto max-w-[100px] max-h-5 object-contain shrink-0"
+  <!-- Compact Bagan Name Editor (Only shown while editing bagan) -->
+  {#if isEditMode}
+    <div class="no-print mb-2.5 flex items-center gap-2 shrink-0">
+      {#if currentBaganInfo?.kode || baganInfo?.kode}
+        <span class="text-xs font-mono font-bold {isDarkMode ? 'text-amber-400 bg-amber-500/15' : 'text-amber-800 bg-amber-100'} px-2 py-1.5 rounded-lg border border-amber-500/30 shrink-0">
+          {currentBaganInfo?.kode || baganInfo?.kode}
+        </span>
+      {/if}
+      <input
+        type="text"
+        bind:value={editBaganName}
+        placeholder="Nama Bagan..."
+        aria-label="Nama bagan"
+        class="flex-1 text-sm font-bold px-3 py-1.5 rounded-lg border border-amber-500/60 focus:outline-none focus:ring-2 focus:ring-amber-400/50 transition {isDarkMode ? 'bg-black/50 text-white' : 'bg-white text-slate-900'}"
       />
     </div>
+  {/if}
 
-    <!-- Center Category & Tournament Info (True Center) -->
-    <div class="banner-title-wrapper text-center w-full px-4 sm:px-28 md:px-36">
-      {#if isEditMode}
-        <div class="flex items-center justify-center gap-2 max-w-xl mx-auto">
-          {#if currentBaganInfo?.kode || baganInfo?.kode}
-            <span class="text-xs font-mono font-bold {isDarkMode ? 'text-amber-400 bg-amber-500/15' : 'text-amber-800 bg-amber-100'} px-2 py-1 rounded border border-amber-500/30 shrink-0">
-              {currentBaganInfo?.kode || baganInfo?.kode}
-            </span>
-          {/if}
-          <input
-            type="text"
-            bind:value={editBaganName}
-            placeholder="Nama Bagan..."
-            class="w-full text-center text-sm md:text-base font-black px-3 py-1 rounded border-2 border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-400 transition {isDarkMode ? 'bg-black/60 text-white' : 'bg-white text-slate-900 shadow-inner'}"
-          />
-        </div>
-      {:else}
-        <h1 class="text-base md:text-lg font-black {isDarkMode ? 'text-white' : 'text-slate-950'} tracking-tight uppercase leading-tight truncate">
-          {#if currentBaganInfo?.kode || baganInfo?.kode}
-            ({currentBaganInfo?.kode || baganInfo?.kode})
-          {/if}
+  <!-- Print-Only Header for Round-Robin (non-RR brackets print via BracketPaperPage single source of truth) -->
+  {#if isRoundRobin}
+    <div class="hidden print:flex relative items-center justify-center pb-2.5 pt-1 border-b-2 border-slate-900 mb-3 shrink-0">
+      <div class="absolute left-1 top-1 flex items-center space-x-2 shrink-0">
+        <img src={FORKI_LOGO_DATA_URL} alt="Logo FORKI" class="h-8 w-auto max-w-[34px] max-h-8 object-contain shrink-0" />
+        <div class="h-6 w-[1.2px] bg-slate-300 shrink-0"></div>
+        <img src={AMBRILINDO_LOGO_DATA_URL} alt="Logo Ambrilindo" class="h-5 w-auto max-w-[100px] max-h-5 object-contain shrink-0" />
+      </div>
+      <div class="text-center w-full px-36">
+        <h1 class="text-lg font-black text-slate-950 tracking-tight uppercase leading-tight truncate">
+          {#if currentBaganInfo?.kode || baganInfo?.kode}({currentBaganInfo?.kode || baganInfo?.kode}){/if}
           {displayBaganName}
         </h1>
-      {/if}
-      {#if isFestivalBagan}
-        <!-- Pure Judul Saja: Subtext festival dihilangkan sesuai instruksi operator -->
-      {:else}
-        <p class="text-[11px] font-bold {isDarkMode ? 'text-zinc-200' : 'text-slate-800'} mt-0.5 flex items-center justify-center gap-1.5 flex-wrap">
+        <p class="text-[11px] font-bold text-slate-800 mt-0.5 flex items-center justify-center gap-1.5 flex-wrap">
           <span>{eventName || "AMBRILINDO KARATE CHAMPIONSHIP"}</span>
-          {#if eventVenue}
-            <span>•</span>
-            <span>{eventVenue}</span>
-          {/if}
-          {#if eventDate}
-            <span>•</span>
-            <span>{eventDate}</span>
-          {/if}
+          {#if eventVenue}<span>•</span><span>{eventVenue}</span>{/if}
+          {#if eventDate}<span>•</span><span>{eventDate}</span>{/if}
         </p>
-      {/if}
+      </div>
     </div>
-
-    <!-- Right Match Counter & Action -->
-    <div class="banner-info-wrapper absolute right-0 top-1/2 -translate-y-1/2 flex justify-end items-center text-right text-[10px] {isDarkMode ? 'text-zinc-400 font-bold' : 'text-slate-600 font-bold'} font-mono no-print z-10 gap-2 pr-2">
-      {#if isFestivalBagan}
-        <!-- Template Layout Selector -->
-        <div class="flex items-center space-x-1">
-          <span class="text-[10px] text-zinc-400 font-sans hidden sm:inline">Template:</span>
-          <select
-            value={currentBaganInfo?.layout_type || "quadrant"}
-            onchange={(e) => handleUpdateLayoutType(e.currentTarget.value)}
-            class="h-7 px-2 text-[10.5px] font-bold rounded-lg border {isDarkMode ? 'bg-[#181a20] text-amber-300 border-white/20' : 'bg-white text-slate-800 border-slate-300 shadow-xs'} outline-none cursor-pointer"
-            title="Pilih Template Layout Bagan Festival"
-          >
-            <option value="quadrant">⊞ 4-Quadrant Grid (Default)</option>
-            <option value="bands">☰ Horizontal Bands (Baris Lebar)</option>
-          </select>
-        </div>
-
-        <button
-          type="button"
-          onclick={printBagan}
-          class="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black font-bold text-xs transition flex items-center space-x-1.5 shadow-sm active:scale-95 cursor-pointer"
-          title="Cetak format kertas A4 Landscape (1 Lembar Presisi)"
-        >
-          <svg class="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
-            <path d="M19 8H5c-1.66 0-3 1.34-3 3v6h4v4h12v-4h4v-6c0-1.66-1.34-3-3-3zm-3 11H8v-5h8v5zm3-7c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1zm-1-9H6v4h12V3z"/>
-          </svg>
-          <span>Cetak (A4)</span>
-        </button>
-      {/if}
-      <span>{isFestivalBagan ? `${festivalGroups.length * 3} Partai` : `${elimMatchesCount} Partai`}</span>
-    </div>
-  </div>
+  {/if}
 
   {#if isEditMode && unplacedAthletes.length > 0}
     <div class="no-print mb-2 px-3 py-2 rounded-xl border text-xs {isDarkMode ? 'bg-rose-500/10 border-rose-500/30 text-rose-200' : 'bg-rose-50 border-rose-200 text-rose-800'}">
@@ -1294,48 +1317,24 @@
       </div>
     {:else if isRoundRobin && roundRobinData}
       <!-- Round-Robin Tournament Manager View -->
-      <div class="round-robin-container w-full min-h-full p-4 space-y-6">
-        <!-- Header Card -->
-        <div class="rounded-xl border p-4 {isDarkMode ? 'bg-[#181a20] border-white/10' : 'bg-white border-slate-200'} flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-xs">
-          <div>
-            <div class="flex items-center gap-2">
-              <span class="px-2 py-0.5 rounded text-[10px] font-bold font-mono uppercase bg-indigo-500/20 text-indigo-400 border border-indigo-500/30">
-                SISTEM ROUND-ROBIN (BERGER)
+      <div class="round-robin-container w-full min-h-full p-4 space-y-5">
+        <!-- Compact Status Strip -->
+        <div class="flex items-center justify-between gap-3 flex-wrap">
+          <div class="flex items-center gap-2">
+            {#if roundRobinData.is_completed}
+              <span class="px-2 py-0.5 rounded text-[10px] font-bold font-mono uppercase bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center gap-1">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+                Kompetisi Selesai (Podium Sah)
               </span>
-              {#if roundRobinData.is_completed}
-                <span class="px-2 py-0.5 rounded text-[10px] font-bold font-mono uppercase bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center gap-1">
-                  <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-                  KOMPETISI SELESAI (PODIUM SAH)
-                </span>
-              {:else}
-                <span class="px-2 py-0.5 rounded text-[10px] font-bold font-mono uppercase bg-amber-500/20 text-amber-400 border border-amber-500/30 flex items-center gap-1">
-                  <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse"></span>
-                  PERTANDINGAN BERJALAN
-                </span>
-              {/if}
-            </div>
-            <h2 class="text-base font-black mt-1 {isDarkMode ? 'text-white' : 'text-slate-900'}">
-              {roundRobinData.nomor_tanding_name || displayBaganName}
-            </h2>
-            <p class="text-xs {isDarkMode ? 'text-zinc-400' : 'text-slate-500'}">
-              {roundRobinData.athletes.length} Atlet • {roundRobinData.total_matches} Total Pertandingan
-            </p>
-          </div>
-
-          <!-- Progress Meter -->
-          <div class="w-full md:w-64 space-y-1.5">
-            <div class="flex items-center justify-between text-xs font-mono">
-              <span class="{isDarkMode ? 'text-zinc-400' : 'text-slate-600'}">Progres Partai</span>
-              <span class="font-bold {isDarkMode ? 'text-white' : 'text-slate-800'}">
-                {roundRobinData.finished_matches} / {roundRobinData.total_matches} ({roundRobinData.total_matches > 0 ? Math.round((roundRobinData.finished_matches / roundRobinData.total_matches) * 100) : 0}%)
+            {:else}
+              <span class="px-2 py-0.5 rounded text-[10px] font-bold font-mono uppercase bg-amber-500/20 text-amber-400 border border-amber-500/30 flex items-center gap-1">
+                <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse"></span>
+                Pertandingan Berjalan
               </span>
-            </div>
-            <div class="w-full h-2 rounded-full overflow-hidden {isDarkMode ? 'bg-zinc-800' : 'bg-slate-200'}">
-              <div
-                class="h-full bg-linear-to-r from-amber-500 to-emerald-500 transition-all duration-300"
-                style="width: {roundRobinData.total_matches > 0 ? (roundRobinData.finished_matches / roundRobinData.total_matches * 100) : 0}%;"
-              ></div>
-            </div>
+            {/if}
+            <span class="text-xs font-mono {isDarkMode ? 'text-zinc-400' : 'text-slate-500'}">
+              {roundRobinData.athletes.length} Atlet · {roundRobinData.total_matches} Partai
+            </span>
           </div>
         </div>
 

@@ -3,6 +3,7 @@
   import { invoke, getConnectionConfig } from "$lib/api_client";
   import type { EnrichedUtusanItem, ActiveChannel } from "$lib/types";
   import ContingentLogoBulkModal from "./ContingentLogoBulkModal.svelte";
+  import PerguruanLogoPickerModal from "./PerguruanLogoPickerModal.svelte";
 
   interface Props {
     eventId: number;
@@ -133,8 +134,14 @@
   }
 
   async function loadMissingLogos(list: EnrichedUtusanItem[]) {
+    let changed = false;
     for (const c of list) {
       if (c.logo && !logoMap[c.logo]) {
+        if (c.logo.startsWith("/img/") || c.logo.startsWith("http://") || c.logo.startsWith("https://") || c.logo.startsWith("data:")) {
+          logoMap[c.logo] = c.logo;
+          changed = true;
+          continue;
+        }
         try {
           const url = await invoke<string | null>("get_media_data_url", {
             relativePath: c.logo,
@@ -142,12 +149,15 @@
           });
           if (url) {
             logoMap[c.logo] = url;
-            logoMap = { ...logoMap };
+            changed = true;
           }
         } catch (e) {
           // ignore logo load errors
         }
       }
+    }
+    if (changed) {
+      logoMap = { ...logoMap };
     }
   }
 
@@ -191,10 +201,21 @@
     }
   }
 
+  let logoPickerOpen = $state(false);
+
   function clearLogo() {
     formInput.logo = null;
     formInput.new_logo_data = null;
     formInput.new_logo_name = null;
+  }
+
+  function handleSelectPerguruanLogo(path: string) {
+    formInput.logo = path;
+    formInput.new_logo_data = null;
+    formInput.new_logo_name = null;
+    logoMap[path] = path;
+    logoMap = { ...logoMap };
+    logoPickerOpen = false;
   }
 
   async function handleSave() {
@@ -700,9 +721,9 @@
               <div class="w-14 h-14 rounded-lg bg-white/[0.04] border border-white/[0.08] p-1 flex items-center justify-center shrink-0">
                 <img src={formInput.new_logo_data} alt="Preview" class="w-full h-full object-contain" />
               </div>
-            {:else if formInput.logo && logoMap[formInput.logo]}
+            {:else if formInput.logo && (formInput.logo.startsWith("/img/") || logoMap[formInput.logo])}
               <div class="w-14 h-14 rounded-lg bg-white/[0.04] border border-white/[0.08] p-1 flex items-center justify-center shrink-0">
-                <img src={logoMap[formInput.logo]} alt="Existing Logo" class="w-full h-full object-contain" />
+                <img src={formInput.logo.startsWith("/img/") ? formInput.logo : logoMap[formInput.logo]} alt="Existing Logo" class="w-full h-full object-contain" />
               </div>
             {:else}
               <div class="w-14 h-14 rounded-lg bg-white/[0.03] border border-dashed border-white/20 flex flex-col items-center justify-center text-zinc-500 shrink-0">
@@ -714,19 +735,29 @@
             {/if}
 
             <div class="flex-1 space-y-1.5">
-              <label for="contingent_logo_picker" class="cursor-pointer inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-xs font-semibold text-zinc-200 hover:text-white border border-white/[0.1] transition-colors">
-                <svg class="w-3.5 h-3.5 text-zinc-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
-                </svg>
-                <span>Pilih Gambar Logo</span>
-                <input
-                  id="contingent_logo_picker"
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp,image/svg+xml"
-                  onchange={handleLogoFileChange}
-                  class="hidden"
-                />
-              </label>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <label for="contingent_logo_picker" class="cursor-pointer inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-xs font-semibold text-zinc-200 hover:text-white border border-white/[0.1] transition-colors">
+                  <svg class="w-3.5 h-3.5 text-zinc-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+                  </svg>
+                  <span>Unggah Gambar</span>
+                  <input
+                    id="contingent_logo_picker"
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                    onchange={handleLogoFileChange}
+                    class="hidden"
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  onclick={() => (logoPickerOpen = true)}
+                  class="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] text-xs font-semibold text-zinc-200 hover:text-white border border-white/[0.1] transition-colors cursor-pointer"
+                >
+                  <span>Logo Perguruan</span>
+                </button>
+              </div>
 
               {#if formInput.new_logo_data || formInput.logo}
                 <div>
@@ -809,4 +840,12 @@
       </div>
     </div>
   </div>
+{/if}
+
+{#if logoPickerOpen}
+  <PerguruanLogoPickerModal
+    selectedPath={formInput.logo}
+    onSelect={(item) => handleSelectPerguruanLogo(item.path)}
+    onClose={() => (logoPickerOpen = false)}
+  />
 {/if}

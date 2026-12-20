@@ -88,6 +88,9 @@ export async function apiCall<T = any>(
   if (command === "get_media_data_url" && isClientMode()) {
     const rel = args?.relativePath || args?.relative_path || "";
     if (!rel) return null as T;
+    if (rel.startsWith("/img/") || rel.startsWith("http://") || rel.startsWith("https://") || rel.startsWith("data:")) {
+      return rel as T;
+    }
     const clean = rel.replace(/^[/\\]+/, "");
     return `${connectionState.hostUrl}/media/${clean}` as T;
   }

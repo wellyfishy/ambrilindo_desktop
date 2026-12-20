@@ -8,6 +8,8 @@
     ActiveChannel,
     AppMode,
     BaganItem,
+    CreateDemoEventResult,
+    DemoEventPreset,
     DrawingCategoryInfo,
     DrawingSummary,
     DatabaseSummary,
@@ -199,7 +201,7 @@
         type: "bagan",
         id: bagan.id,
         name: bagan.nama_bagan || `bagan-${bagan.id}`,
-        subtitle: `Bagan [${bagan.kode || String(bagan.id).padStart(3, "0")}]: ${bagan.nama_bagan || ""}`,
+        subtitle: `Bagan [${bagan.kode || String(bagan.id).padStart(3, "0")}]`,
       });
     }
     showToast(`Bagan ${category.nama_nomor_tanding} disimpan (${summary.total_matches} partai).`);
@@ -437,13 +439,35 @@
     }
   }
 
-  async function handleCreateEvent(nama: string, kode?: string) {
+  async function handleCreateEvent(
+    nama: string,
+    kode?: string,
+    options?: { isDemo: boolean; preset: DemoEventPreset }
+  ) {
     isCreatingEvent = true;
     try {
-      const newEv = await invoke<EventItem>("create_event", {
-        namaEvent: nama,
-        kodeEvent: kode || null,
-      });
+      let newEv: EventItem;
+      let toastMessage: string;
+
+      if (options?.isDemo) {
+        const res = await invoke<CreateDemoEventResult>("create_demo_event", {
+          namaEvent: nama,
+          nama_event: nama,
+          kodeEvent: kode || null,
+          kode_event: kode || null,
+          preset: options.preset,
+        });
+        newEv = res.event;
+        const baganPart = res.bagans > 0 ? `, ${res.bagans} bagan` : "";
+        toastMessage = `Event demo "${newEv.nama_event}" dibuat (${res.categories} kategori, ${res.athletes} entri atlet${baganPart}).`;
+      } else {
+        newEv = await invoke<EventItem>("create_event", {
+          namaEvent: nama,
+          kodeEvent: kode || null,
+        });
+        toastMessage = `Event "${newEv.nama_event}" berhasil dibuat!`;
+      }
+
       if (databaseSummary) {
         databaseSummary = {
           ...databaseSummary,
@@ -452,7 +476,7 @@
       }
       await selectEvent(newEv.id);
       addEventModal = false;
-      showToast(`Event "${newEv.nama_event}" berhasil dibuat!`);
+      showToast(toastMessage);
     } catch (err: any) {
       showToast("Gagal menambahkan event: " + err);
     } finally {

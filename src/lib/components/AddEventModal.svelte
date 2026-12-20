@@ -1,15 +1,38 @@
 <script lang="ts">
+  import type { DemoEventPreset } from "$lib/types";
+
+  const DEFAULT_DEMO_NAME = "KEJUARAAN KARATE DEMO AMBRILINDO 2026";
+
   interface Props {
     isSubmitting: boolean;
-    onConfirm: (namaEvent: string, kodeEvent?: string) => void;
+    onConfirm: (
+      namaEvent: string,
+      kodeEvent?: string,
+      options?: { isDemo: boolean; preset: DemoEventPreset }
+    ) => void;
     onClose: () => void;
   }
 
   let { isSubmitting, onConfirm, onClose }: Props = $props();
 
+  let mode = $state<"empty" | "demo">("empty");
+  let preset = $state<DemoEventPreset>("ready");
   let namaEvent = $state("");
   let kodeEvent = $state("");
   let errorMessage = $state("");
+
+  function switchMode(next: "empty" | "demo") {
+    if (mode === next) return;
+    mode = next;
+    errorMessage = "";
+    if (next === "demo") {
+      if (!namaEvent.trim()) {
+        namaEvent = DEFAULT_DEMO_NAME;
+      }
+    } else if (namaEvent.trim() === DEFAULT_DEMO_NAME) {
+      namaEvent = "";
+    }
+  }
 
   function handleSubmit() {
     errorMessage = "";
@@ -19,11 +42,15 @@
       return;
     }
     const trimmedKode = kodeEvent.trim();
-    onConfirm(trimmedNama, trimmedKode ? trimmedKode : undefined);
+    onConfirm(
+      trimmedNama,
+      trimmedKode ? trimmedKode : undefined,
+      { isDemo: mode === "demo", preset }
+    );
   }
 
   function handleKeydown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
+    if (e.key === "Escape" && !isSubmitting) {
       onClose();
     }
   }
@@ -44,11 +71,37 @@
         <h3 class="text-sm font-bold text-white uppercase tracking-wider">TAMBAH EVENT BARU</h3>
       </div>
       <button
+        type="button"
         onclick={onClose}
-        class="text-zinc-500 hover:text-white transition p-1"
+        disabled={isSubmitting}
+        class="text-zinc-500 hover:text-white transition p-1 disabled:opacity-40"
         aria-label="Tutup"
       >
         ✕
+      </button>
+    </div>
+
+    <!-- Mode Switcher -->
+    <div class="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#111215] border border-white/[0.08]">
+      <button
+        type="button"
+        disabled={isSubmitting}
+        onclick={() => switchMode("empty")}
+        class="py-2 rounded-lg text-xs font-bold transition cursor-pointer {mode === 'empty'
+          ? 'bg-white text-black shadow'
+          : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'}"
+      >
+        Event Kosong
+      </button>
+      <button
+        type="button"
+        disabled={isSubmitting}
+        onclick={() => switchMode("demo")}
+        class="py-2 rounded-lg text-xs font-bold transition cursor-pointer {mode === 'demo'
+          ? 'bg-white text-black shadow'
+          : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'}"
+      >
+        Event Demo
       </button>
     </div>
 
@@ -69,13 +122,10 @@
           id="event-name-input"
           type="text"
           bind:value={namaEvent}
-          placeholder="Contoh: KEJUARAAN KARATE AMBRILINDO OPEN 2026"
-          class="w-full bg-[#111215] border border-white/[0.1] text-white text-xs px-3.5 py-2.5 rounded-xl outline-none focus:border-white transition"
+          placeholder={mode === "demo" ? DEFAULT_DEMO_NAME : "Contoh: KEJUARAAN KARATE AMBRILINDO OPEN 2026"}
+          class="w-full bg-[#111215] border border-white/[0.1] text-white text-xs px-3.5 py-2.5 rounded-xl outline-none focus:border-white transition select-text"
           required
         />
-        <p class="text-[11px] text-zinc-500">
-          Nama lengkap turnamen kejuaraan yang akan dikelola di server lokal.
-        </p>
       </div>
 
       <div class="space-y-1.5">
@@ -86,13 +136,51 @@
           id="event-code-input"
           type="text"
           bind:value={kodeEvent}
-          placeholder="Contoh: EV-AMB2026 (kosongkan untuk auto-generate)"
-          class="w-full bg-[#111215] border border-white/[0.1] text-white font-mono text-xs px-3.5 py-2.5 rounded-xl outline-none focus:border-white transition uppercase"
+          placeholder={mode === "demo" ? "Kosongkan untuk auto-generate DEMO-..." : "Contoh: EV-AMB2026 (kosongkan untuk auto-generate)"}
+          class="w-full bg-[#111215] border border-white/[0.1] text-white font-mono text-xs px-3.5 py-2.5 rounded-xl outline-none focus:border-white transition uppercase select-text"
         />
-        <p class="text-[11px] text-zinc-500">
-          Kode unik identitas kejuaraan (maksimal 50 karakter alfanumerik).
-        </p>
       </div>
+
+      {#if mode === "demo"}
+        <div class="space-y-2 pt-1">
+          <span class="text-xs font-bold text-zinc-300 block">Preset Data Demo</span>
+
+          <button
+            type="button"
+            disabled={isSubmitting}
+            onclick={() => (preset = "ready")}
+            class="w-full text-left p-3 rounded-xl border transition cursor-pointer {preset === 'ready'
+              ? 'bg-white/[0.06] border-white/40 text-white'
+              : 'bg-[#111215] border-white/[0.08] text-zinc-300 hover:border-white/20'}"
+          >
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold">Siap Pakai (Lengkap)</span>
+              <span class="text-[10px] font-mono px-1.5 py-0.5 rounded {preset === 'ready' ? 'bg-white text-black font-bold' : 'bg-white/[0.06] text-zinc-400'}">
+                Rekomendasi
+              </span>
+            </div>
+            <p class="text-[11px] text-zinc-400 mt-1 leading-relaxed">
+              25 perguruan &amp; logo WebP, 26 kontingen, 4 tatami, 28 wasit, kop surat, berita acara, bagan (Single, 2/4 Pool, Round Robin, Beregu, Repechage, BOB, Festival 1–5 grup), contoh hasil selesai, jadwal 2 hari, serta kategori belum drawing untuk uji undian &amp; auto-mix.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            disabled={isSubmitting}
+            onclick={() => (preset = "raw")}
+            class="w-full text-left p-3 rounded-xl border transition cursor-pointer {preset === 'raw'
+              ? 'bg-white/[0.06] border-white/40 text-white'
+              : 'bg-[#111215] border-white/[0.08] text-zinc-300 hover:border-white/20'}"
+          >
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold">Data Mentah (Belum Drawing)</span>
+            </div>
+            <p class="text-[11px] text-zinc-400 mt-1 leading-relaxed">
+              Seluruh kategori, atlet, beregu, kontingen ber-logo perguruan, 4 tatami, wasit, kop surat &amp; berita acara — tanpa bagan dan jadwal.
+            </p>
+          </button>
+        </div>
+      {/if}
 
       <!-- Action Buttons -->
       <div class="flex items-center justify-end space-x-2 pt-3 border-t border-white/[0.08]">
@@ -100,19 +188,19 @@
           type="button"
           onclick={onClose}
           disabled={isSubmitting}
-          class="px-4 py-2 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-300 font-medium text-xs rounded-xl transition"
+          class="h-9 px-4 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-300 border border-white/[0.1] font-semibold text-xs rounded-xl transition cursor-pointer disabled:opacity-40"
         >
           Batal
         </button>
         <button
           type="submit"
           disabled={isSubmitting}
-          class="px-5 py-2 bg-white hover:bg-zinc-200 text-black font-bold text-xs rounded-xl shadow transition active:scale-[0.98] disabled:opacity-50 flex items-center space-x-1.5"
+          class="h-9 px-5 bg-white hover:bg-zinc-200 text-black font-bold text-xs rounded-xl shadow-md transition active:scale-[0.98] disabled:opacity-50 flex items-center space-x-1.5 cursor-pointer"
         >
           {#if isSubmitting}
-            <span>Menyimpan...</span>
+            <span>{mode === "demo" ? "Membuat Event Demo..." : "Menyimpan..."}</span>
           {:else}
-            <span>Buat Event</span>
+            <span>{mode === "demo" ? "Buat Event Demo" : "Buat Event"}</span>
           {/if}
         </button>
       </div>

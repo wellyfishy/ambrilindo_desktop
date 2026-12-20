@@ -39,6 +39,21 @@ export interface EventItem {
   is_live_sync_enabled: boolean;
 }
 
+export type DemoEventPreset = "ready" | "raw";
+
+export interface CreateDemoEventResult {
+  event: EventItem;
+  preset: DemoEventPreset;
+  categories: number;
+  athletes: number;
+  contingents: number;
+  perguruans: number;
+  wasits: number;
+  bagans: number;
+  finished_matches: number;
+  timetable_days: number;
+}
+
 export interface NomorTandingItem {
   id: number;
   event_id: number | null;
@@ -126,6 +141,8 @@ export interface BaganItem {
   layout_type?: string | null;
   bagan_kind?: 'single' | 'pool' | 'final' | 'repechage' | 'round_robin' | 'festival' | 'bob' | string | null;
   pool_index?: number | null;
+  total_matches?: number;
+  finished_matches?: number;
 }
 
 export interface DetailBaganItem {

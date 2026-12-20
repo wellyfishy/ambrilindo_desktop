@@ -10,6 +10,7 @@
   import ServerStatusBadge from "$lib/components/ServerStatusBadge.svelte";
   import ScoreboardDisplay from "$lib/components/ScoreboardDisplay.svelte";
   import JudgeStickMonitor from "$lib/components/JudgeStickMonitor.svelte";
+  import LoadNextMatchModal, { type ProjectedWinnerAthlete } from "$lib/components/LoadNextMatchModal.svelte";
   import { StickTracker, LEVEL_LABEL, LEVEL_SHORT, classifyStickEvent, rowsFromStickLogs, type ClassifiedStickEvent, type StickState, type StickHistoryRow } from "$lib/judgeSticks";
   import { evaluateTeamOutcome, type TeamResultBannerPayload } from "$lib/teamKumite";
   import { playWarningSound, playFinishSound, unlockAudio } from "$lib/sounds";
@@ -29,7 +30,8 @@
     teamMatchInfo?: TeamMatchInfo | null;
     allMatchesInBagan?: DetailBaganItem[];
     onBack?: () => void;
-    onSave: (input: SaveMatchInput) => Promise<void> | void;
+    onSave: (input: SaveMatchInput, opts?: { keepOpen?: boolean }) => Promise<void> | void;
+    onLoadMatch?: (targetMatchId: number, targetBaganId: number) => Promise<void> | void;
     onRefreshTeam?: () => Promise<void> | void;
     onSwitchBout?: (boutId: number) => Promise<void> | void;
     onAddBout?: () => Promise<void> | void;
@@ -52,6 +54,7 @@
     allMatchesInBagan = [],
     onBack = () => {},
     onSave,
+    onLoadMatch = undefined,
     onRefreshTeam = () => {},
     onSwitchBout = () => {},
     onAddBout = () => {},
@@ -621,6 +624,16 @@
   }
 
   function syncFromMatch(m: DetailBaganItem) {
+    stopTimerTicker();
+    isTimerRunning = false;
+    if (m.id > 0) {
+      manualDiscipline = null;
+    }
+    showTeamResultBanner = false;
+    isFinishTeamModalOpen = false;
+    isResetTeamModalOpen = false;
+    isRosterModalOpen = false;
+
     matchWinner = m.pemenang || "";
     winReason = m.win_reason || "";
     senshuRevokedNotice = "";
@@ -665,8 +678,9 @@
       manualFlags = null;
     }
 
+    selectedPresetSeconds = readStoredPreset(isKata);
     timerMs = selectedPresetSeconds * 1000;
-    isTimerRunning = false;
+    resetAlarmTriggerFlags();
 
     restoreDraft(m);
   }
@@ -2261,12 +2275,99 @@
     }
   }
 
+  // ==================== LOAD NEXT MATCH ====================
+  let isLoadNextModalOpen = $state(false);
+  let isSwitchingMatch = $state(false);
+
+  let currentParentMatchId = $derived(
+    teamMatchInfo?.is_team_match ? teamMatchInfo.parent_match_id : match.id
+  );
+  let currentParentMatch = $derived(
+    teamMatchInfo?.is_team_match
+      ? allMatchesInBagan.find((m) => m.id === teamMatchInfo?.parent_match_id) ?? null
+      : match
+  );
+  let canLoadNextMatch = $derived(
+    !!onLoadMatch && match.id > 0 && (match.bagan_id || baganInfo?.id || 0) > 0
+  );
+  let isCurrentMatchFinishedForNext = $derived.by(() => {
+    if (teamMatchInfo?.is_team_match) {
+      return !!currentParentMatch?.selesai;
+    }
+    return isMatchFinished && !isTimerRunning;
+  });
+
+  function detectEffectiveWinner(): string {
+    let effectiveWinner = matchWinner || "";
+    if (!effectiveWinner) {
+      if (isKata) {
+        if (effectiveAkaPoints > effectiveAoPoints) effectiveWinner = "1";
+        else if (effectiveAoPoints > effectiveAkaPoints) effectiveWinner = "2";
+        else if (!manualFlags && judgeComparisons.winner) effectiveWinner = judgeComparisons.winner;
+      } else {
+        const decided = ruleWinner();
+        if (decided) effectiveWinner = decided;
+        else if (akaScore > aoScore) effectiveWinner = "1";
+        else if (aoScore > akaScore) effectiveWinner = "2";
+        else if (akaSenshu) effectiveWinner = "1";
+        else if (aoSenshu) effectiveWinner = "2";
+      }
+    }
+    return effectiveWinner;
+  }
+
+  let detectedScreenWinner = $derived.by(() => detectEffectiveWinner());
+
+  let projectedWinnerAthlete = $derived.by((): ProjectedWinnerAthlete | null => {
+    if (isCurrentMatchFinishedForNext || teamMatchInfo?.is_team_match) return null;
+    if (detectedScreenWinner === "1" && match.atlet1_id) {
+      return {
+        id: match.atlet1_id,
+        nama: match.atlet1_nama || "AKA",
+        kontingen: match.atlet1_kontingen ?? null,
+        logo: match.atlet1_logo ?? null,
+        is_priority: match.atlet1_is_priority ?? false,
+      };
+    }
+    if (detectedScreenWinner === "2" && match.atlet2_id) {
+      return {
+        id: match.atlet2_id,
+        nama: match.atlet2_nama || "AO",
+        kontingen: match.atlet2_kontingen ?? null,
+        logo: match.atlet2_logo ?? null,
+        is_priority: match.atlet2_is_priority ?? false,
+      };
+    }
+    return null;
+  });
+
+  function handleOpenLoadNextMatch() {
+    if (!canLoadNextMatch || isSaving || isSwitchingMatch) return;
+    isLoadNextModalOpen = true;
+  }
+
+  async function handleConfirmLoadNextMatch(targetMatchId: number, targetBaganId: number, saveFirst: boolean) {
+    if (!onLoadMatch || isSwitchingMatch) return;
+    isSwitchingMatch = true;
+    try {
+      if (saveFirst) {
+        const saved = await handleSaveAndExit({ keepOpen: true });
+        if (!saved) return;
+      }
+      if (isTimerRunning) pauseTimer();
+      await onLoadMatch(targetMatchId, targetBaganId);
+      isLoadNextModalOpen = false;
+    } finally {
+      isSwitchingMatch = false;
+    }
+  }
+
   // ==================== SAVING & EXIT ====================
-  async function handleSaveAndExit() {
-    if (isSaving) return;
+  async function handleSaveAndExit(opts?: { keepOpen?: boolean }): Promise<boolean> {
+    if (isSaving) return false;
     if (claimStatus !== "owned") {
       alert(`Hasil tidak disimpan: Tatami ${activeTatami} sedang dikendalikan oleh ${claimHolderLabel || "operator lain"}.`);
-      return;
+      return false;
     }
     isSaving = true;
 
@@ -2275,21 +2376,7 @@
       const finalScore2 = isKata ? String(effectiveAoPoints) : String(aoScore);
 
       // Auto-detect winner if operator did not click winner crown explicitly
-      let effectiveWinner = matchWinner || "";
-      if (!effectiveWinner) {
-        if (isKata) {
-          if (effectiveAkaPoints > effectiveAoPoints) effectiveWinner = "1";
-          else if (effectiveAoPoints > effectiveAkaPoints) effectiveWinner = "2";
-          else if (!manualFlags && judgeComparisons.winner) effectiveWinner = judgeComparisons.winner;
-        } else {
-          const decided = ruleWinner();
-          if (decided) effectiveWinner = decided;
-          else if (akaScore > aoScore) effectiveWinner = "1";
-          else if (aoScore > akaScore) effectiveWinner = "2";
-          else if (akaSenshu) effectiveWinner = "1";
-          else if (aoSenshu) effectiveWinner = "2";
-        }
-      }
+      let effectiveWinner = detectEffectiveWinner();
 
       // In Kumite Beregu, a tied bout without Senshu is Hikiwake ("3"): offer to save as Hikiwake
       // so both corners' points properly count toward accumulated small scores (skor kecil).
@@ -2318,7 +2405,7 @@
           "Belum ada pemenang (skor seri). Partai akan disimpan sebagai BELUM SELESAI dan bagan tidak maju.\n\n" +
             "Pilih pemenang atau Hantei dulu untuk menyelesaikan partai. Tetap simpan sebagai belum selesai?"
         );
-        if (!ok) return;
+        if (!ok) return false;
       }
 
       let effectiveWinReason = "";
@@ -2369,10 +2456,14 @@
         input.juri_scores2 = JSON.stringify(aoJudgeScores.map((s) => s.trim()));
       }
 
-      await onSave(input);
+      await onSave(input, opts);
       await tick();
 
-      if (teamMatchInfo?.is_team_match) {
+      if (opts?.keepOpen) {
+        isMatchFinished = input.selesai;
+        if (isTimerRunning) pauseTimer();
+        broadcastLiveState();
+      } else if (teamMatchInfo?.is_team_match) {
         // Team match stays open and advances to the next bout (or displays the Team Result Banner
         // when all bouts are exhausted). NEVER send an `isClosed: true` stub here, because that
         // would clear live_tatami_cache and drop VR on Coach VR / Wasit VR tablets!
@@ -2392,8 +2483,10 @@
           isTimerRunning: false,
         });
       }
+      return true;
     } catch (err: any) {
       console.error("Gagal menyimpan hasil partai:", err);
+      return false;
     } finally {
       isSaving = false;
     }
@@ -2615,7 +2708,7 @@
         }
       }
 
-      if (isKataModalOpen || isRosterModalOpen || isFinishTeamModalOpen || isResetTeamModalOpen) return;
+      if (isKataModalOpen || isRosterModalOpen || isFinishTeamModalOpen || isResetTeamModalOpen || isLoadNextModalOpen) return;
 
       const target = e.target as HTMLElement | null;
       const isEditable =
@@ -3129,7 +3222,7 @@
       <!-- Save & Exit Button -->
       <button
         type="button"
-        onclick={handleSaveAndExit}
+        onclick={() => handleSaveAndExit()}
         disabled={isSaving || (!!teamMatchInfo?.is_team_match && teamMatchInfo.bouts.length === 0)}
         title={teamMatchInfo?.is_team_match && teamMatchInfo.bouts.length === 0 ? "Tambahkan partai (+) atau gunakan Selesaikan Beregu" : ""}
         class="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg transition flex items-center space-x-1.5 shadow-sm active:scale-95 disabled:opacity-50"
@@ -3139,6 +3232,24 @@
         </svg>
         <span>{isSaving ? "Menyimpan..." : teamMatchInfo?.is_team_match ? (teamMatchInfo.bouts.length === 0 ? "0 Partai" : `Simpan Partai #${teamMatchInfo.bouts.find((b) => b.bout_id === match.id)?.round ?? match.urutan ?? 1}`) : "Simpan & Keluar"}</span>
       </button>
+
+      {#if canLoadNextMatch}
+        {@const readyForNext = isCurrentMatchFinishedForNext || (!teamMatchInfo?.is_team_match && !!detectedScreenWinner)}
+        <button
+          type="button"
+          onclick={handleOpenLoadNextMatch}
+          disabled={isSaving || isSwitchingMatch}
+          title={readyForNext ? "Preview dan muat partai berikutnya tanpa menutup Control Panel" : "Partai saat ini belum selesai"}
+          class="px-3.5 py-1.5 text-xs font-bold rounded-lg transition flex items-center space-x-1.5 shadow-sm active:scale-95 disabled:opacity-50 cursor-pointer {readyForNext
+            ? 'bg-white hover:bg-zinc-200 text-black'
+            : 'bg-[#2b2d31] hover:bg-[#363940] border border-white/10 text-zinc-200 hover:text-white'}"
+        >
+          <span>{isSwitchingMatch ? "Memuat..." : "Load Next Match"}</span>
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6" />
+          </svg>
+        </button>
+      {/if}
 
       <!-- Reset Option Button -->
       <button
@@ -4694,6 +4805,33 @@
       </div>
     </div>
   </div>
+{/if}
+
+{#if isLoadNextModalOpen && canLoadNextMatch}
+  <LoadNextMatchModal
+    eventId={baganInfo?.event_id ?? null}
+    currentBaganId={match.bagan_id || baganInfo?.id || 0}
+    currentBaganName={baganName || baganInfo?.nama_bagan || ""}
+    currentBaganInfo={baganInfo}
+    currentMatchId={currentParentMatchId}
+    currentRound={currentParentMatch?.round ?? match.round ?? 1}
+    currentUrutan={currentParentMatch?.urutan ?? match.urutan ?? 1}
+    tatamiNumber={activeTatami}
+    {hostUrl}
+    isCurrentSavedFinished={isCurrentMatchFinishedForNext}
+    isTeamUnfinished={!!teamMatchInfo?.is_team_match && !isCurrentMatchFinishedForNext}
+    currentSummary={{
+      akaName: match.atlet1_nama || "AKA",
+      aoName: match.atlet2_nama || "AO",
+      scoreText: `${isKata ? effectiveAkaPoints : akaScore} – ${isKata ? effectiveAoPoints : aoScore}`,
+      teamScoreText: teamMatchInfo ? `${teamMatchInfo.team_aka_score} – ${teamMatchInfo.team_ao_score}` : undefined,
+      detectedWinnerSide: detectedScreenWinner,
+    }}
+    projectedWinner={projectedWinnerAthlete}
+    isSubmitting={isSaving || isSwitchingMatch}
+    onConfirm={handleConfirmLoadNextMatch}
+    onClose={() => (isLoadNextModalOpen = false)}
+  />
 {/if}
 
 <style>

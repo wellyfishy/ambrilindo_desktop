@@ -964,7 +964,7 @@
     }
     for (const path of needed) {
       if (bookletLogoMap[path]) continue;
-      if (path.startsWith("http://") || path.startsWith("https://") || path.startsWith("data:")) {
+      if (path.startsWith("http://") || path.startsWith("https://") || path.startsWith("data:") || path.startsWith("/img/")) {
         bookletLogoMap[path] = path;
         continue;
       }
@@ -1507,6 +1507,9 @@
       });
 
       await invoke("save_timetable_data", { eventId, payload: { days: daysPayload } });
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("ambrilindo:timetable_updated", { detail: { eventId } }));
+      }
       notify("Jadwal tersimpan.");
       await loadTimetable();
       return true;

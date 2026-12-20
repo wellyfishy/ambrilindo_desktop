@@ -25,7 +25,12 @@ export async function resolveMediaLogos(
   }
 
   for (const path of needed) {
-    if (path.startsWith("http://") || path.startsWith("https://") || path.startsWith("data:")) {
+    if (
+      path.startsWith("http://") ||
+      path.startsWith("https://") ||
+      path.startsWith("data:") ||
+      path.startsWith("/img/")
+    ) {
       memoryLogoCache[path] = path;
       continue;
     }

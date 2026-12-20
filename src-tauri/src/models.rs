@@ -175,6 +175,14 @@ pub struct Bagan {
     #[serde(default)]
     #[sqlx(default)]
     pub pool_index: Option<i32>,
+    /// Total expected playable bouts in this bracket (computed by `get_bagans` / `get_bagan_by_id`).
+    #[serde(default)]
+    #[sqlx(default)]
+    pub total_matches: i64,
+    /// Number of finished (`selesai = 1`) bouts in this bracket.
+    #[serde(default)]
+    #[sqlx(default)]
+    pub finished_matches: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]

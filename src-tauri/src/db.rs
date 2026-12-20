@@ -1607,29 +1607,220 @@ impl DatabaseManager {
         .map_err(|e| format!("Gagal memuat atlet untuk kategori: {}", e))
     }
 
+    /// Computes `total_matches` and `finished_matches` for a slice of bagans from their non-team,
+    /// non-round-5 `backend_detailbagan` rows (consistent across single, pool, final, repechage,
+    /// round-robin, festival, BOB, and 1-athlete solo brackets).
+    fn apply_bagan_completion_counts(
+        bagans: &mut [Bagan],
+        rows: &[(i64, Option<i32>, Option<i32>, Option<i64>, Option<i64>, bool)],
+        sibling_pool_counts: &HashMap<i64, i64>,
+    ) {
+        let mut rows_by_bagan: HashMap<i64, Vec<(Option<i32>, Option<i32>, Option<i64>, Option<i64>, bool)>> =
+            HashMap::new();
+        for &(bagan_id, round, urutan, a1, a2, selesai) in rows {
+            rows_by_bagan
+                .entry(bagan_id)
+                .or_default()
+                .push((round, urutan, a1, a2, selesai));
+        }
+
+        for b in bagans.iter_mut() {
+            let empty = Vec::new();
+            let b_rows = rows_by_bagan.get(&b.id).unwrap_or(&empty);
+            let upper = b.nama_bagan.as_deref().unwrap_or("").to_uppercase();
+            let kind = b.bagan_kind.as_deref();
+
+            let is_festival = kind == Some("festival") || upper.contains("FESTIVAL");
+            let is_repechage = kind == Some("repechage")
+                || upper.contains("REFERCHANGE")
+                || upper.contains("REPECHAGE");
+            let is_rr = b.round_robin || kind == Some("round_robin");
+            let is_final = !is_festival
+                && !is_repechage
+                && !is_rr
+                && (kind == Some("final")
+                    || (kind.is_none() && (b.pool == 0 || upper.ends_with("FINAL"))));
+
+            let finished = b_rows.iter().filter(|r| r.4).count() as i64;
+
+            let expected_total: i64 = if is_rr || is_repechage {
+                b_rows.len() as i64
+            } else if is_festival {
+                let mut group_athletes: HashMap<i32, HashSet<i64>> = HashMap::new();
+                let mut group_fin: HashMap<i32, i64> = HashMap::new();
+                for &(round, urutan, a1, a2, selesai) in b_rows {
+                    let r = round.unwrap_or(0);
+                    let u = urutan.unwrap_or(1).max(1);
+                    let g = if r == 1 {
+                        (u + 1) / 2
+                    } else if r == 2 {
+                        u
+                    } else {
+                        0
+                    };
+                    let set = group_athletes.entry(g).or_default();
+                    if let Some(id) = a1 {
+                        set.insert(id);
+                    }
+                    if let Some(id) = a2 {
+                        set.insert(id);
+                    }
+                    if selesai {
+                        *group_fin.entry(g).or_insert(0) += 1;
+                    }
+                }
+                let mut total = 0i64;
+                for (g, athletes) in &group_athletes {
+                    let n = athletes.len() as i64;
+                    let g_tot = if n >= 2 { n - 1 } else if n == 1 { 1 } else { 0 };
+                    let g_fin = group_fin.get(g).copied().unwrap_or(0);
+                    total += g_tot.max(g_fin);
+                }
+                for (g, &g_fin) in &group_fin {
+                    if !group_athletes.contains_key(g) {
+                        total += g_fin;
+                    }
+                }
+                total
+            } else {
+                let mut athletes: HashSet<i64> = HashSet::new();
+                for &(_, _, a1, a2, _) in b_rows {
+                    if let Some(id) = a1 {
+                        athletes.insert(id);
+                    }
+                    if let Some(id) = a2 {
+                        athletes.insert(id);
+                    }
+                }
+                let n = athletes.len() as i64;
+                let effective = if is_final {
+                    let siblings = b
+                        .nomor_tanding_id
+                        .and_then(|nt| sibling_pool_counts.get(&nt).copied())
+                        .unwrap_or(0);
+                    n.max(siblings)
+                } else {
+                    n
+                };
+                if effective >= 2 {
+                    effective - 1
+                } else if effective == 1 {
+                    1
+                } else {
+                    0
+                }
+            };
+
+            b.finished_matches = finished;
+            b.total_matches = expected_total.max(finished);
+        }
+    }
+
+    fn is_pool_bagan_item(b: &Bagan) -> bool {
+        let upper = b.nama_bagan.as_deref().unwrap_or("").to_uppercase();
+        let kind = b.bagan_kind.as_deref();
+        if kind == Some("pool") {
+            return true;
+        }
+        if kind.is_some() {
+            return false;
+        }
+        !b.round_robin
+            && !upper.contains("FESTIVAL")
+            && !upper.contains("REFERCHANGE")
+            && !upper.contains("REPECHAGE")
+            && b.pool >= 2
+            && upper.contains("POOL ")
+    }
+
     /// Fetches all brackets (Bagan) for a specific event (pure read — never mutates existing kodes).
     pub async fn get_bagans(&self, event_id: i64) -> Result<Vec<Bagan>, String> {
         let pool = self.get_pool()?;
 
-        sqlx::query_as::<_, Bagan>(
+        let mut bagans = sqlx::query_as::<_, Bagan>(
             "SELECT id, event_id, nama_bagan, nomor_tanding_id, tipe_tanding, juara_1_id, juara_2_id, juara_3a_id, juara_3b_id, peringkat_5_id, peringkat_6_id, peringkat_7_id, peringkat_8_id, round_robin, pool, kode, is_bob, has_vr, layout_type, bagan_kind, pool_index FROM backend_bagan WHERE event_id = ? ORDER BY CAST(COALESCE(NULLIF(kode, ''), '9999') AS INTEGER) ASC, id ASC"
         )
         .bind(event_id)
         .fetch_all(pool)
         .await
-        .map_err(|e| format!("Gagal memuat daftar bagan: {}", e))
+        .map_err(|e| format!("Gagal memuat daftar bagan: {}", e))?;
+
+        if !bagans.is_empty() {
+            let rows: Vec<(i64, Option<i32>, Option<i32>, Option<i64>, Option<i64>, bool)> = sqlx::query_as(
+                "SELECT d.bagan_id, d.round, d.urutan, d.atlet1_id, d.atlet2_id, d.selesai
+                 FROM backend_detailbagan d
+                 JOIN backend_bagan b ON d.bagan_id = b.id
+                 WHERE b.event_id = ? AND COALESCE(d.team, 0) = 0 AND COALESCE(d.round, 0) != 5"
+            )
+            .bind(event_id)
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
+
+            let mut sibling_pool_counts: HashMap<i64, i64> = HashMap::new();
+            for b in &bagans {
+                if Self::is_pool_bagan_item(b) {
+                    if let Some(nt_id) = b.nomor_tanding_id {
+                        *sibling_pool_counts.entry(nt_id).or_insert(0) += 1;
+                    }
+                }
+            }
+            Self::apply_bagan_completion_counts(&mut bagans, &rows, &sibling_pool_counts);
+        }
+
+        Ok(bagans)
     }
 
     /// Fetches a single bracket (Bagan) by its ID
     pub async fn get_bagan_by_id(&self, bagan_id: i64) -> Result<Option<Bagan>, String> {
         let pool = self.get_pool()?;
-        sqlx::query_as::<_, Bagan>(
+        let mut bagan = sqlx::query_as::<_, Bagan>(
             "SELECT id, event_id, nama_bagan, nomor_tanding_id, tipe_tanding, juara_1_id, juara_2_id, juara_3a_id, juara_3b_id, peringkat_5_id, peringkat_6_id, peringkat_7_id, peringkat_8_id, round_robin, pool, kode, is_bob, has_vr, layout_type, bagan_kind, pool_index FROM backend_bagan WHERE id = ?"
         )
         .bind(bagan_id)
         .fetch_optional(pool)
         .await
-        .map_err(|e| format!("Gagal memuat bagan #{}: {}", bagan_id, e))
+        .map_err(|e| format!("Gagal memuat bagan #{}: {}", bagan_id, e))?;
+
+        if let Some(ref mut b) = bagan {
+            let rows: Vec<(i64, Option<i32>, Option<i32>, Option<i64>, Option<i64>, bool)> = sqlx::query_as(
+                "SELECT bagan_id, round, urutan, atlet1_id, atlet2_id, selesai
+                 FROM backend_detailbagan
+                 WHERE bagan_id = ? AND COALESCE(team, 0) = 0 AND COALESCE(round, 0) != 5"
+            )
+            .bind(bagan_id)
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
+
+            let mut sibling_pool_counts: HashMap<i64, i64> = HashMap::new();
+            if let Some(nt_id) = b.nomor_tanding_id {
+                let kind = b.bagan_kind.as_deref();
+                let upper = b.nama_bagan.as_deref().unwrap_or("").to_uppercase();
+                let is_final = kind == Some("final")
+                    || (kind.is_none() && (b.pool == 0 || upper.ends_with("FINAL")));
+                if is_final {
+                    let count: i64 = sqlx::query_scalar(
+                        "SELECT COUNT(*) FROM backend_bagan
+                         WHERE nomor_tanding_id = ? AND id != ?
+                           AND (bagan_kind = 'pool'
+                                OR (bagan_kind IS NULL AND pool >= 2 AND UPPER(COALESCE(nama_bagan, '')) LIKE '%POOL %'
+                                    AND UPPER(COALESCE(nama_bagan, '')) NOT LIKE '%FESTIVAL%'))"
+                    )
+                    .bind(nt_id)
+                    .bind(bagan_id)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap_or(0);
+                    if count > 0 {
+                        sibling_pool_counts.insert(nt_id, count);
+                    }
+                }
+            }
+            Self::apply_bagan_completion_counts(std::slice::from_mut(b), &rows, &sibling_pool_counts);
+        }
+
+        Ok(bagan)
     }
 
     /// Fetches podium standings (Juara 1, 2, 3A, 3B) for a bagan or category
@@ -2167,6 +2358,10 @@ impl DatabaseManager {
     /// Creates a round-robin tournament bracket for a small category (2–5 athletes)
     pub async fn create_round_robin_bagan(&self, event_id: i64, nomor_tanding_id: i64) -> Result<i64, String> {
         crate::license::ensure(crate::license::Module::Drawing)?;
+        self.create_round_robin_bagan_inner(event_id, nomor_tanding_id).await
+    }
+
+    pub(crate) async fn create_round_robin_bagan_inner(&self, event_id: i64, nomor_tanding_id: i64) -> Result<i64, String> {
         let pool = self.get_pool()?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(|e| format!("Gagal memulai transaksi: {}", e))?;
 
@@ -4453,6 +4648,16 @@ impl DatabaseManager {
         vr_category_ids: Vec<i64>,
     ) -> Result<DrawingSummary, String> {
         crate::license::ensure(crate::license::Module::Drawing)?;
+        self.execute_drawing_bagan_inner(event_id, category_ids, shuffle_type, vr_category_ids).await
+    }
+
+    pub(crate) async fn execute_drawing_bagan_inner(
+        &self,
+        event_id: i64,
+        category_ids: Vec<i64>,
+        shuffle_type: &str,
+        vr_category_ids: Vec<i64>,
+    ) -> Result<DrawingSummary, String> {
         self.ensure_no_results(&category_ids).await?;
         let pool = self.get_pool()?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(|e| format!("Gagal memulai transaksi: {}", e))?;
@@ -4915,7 +5120,7 @@ impl DatabaseManager {
         })
     }
 
-    /// Executes drawing for festival categories (4 athletes per group, up to 4 groups per bagan)
+    /// Executes drawing for festival categories (4 athletes per group, up to 6 groups per bagan)
     pub async fn execute_drawing_festival_bagan(
         &self,
         event_id: i64,
@@ -4923,6 +5128,15 @@ impl DatabaseManager {
         shuffle_type: &str,
     ) -> Result<DrawingSummary, String> {
         crate::license::ensure(crate::license::Module::Drawing)?;
+        self.execute_drawing_festival_bagan_inner(event_id, category_ids, shuffle_type).await
+    }
+
+    pub(crate) async fn execute_drawing_festival_bagan_inner(
+        &self,
+        event_id: i64,
+        category_ids: Vec<i64>,
+        shuffle_type: &str,
+    ) -> Result<DrawingSummary, String> {
         self.ensure_no_results(&category_ids).await?;
         let pool = self.get_pool()?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(|e| format!("Gagal memulai transaksi: {}", e))?;
@@ -12787,6 +13001,10 @@ impl DatabaseManager {
     /// Creates a Best of the Best (BOB) tournament bracket from the gold medalists of selected categories
     pub async fn create_bob_bagan(&self, input: CreateBobBaganInput) -> Result<BobBaganResult, String> {
         crate::license::ensure(crate::license::Module::Drawing)?;
+        self.create_bob_bagan_inner(input).await
+    }
+
+    pub(crate) async fn create_bob_bagan_inner(&self, input: CreateBobBaganInput) -> Result<BobBaganResult, String> {
         let pool = self.get_pool()?;
 
         let nama_bob = input.nama_bob.trim();
@@ -14397,5 +14615,139 @@ mod summary_team_members_tests {
         }
         eprintln!("team golds with members checked: {checked_with_members}");
         drop(pool);
+    }
+
+    #[tokio::test]
+    async fn bagan_completion_counts_cover_all_bracket_kinds() {
+        let Some(t) = real_db_copy().await else { return };
+        let demo = t
+            .db
+            .create_demo_event(
+                Some("TEST COMPLETION METER".to_string()),
+                Some("TCM".to_string()),
+                crate::demo_event::DemoEventPreset::Ready,
+            )
+            .await
+            .expect("create_demo_event ready failed");
+
+        let bagans = t.db.get_bagans(demo.event.id).await.expect("get_bagans failed");
+        assert!(!bagans.is_empty(), "demo event must produce bagans");
+
+        // Invariant: 0 <= finished_matches <= total_matches for every bagan, and get_bagan_by_id agrees.
+        let mut saw_zero = false;
+        let mut saw_full = false;
+        let mut saw_festival = false;
+        let mut saw_final = false;
+        let mut saw_rr = false;
+        let mut saw_repechage = false;
+
+        for b in &bagans {
+            assert!(
+                b.finished_matches >= 0 && b.finished_matches <= b.total_matches,
+                "invalid counts for {:?} ({}): {}/{}",
+                b.nama_bagan,
+                b.id,
+                b.finished_matches,
+                b.total_matches
+            );
+            let single = t
+                .db
+                .get_bagan_by_id(b.id)
+                .await
+                .expect("get_bagan_by_id failed")
+                .expect("bagan missing");
+            assert_eq!(
+                (single.finished_matches, single.total_matches),
+                (b.finished_matches, b.total_matches),
+                "get_bagan_by_id mismatch for bagan {} ({:?})",
+                b.id,
+                b.nama_bagan
+            );
+
+            if b.total_matches > 0 && b.finished_matches == 0 {
+                saw_zero = true;
+            }
+            if b.total_matches > 0 && b.finished_matches == b.total_matches {
+                saw_full = true;
+            }
+            match b.bagan_kind.as_deref() {
+                Some("festival") => {
+                    saw_festival = true;
+                    assert!(b.total_matches > 0, "festival bagan should have expected bouts");
+                }
+                Some("final") => {
+                    saw_final = true;
+                    assert!(b.total_matches >= 1, "pool final bagan should expect >= 1 bout");
+                }
+                Some("round_robin") => {
+                    saw_rr = true;
+                    assert!(b.total_matches >= 3, "3+ athlete RR should have >= 3 bouts");
+                }
+                Some("repechage") => {
+                    saw_repechage = true;
+                }
+                _ => {}
+            }
+        }
+
+        assert!(saw_zero, "expected at least one 0% bagan in ready demo");
+        assert!(saw_full, "expected at least one 100% bagan in ready demo");
+        assert!(saw_festival, "expected festival bagan");
+        assert!(saw_final, "expected pool final bagan");
+        assert!(saw_rr, "expected round-robin bagan");
+        assert!(saw_repechage, "expected repechage bagan");
+
+        // Play 1 bout in a 0% single/pool bagan with total_matches >= 2 and verify partial progress
+        // does not shift total_matches.
+        let unplayed = bagans
+            .iter()
+            .find(|b| {
+                b.finished_matches == 0
+                    && b.total_matches >= 2
+                    && matches!(b.bagan_kind.as_deref(), Some("single") | Some("pool"))
+            })
+            .expect("expected an unplayed multi-bout elimination bagan");
+        let details = t.db.get_detail_bagan(unplayed.id).await.unwrap();
+        let playable = details
+            .iter()
+            .find(|d| !d.selesai && d.atlet1_id.is_some() && d.atlet2_id.is_some())
+            .expect("expected a playable bout");
+
+        t.db
+            .save_match_result(crate::models::SaveMatchInput {
+                match_id: playable.id,
+                bagan_id: unplayed.id,
+                score1: Some("3".to_string()),
+                score2: Some("1".to_string()),
+                scorekecil1: None,
+                scorekecil2: None,
+                pemenang: Some("1".to_string()),
+                kata1: None,
+                kata2: None,
+                vr1: false,
+                vr2: false,
+                hantei: false,
+                selesai: true,
+                senshu: None,
+                penalties1: None,
+                penalties2: None,
+                juri_scores1: None,
+                juri_scores2: None,
+                win_reason: None,
+            })
+            .await
+            .expect("save_match_result failed");
+
+        let updated = t
+            .db
+            .get_bagan_by_id(unplayed.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.finished_matches, 1);
+        assert_eq!(
+            updated.total_matches, unplayed.total_matches,
+            "total_matches must stay stable as bouts complete"
+        );
     }
 }
