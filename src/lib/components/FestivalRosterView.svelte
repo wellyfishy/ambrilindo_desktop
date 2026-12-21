@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onDestroy } from "svelte";
   import { invoke } from "$lib/api_client";
   import { printWithOrientation } from "$lib/print_helper";
   import { FORKI_LOGO_DATA_URL, AMBRILINDO_LOGO_DATA_URL } from "$lib/assets_base64";
   import FestivalSmartMixModal from "$lib/components/FestivalSmartMixModal.svelte";
   import FestivalAutoMixModal from "$lib/components/FestivalAutoMixModal.svelte";
+  import { registerUnsavedGuard } from "$lib/unsavedGuard.svelte";
   import type { FestivalMixGroupData } from "$lib/festival_mix_helper";
   import type {
     FestivalRosterData,
@@ -32,12 +33,14 @@
   let selectedDiscipline = $state<"all" | "kata" | "kumite">("all");
   let searchQuery = $state("");
 
-  // --- Mix Modal State ---
+  // --- Mix Modal State (Non-Destructive via FestivalMixGroupData) ---
   let mixModalOpen = $state(false);
   let mixSourceIds = $state<number[]>([]);
   let mixNewName = $state("");
-  let mixDeleteSources = $state(true);
   let isMixing = $state(false);
+
+  // Click-to-swap athlete across matches within the same category
+  let swapPick = $state<{ catId: number; matchNum: number; side: "aka" | "ao" } | null>(null);
 
   // Non-Destructive Mix Groups & Auto Mix Modal State
   let mixGroups = $state<FestivalMixGroupData[]>([]);
@@ -55,6 +58,29 @@
   // --- Print View State (Table Roster) ---
   let printModalOpen = $state(false);
   let printSelectedTatamiId = $state<number | "all">("all");
+
+  onDestroy(
+    registerUnsavedGuard({
+      label: "Roster Festival",
+      isDirty: () => isDirty,
+      save: handleSaveState,
+    })
+  );
+
+  function handleWindowKeydown(e: KeyboardEvent) {
+    if (e.key !== "Escape") return;
+    if (swapPick) {
+      swapPick = null;
+      return;
+    }
+    if (mixModalOpen && !isMixing) {
+      mixModalOpen = false;
+      return;
+    }
+    if (printModalOpen) {
+      printModalOpen = false;
+    }
+  }
 
   $effect(() => {
     if (eventId) {
@@ -107,6 +133,8 @@
         return {
           ...sec,
           categories: filteredCategories,
+          total_athletes: filteredCategories.reduce((sum, c) => sum + c.atlet_count, 0),
+          total_matches: filteredCategories.reduce((sum, c) => sum + c.match_count, 0),
         };
       })
       .filter((sec) => sec.categories.length > 0 || selectedTatamiId !== "all");
@@ -189,6 +217,75 @@
 
   function markDirty() {
     isDirty = true;
+  }
+
+  // Unmixed categories eligible for non-destructive manual mix
+  let unmixedCategoriesList = $derived(
+    allCategoriesList.filter((c) => c.mixed_from.length === 0)
+  );
+
+  function recomputeMatchClashes() {
+    if (!data) return;
+    let clashes = 0;
+    for (const sec of data.sections) {
+      for (const cat of sec.categories) {
+        for (const m of cat.matches) {
+          const u1 = (m.aka.utusan || "").trim().toLowerCase();
+          const u2 = (m.ao?.utusan || "").trim().toLowerCase();
+          m.is_clash = !!(m.ao && u1 && u2 && u1 !== "-" && u2 !== "-" && u1 === u2);
+          if (m.is_clash) clashes++;
+        }
+      }
+    }
+    data.total_clashes = clashes;
+  }
+
+  function handleClickAthleteSlot(catId: number, matchNum: number, side: "aka" | "ao") {
+    if (!data) return;
+    if (swapPick && swapPick.catId === catId && swapPick.matchNum === matchNum && swapPick.side === side) {
+      swapPick = null;
+      return;
+    }
+    if (!swapPick || swapPick.catId !== catId) {
+      // Only allow starting a pick from an occupied slot
+      let occupied = false;
+      for (const sec of data.sections) {
+        const cat = sec.categories.find((c) => c.id === catId);
+        const m = cat?.matches.find((x) => x.match_num === matchNum);
+        if (m) {
+          occupied = side === "aka" ? !!m.aka : !!m.ao;
+          break;
+        }
+      }
+      if (!occupied) return;
+      swapPick = { catId, matchNum, side };
+      return;
+    }
+
+    // Perform swap within the same category
+    for (const sec of data.sections) {
+      const cat = sec.categories.find((c) => c.id === catId);
+      if (!cat) continue;
+      const m1 = cat.matches.find((x) => x.match_num === swapPick!.matchNum);
+      const m2 = cat.matches.find((x) => x.match_num === matchNum);
+      if (!m1 || !m2) break;
+      const a1 = swapPick.side === "aka" ? m1.aka : m1.ao;
+      const a2 = side === "aka" ? m2.aka : m2.ao;
+      if (!a1 || !a2) {
+        // Avoid leaving AKA empty; only swap occupied slots
+        swapPick = null;
+        return;
+      }
+      if (swapPick.side === "aka") m1.aka = a2;
+      else m1.ao = a2;
+      if (side === "aka") m2.aka = a1;
+      else m2.ao = a1;
+      recomputeMatchClashes();
+      markDirty();
+      swapPick = null;
+      return;
+    }
+    swapPick = null;
   }
 
   // Swap Aka and Ao within a match
@@ -290,8 +387,8 @@
     return { tatami_assignments, athlete_pairings };
   }
 
-  async function handleSaveState() {
-    if (!data) return;
+  async function handleSaveState(): Promise<boolean> {
+    if (!data) return true;
     isSaving = true;
     try {
       const statePayload = buildCurrentRosterState();
@@ -301,9 +398,11 @@
       });
       isDirty = false;
       onShowToast("Roster festival berhasil disimpan ke database.", "success");
+      return true;
     } catch (e: any) {
       console.error("Gagal menyimpan roster festival:", e);
       onShowToast(`Gagal menyimpan: ${e}`, "error");
+      return false;
     } finally {
       isSaving = false;
     }
@@ -342,16 +441,10 @@
     }
   }
 
-  // Open Mix Modal
+  // Open Non-Destructive Manual Mix Modal directly (never hijacked by Smart Mix)
   function openMixModal() {
-    const sparseCat = allCategoriesList.find((c) => c.atlet_count <= 2 && c.mixed_from.length === 0);
-    if (sparseCat) {
-      openSmartMixForCategory(sparseCat);
-      return;
-    }
     mixSourceIds = [];
     mixNewName = "";
-    mixDeleteSources = true;
     mixModalOpen = true;
   }
 
@@ -375,19 +468,29 @@
     }
 
     isMixing = true;
+    const previousGroups = mixGroups;
     try {
-      const res: FestivalRosterData = await invoke("mix_festival_categories", {
-        eventId,
-        sourceIds: mixSourceIds,
-        targetId: null,
-        newName: `FESTIVAL ${stripped}`,
-        deleteSources: mixDeleteSources,
-      });
-      data = res;
-      isDirty = false;
+      const [primaryId, ...secondaryIds] = mixSourceIds;
+      const involved = new Set(mixSourceIds);
+      const nextGroups: FestivalMixGroupData[] = [
+        ...mixGroups.filter(
+          (g) =>
+            !involved.has(g.primary_category_id) &&
+            !g.secondary_category_ids.some((sid) => involved.has(sid))
+        ),
+        {
+          primary_category_id: primaryId,
+          secondary_category_ids: secondaryIds,
+          bagan_name: `FESTIVAL ${stripped}`,
+        },
+      ];
+      await invoke("save_festival_mix_groups", { eventId, mixGroups: nextGroups });
+      mixGroups = nextGroups;
       mixModalOpen = false;
-      onShowToast("Penggabungan kelas festival berhasil diterapkan.", "success");
+      await loadFestivalData();
+      onShowToast("Penggabungan kelas festival (non-destruktif) berhasil diterapkan.", "success");
     } catch (e: any) {
+      mixGroups = previousGroups;
       console.error("Gagal menggabungkan kelas:", e);
       onShowToast(`Gagal menggabungkan kelas: ${e}`, "error");
     } finally {
@@ -426,6 +529,8 @@
     printWithOrientation("portrait", "8mm");
   }
 </script>
+
+<svelte:window onkeydown={handleWindowKeydown} />
 
 <div class="h-full flex flex-col p-6 select-none bg-[#14161b] text-zinc-200 overflow-hidden font-sans relative festival-editor-main {printModalOpen ? 'hidden print:hidden' : 'print:hidden'}">
   <!-- Header Bar -->
@@ -479,10 +584,13 @@
         <span>Mix Manual</span>
       </button>
 
-      <!-- Cetak Roster -->
+      <!-- Cetak Roster (always resets tatami filter to all) -->
       <button
-        onclick={() => (printModalOpen = true)}
-        class="h-9 px-3 bg-white/[0.04] hover:bg-white/[0.08] text-sky-300 hover:text-white font-semibold text-xs rounded-xl border border-sky-500/20 transition-all flex items-center space-x-1.5"
+        onclick={() => {
+          printSelectedTatamiId = "all";
+          printModalOpen = true;
+        }}
+        class="h-9 px-3 bg-white/[0.04] hover:bg-white/[0.08] text-sky-300 hover:text-white font-semibold text-xs rounded-xl border border-sky-500/20 transition-all flex items-center space-x-1.5 cursor-pointer"
         title="Buka Pratinjau Dokumen Siap Cetak Roster Festival (Tabel Run Sheet)"
       >
         <svg class="w-3.5 h-3.5 text-sky-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -616,6 +724,20 @@
       </div>
     </div>
   </div>
+
+  <!-- Click-to-swap hint banner -->
+  {#if swapPick}
+    <div class="mb-2.5 px-3.5 py-2 rounded-xl bg-amber-500/15 border border-amber-500/35 text-xs text-amber-200 flex items-center justify-between gap-2 shrink-0">
+      <span>Mode tukar aktif — klik atlet lain pada kategori yang sama untuk menukar posisi.</span>
+      <button
+        type="button"
+        onclick={() => (swapPick = null)}
+        class="px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-white text-[11px] font-semibold cursor-pointer"
+      >
+        Batal (ESC)
+      </button>
+    </div>
+  {/if}
 
   <!-- Main Scrollable Content Area -->
   <div class="flex-1 overflow-y-auto min-h-0 space-y-4 pr-1 scrollbar-thin">
@@ -772,6 +894,8 @@
                     </thead>
                     <tbody class="divide-y divide-white/[0.04]">
                       {#each cat.matches as m}
+                        {@const akaSelected = swapPick?.catId === cat.id && swapPick?.matchNum === m.match_num && swapPick?.side === "aka"}
+                        {@const aoSelected = swapPick?.catId === cat.id && swapPick?.matchNum === m.match_num && swapPick?.side === "ao"}
                         <tr class="hover:bg-white/[0.02] transition {m.is_clash ? 'bg-rose-500/[0.04]' : ''}">
                           <!-- Match Number -->
                           <td class="py-2 px-3 text-center font-bold font-mono text-zinc-400">
@@ -779,8 +903,17 @@
                           </td>
 
                           <!-- Sudut Merah (AKA) -->
-                          <td class="py-2 px-3">
-                            <div class="flex items-start space-x-2">
+                          <td class="py-1.5 px-2">
+                            <button
+                              type="button"
+                              onclick={() => handleClickAthleteSlot(cat.id, m.match_num, "aka")}
+                              title={swapPick?.catId === cat.id ? "Klik untuk menukar dengan atlet yang dipilih" : "Klik untuk memilih dan menukar posisi atlet antar partai"}
+                              class="w-full text-left px-1.5 py-1 rounded-lg transition cursor-pointer flex items-start space-x-2 {akaSelected
+                                ? 'bg-amber-500/20 ring-1 ring-amber-400'
+                                : swapPick?.catId === cat.id
+                                  ? 'hover:bg-amber-500/10 hover:ring-1 hover:ring-amber-400/50'
+                                  : 'hover:bg-white/[0.04]'}"
+                            >
                               <span class="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30 mt-0.5 shrink-0">
                                 AKA
                               </span>
@@ -792,13 +925,22 @@
                                   <span class="text-zinc-300 font-semibold">{m.aka.utusan}</span>
                                 </div>
                               </div>
-                            </div>
+                            </button>
                           </td>
 
                           <!-- Sudut Biru (AO) -->
-                          <td class="py-2 px-3 border-l border-white/[0.04]">
+                          <td class="py-1.5 px-2 border-l border-white/[0.04]">
                             {#if m.ao}
-                              <div class="flex items-start space-x-2">
+                              <button
+                                type="button"
+                                onclick={() => handleClickAthleteSlot(cat.id, m.match_num, "ao")}
+                                title={swapPick?.catId === cat.id ? "Klik untuk menukar dengan atlet yang dipilih" : "Klik untuk memilih dan menukar posisi atlet antar partai"}
+                                class="w-full text-left px-1.5 py-1 rounded-lg transition cursor-pointer flex items-start space-x-2 {aoSelected
+                                  ? 'bg-amber-500/20 ring-1 ring-amber-400'
+                                  : swapPick?.catId === cat.id
+                                    ? 'hover:bg-amber-500/10 hover:ring-1 hover:ring-amber-400/50'
+                                    : 'hover:bg-white/[0.04]'}"
+                              >
                                 <span class="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-sky-500/20 text-sky-300 border border-sky-500/30 mt-0.5 shrink-0">
                                   AO
                                 </span>
@@ -810,9 +952,9 @@
                                     <span class="text-zinc-300 font-semibold">{m.ao.utusan}</span>
                                   </div>
                                 </div>
-                              </div>
+                              </button>
                             {:else}
-                              <div class="text-[11px] font-mono text-zinc-500 italic">
+                              <div class="px-1.5 py-1 text-[11px] font-mono text-zinc-500 italic">
                                 TANPA LAWAN
                               </div>
                             {/if}
@@ -883,97 +1025,108 @@
 </div>
 
 <!-- ========================================================================= -->
-<!-- MODAL: MIX / GABUNG KELAS FESTIVAL                                       -->
+<!-- MODAL: MIX / GABUNG KELAS FESTIVAL (NON-DESTRUKTIF)                       -->
 <!-- ========================================================================= -->
 {#if mixModalOpen}
-  <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs animate-in fade-in duration-100 no-print">
-    <div class="bg-[#181a20] border border-white/10 rounded-2xl p-6 shadow-2xl max-w-xl w-full flex flex-col max-h-[85vh]">
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs animate-in fade-in duration-100 no-print"
+    onmousedown={(e) => {
+      if (e.target === e.currentTarget && !isMixing) mixModalOpen = false;
+    }}
+  >
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="mix-manual-title"
+      class="bg-[#181a20] border border-white/10 rounded-2xl p-6 shadow-2xl max-w-xl w-full flex flex-col max-h-[85vh]"
+    >
       <div class="flex items-center justify-between pb-3 border-b border-white/[0.08] shrink-0">
         <div class="flex items-center space-x-2">
           <svg class="w-4 h-4 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
           </svg>
-          <h3 class="text-base font-black text-white uppercase tracking-tight">Mix / Gabung Kategori Festival</h3>
+          <h3 id="mix-manual-title" class="text-base font-black text-white uppercase tracking-tight">Mix / Gabung Kategori Festival</h3>
         </div>
-        <button onclick={() => (mixModalOpen = false)} class="text-zinc-400 hover:text-white p-1" title="Tutup dialog">
+        <button type="button" onclick={() => (mixModalOpen = false)} disabled={isMixing} class="text-zinc-400 hover:text-white p-1 cursor-pointer" title="Tutup dialog" aria-label="Tutup">
           <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </div>
 
-      <div class="py-4 space-y-4 overflow-y-auto pr-1 scrollbar-thin">
-        <p class="text-xs text-zinc-400">
-          Pilih 2 atau lebih kategori festival yang ingin digabung. Seluruh atlet akan dipindahkan ke kategori baru dan sistem otomatis melakukan anti-bentrok kontingen.
-        </p>
+      <form onsubmit={(e) => { e.preventDefault(); executeMixCategories(); }} class="flex flex-col flex-1 min-h-0">
+        <div class="py-4 space-y-4 overflow-y-auto pr-1 scrollbar-thin flex-1">
+          <p class="text-xs text-zinc-400 leading-relaxed">
+            Pilih 2 atau lebih kategori festival yang ingin digabung secara <strong class="text-zinc-200">non-destruktif</strong>. Kategori asli tetap aman di database dan dapat dipisah kembali kapan saja lewat tombol <em>Lepas Mix</em>.
+          </p>
 
-        <!-- 1. Source Categories Multi-Select -->
-        <div>
-          <span class="block text-[11px] font-mono text-zinc-400 uppercase mb-1.5 font-semibold">
-            1. Pilih Kategori Asal yang Ingin Digabung:
-          </span>
-          <div class="max-h-48 overflow-y-auto rounded-xl border border-white/[0.08] bg-[#14161b] p-2 space-y-1 scrollbar-thin">
-            {#each allCategoriesList as cat}
-              <label class="flex items-center justify-between p-2 rounded-lg hover:bg-white/[0.04] transition cursor-pointer text-xs {mixSourceIds.includes(cat.id) ? 'bg-white/[0.06]' : ''}">
-                <div class="flex items-center space-x-2 min-w-0">
-                  <input
-                    type="checkbox"
-                    checked={mixSourceIds.includes(cat.id)}
-                    onchange={() => toggleMixSource(cat.id)}
-                    class="rounded accent-amber-500"
-                  />
-                  <span class="truncate text-white font-medium">{cat.display_name}</span>
-                </div>
-                <span class="text-[10px] font-mono text-zinc-400 shrink-0 ml-2">
-                  {cat.atlet_count} Atlet
-                </span>
-              </label>
-            {/each}
-          </div>
-          <span class="text-[10px] font-mono text-amber-400 mt-1 block">
-            {mixSourceIds.length} kategori dipilih
-          </span>
-        </div>
-
-        <!-- 2. New Category Name -->
-        <div>
-          <label for="mix-new-name-input" class="block text-[11px] font-mono text-zinc-400 uppercase mb-1">
-            2. Nama Kategori Gabungan Baru:
-          </label>
-          <div class="flex items-center rounded-xl border border-white/10 bg-[#14161b] overflow-hidden focus-within:border-white/30">
-            <span class="px-3 py-2 text-xs font-mono font-bold bg-white/[0.06] text-amber-300 border-r border-white/10 shrink-0">
-              FESTIVAL
+          <!-- 1. Source Categories Multi-Select -->
+          <div>
+            <span class="block text-[11px] font-mono text-zinc-400 uppercase mb-1.5 font-semibold">
+              1. Pilih Kategori Asal yang Ingin Digabung:
             </span>
-            <input
-              id="mix-new-name-input"
-              type="text"
-              bind:value={mixNewName}
-              placeholder="PRA USIA DINI (MIX USIA DINI) - KATA PUTRI"
-              class="w-full bg-transparent text-white text-xs px-3 py-2 outline-none uppercase"
-            />
+            <div class="max-h-48 overflow-y-auto rounded-xl border border-white/[0.08] bg-[#14161b] p-2 space-y-1 scrollbar-thin">
+              {#each unmixedCategoriesList as cat (cat.id)}
+                <label class="flex items-center justify-between p-2 rounded-lg hover:bg-white/[0.04] transition cursor-pointer text-xs {mixSourceIds.includes(cat.id) ? 'bg-white/[0.06]' : ''}">
+                  <div class="flex items-center space-x-2 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={mixSourceIds.includes(cat.id)}
+                      onchange={() => toggleMixSource(cat.id)}
+                      class="rounded accent-amber-500"
+                    />
+                    <span class="truncate text-white font-medium">{cat.display_name}</span>
+                  </div>
+                  <span class="text-[10px] font-mono text-zinc-400 shrink-0 ml-2">
+                    {cat.atlet_count} Atlet
+                  </span>
+                </label>
+              {:else}
+                <p class="p-3 text-xs text-zinc-500 text-center">Semua kategori sudah tergabung dalam grup mix.</p>
+              {/each}
+            </div>
+            <span class="text-[10px] font-mono text-amber-400 mt-1 block">
+              {mixSourceIds.length} kategori dipilih
+            </span>
+          </div>
+
+          <!-- 2. New Category Name -->
+          <div>
+            <label for="mix-new-name-input" class="block text-[11px] font-mono text-zinc-400 uppercase mb-1">
+              2. Nama Kategori Gabungan Baru:
+            </label>
+            <div class="flex items-center rounded-xl border border-white/10 bg-[#14161b] overflow-hidden focus-within:border-white/30">
+              <span class="px-3 py-2 text-xs font-mono font-bold bg-white/[0.06] text-amber-300 border-r border-white/10 shrink-0">
+                FESTIVAL
+              </span>
+              <input
+                id="mix-new-name-input"
+                type="text"
+                bind:value={mixNewName}
+                placeholder="PRA USIA DINI (MIX USIA DINI) - KATA PUTRI"
+                class="w-full bg-transparent text-white text-xs px-3 py-2 outline-none uppercase select-text"
+              />
+            </div>
           </div>
         </div>
 
-        <!-- 3. Delete Empty Sources Option -->
-        <label class="flex items-center space-x-2 cursor-pointer p-3 rounded-xl bg-[#14161b] border border-white/[0.06]">
-          <input type="checkbox" bind:checked={mixDeleteSources} class="rounded accent-amber-500" />
-          <span class="text-xs font-semibold text-white">Hapus kategori asal yang kosong setelah penggabungan</span>
-        </label>
-      </div>
-
-      <div class="flex items-center justify-end space-x-2 pt-3 border-t border-white/[0.08] shrink-0">
-        <button
-          onclick={() => (mixModalOpen = false)}
-          class="h-9 px-3.5 bg-white/[0.04] text-zinc-300 hover:text-white text-xs font-semibold rounded-xl border border-white/10"
-        >
-          Batal
-        </button>
-        <button
-          onclick={executeMixCategories}
-          disabled={isMixing || mixSourceIds.length < 2}
-          class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl shadow-md transition disabled:opacity-50"
-        >
-          {isMixing ? 'Menggabungkan...' : 'Gabungkan Sekarang'}
-        </button>
-      </div>
+        <div class="flex items-center justify-end space-x-2 pt-3 border-t border-white/[0.08] shrink-0">
+          <button
+            type="button"
+            onclick={() => (mixModalOpen = false)}
+            disabled={isMixing}
+            class="h-9 px-3.5 bg-white/[0.04] text-zinc-300 hover:text-white text-xs font-semibold rounded-xl border border-white/10 cursor-pointer"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            disabled={isMixing || mixSourceIds.length < 2}
+            class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl shadow-md transition disabled:opacity-50 cursor-pointer"
+          >
+            {isMixing ? 'Menggabungkan...' : 'Gabungkan Sekarang'}
+          </button>
+        </div>
+      </form>
     </div>
   </div>
 {/if}
@@ -1104,14 +1257,18 @@
     existingMixGroups={mixGroups}
     onClose={() => (autoMixModalOpen = false)}
     onConfirmMix={async (newMixList) => {
+      const previous = mixGroups;
       mixGroups = newMixList;
       try {
-        await invoke("save_festival_mix_groups", { eventId, mixGroups });
-      } catch (e) {
+        await invoke("save_festival_mix_groups", { eventId, mixGroups: newMixList });
+        await loadFestivalData();
+      } catch (e: any) {
+        mixGroups = previous;
         console.error("Gagal menyimpan auto mix:", e);
+        onShowToast(`Gagal menyimpan Auto Mix: ${e?.message || e}`, "error");
       }
-      await loadFestivalData();
     }}
+    {onShowToast}
   />
 {/if}
 

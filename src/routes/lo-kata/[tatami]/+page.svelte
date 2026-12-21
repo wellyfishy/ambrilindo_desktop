@@ -12,7 +12,7 @@
   import { page } from "$app/state";
   import { KATA_ENTRIES, type KataItem } from "$lib/kata_data";
   import { connectTatamiSocket, type TatamiSocket } from "$lib/liveSync";
-  import { getHostBaseUrl } from "$lib/api_client";
+  import { venueFetch } from "$lib/api_client";
   import { computePodium, deriveBracketMeta, TREE_COL_GAP, TREE_COL_WIDTH, TREE_HEIGHT, treeWidthFor } from "$lib/bracket_layout";
   import BracketTree from "$lib/components/BracketTree.svelte";
   import PortalExitButton from "$lib/components/PortalExitButton.svelte";
@@ -22,10 +22,14 @@
   let eventFromUrl = $derived(Number(page.url.searchParams.get("event")) || null);
   let eventFromMatch = $state<number | null>(null);
   let eventId = $derived(eventFromUrl ?? eventFromMatch);
-  let eventQuery = $derived(eventFromUrl ? `?event=${eventFromUrl}` : "");
+  let eventQuery = $derived(eventId ? `?event=${eventId}` : "");
 
   type LinkStatus = "connecting" | "live" | "offline";
   let linkStatus = $state<LinkStatus>("connecting");
+  let httpOk = $state(false);
+  let viaHttp = $derived(linkStatus !== "live" && httpOk);
+  let isPollingHttp = false;
+  let baganTabsEl: HTMLElement | null = $state(null);
   /** socket of this tablet's tatami */
   let socket: TatamiSocket | null = null;
   /** socket of a neighbouring tatami while it is on screen (listens only) */
@@ -158,6 +162,23 @@
   let aoRepeatHit = $derived(
     aoKata ? previousKataHits(editMatch?.atlet2_id).find((h) => kataKey(h.kata) === kataKey(aoKata)) ?? null : null
   );
+  let pickerUsedKataMap = $derived.by(() => {
+    const atletId = pickerTarget === "aka" ? editMatch?.atlet1_id : editMatch?.atlet2_id;
+    const map = new Map<string, string>();
+    for (const h of previousKataHits(atletId)) {
+      const key = kataKey(h.kata);
+      if (key && !map.has(key)) map.set(key, h.source);
+    }
+    return map;
+  });
+
+  // Auto-scroll active category tab into view when viewBaganId changes
+  $effect(() => {
+    const activeId = viewBaganId;
+    if (!activeId || !baganTabsEl) return;
+    const btn = baganTabsEl.querySelector<HTMLElement>(`[data-bagan-tab="${activeId}"]`);
+    btn?.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
+  });
 
   let toastMessage = $state<string | null>(null);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -195,7 +216,7 @@
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
     try {
-      const res = await fetch(`${getHostBaseUrl()}${path}`, { cache: "no-store", signal: controller.signal });
+      const res = await venueFetch(path, { cache: "no-store", signal: controller.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
       return json?.status === "success" ? json.data : (json?.data ?? null);
@@ -358,9 +379,17 @@
       viewSocket = connectTatamiSocket(
         "lo-kata",
         t,
-        onSocketMessage,
-        (sock) => sock.send({ type: "request_tatami_state", tatami: t }),
-        undefined,
+        (msg) => {
+          linkStatus = "live";
+          onSocketMessage(msg);
+        },
+        (sock) => {
+          linkStatus = "live";
+          sock.send({ type: "request_tatami_state", tatami: t });
+        },
+        () => {
+          linkStatus = typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : "connecting";
+        },
         { staleMs: 15000, onStale: (sock) => sock.send({ type: "request_tatami_state", tatami: t }) }
       );
     } else {
@@ -423,7 +452,7 @@
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
     try {
-      const res = await fetch(`${getHostBaseUrl()}/api/match/save-kata`, {
+      const res = await venueFetch("/api/match/save-kata", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ match_id: m.id, tatami: target, kata1, kata2 }),
@@ -498,6 +527,28 @@
     else if (msg?.type === "bracket_updated") scheduleRefresh();
   }
 
+  async function pollOverHttp() {
+    if (linkStatus === "live" || isPollingHttp) return;
+    isPollingHttp = true;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await venueFetch(`/api/tatami/${viewTatami}/live-state?_t=${Date.now()}`, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = await res.json();
+      httpOk = true;
+      if (json?.data) handleLiveState(json.data);
+    } catch {
+      httpOk = false;
+    } finally {
+      clearTimeout(timeout);
+      isPollingHttp = false;
+    }
+  }
+
   onMount(() => {
     refreshAll();
     socket = connectTatamiSocket(
@@ -517,6 +568,7 @@
       () => (linkStatus = typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : "connecting"),
       { staleMs: 15000, onStale: (sock) => sock.send({ type: "request_tatami_state", tatami: tatamiNumber }) }
     );
+    const httpPoll = setInterval(pollOverHttp, 4000);
     let obs: ResizeObserver | null = null;
     if (stageEl) {
       obs = new ResizeObserver(([e]) => (stageW = e.contentRect.width));
@@ -525,6 +577,7 @@
     return () => {
       socket?.close();
       viewSocket?.close();
+      clearInterval(httpPoll);
       obs?.disconnect();
       if (toastTimer) clearTimeout(toastTimer);
       if (refreshTimer) clearTimeout(refreshTimer);
@@ -542,6 +595,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 </svelte:head>
 
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key !== "Escape") return;
+    if (isPickerOpen) isPickerOpen = false;
+    else if (editMatchId) closeSheet();
+  }}
+/>
+
 <div class="fixed inset-0 bg-[#0c0e12] text-zinc-100 flex flex-col select-none font-sans overflow-hidden touch-manipulation">
   <!-- Header -->
   <header class="bg-[#14161b] border-b border-white/10 px-4 py-2.5 flex items-center justify-between gap-2 shrink-0 shadow-lg relative z-20">
@@ -553,12 +614,14 @@
       <div
         class="flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold font-mono shrink-0 {linkStatus === 'live'
           ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-          : linkStatus === 'connecting'
-            ? 'bg-amber-500/10 text-amber-300 border border-amber-500/30'
-            : 'bg-red-500/10 text-red-400 border border-red-500/20'}"
+          : viaHttp
+            ? 'bg-emerald-500/10 text-emerald-300 border border-amber-400/40'
+            : linkStatus === 'connecting'
+              ? 'bg-amber-500/10 text-amber-300 border border-amber-500/30'
+              : 'bg-red-500/10 text-red-400 border border-red-500/20'}"
       >
-        <span class="w-1.5 h-1.5 rounded-full {linkStatus === 'live' ? 'bg-emerald-400 animate-pulse' : linkStatus === 'connecting' ? 'bg-amber-300 animate-pulse' : 'bg-red-400'}"></span>
-        <span class="hidden sm:inline">{linkStatus === "live" ? "ONLINE" : linkStatus === "connecting" ? "MENYAMBUNG ULANG…" : "OFFLINE"}</span>
+        <span class="w-1.5 h-1.5 rounded-full {linkStatus === 'live' || viaHttp ? 'bg-emerald-400 animate-pulse' : linkStatus === 'connecting' ? 'bg-amber-300 animate-pulse' : 'bg-red-400'}"></span>
+        <span class="hidden sm:inline">{linkStatus === "live" ? "ONLINE" : viaHttp ? "ONLINE · HTTP" : linkStatus === "connecting" ? "MENYAMBUNG…" : "OFFLINE"}</span>
       </div>
     </div>
     <button
@@ -599,14 +662,18 @@
     {#if !isHomeTatami}
       <div class="text-[11px] font-semibold text-amber-300">Melihat tatami {viewTatami} • tatami Anda {tatamiNumber}</div>
     {/if}
-    <div class="flex items-center gap-1.5 overflow-x-auto scrollbar-thin">
+    <div bind:this={baganTabsEl} class="flex items-center gap-1.5 overflow-x-auto scrollbar-thin">
       {#each tatamiBagans as b (b.id)}
         <button
           type="button"
+          data-bagan-tab={b.id}
           onclick={() => showBagan(b.id)}
           class="shrink-0 px-3 py-1.5 rounded-lg text-xs font-semibold transition border flex items-center gap-1.5 {viewBaganId === b.id ? 'bg-purple-500/20 text-white border-purple-400' : 'bg-white/[0.03] text-zinc-400 border-white/10 hover:text-white'}"
         >
           {#if b.time}<span class="font-mono text-[10px] text-zinc-500">{b.time}</span>{/if}
+          <span class="px-1.5 py-0.2 rounded text-[9px] font-mono font-bold uppercase {b.kata ? 'bg-purple-500/20 text-purple-200 border border-purple-400/30' : 'bg-amber-500/15 text-amber-200 border border-amber-400/30'}">
+            {b.kata ? "KATA" : "KUMITE"}
+          </span>
           <span>{b.nama_bagan}</span>
           {#if b.id === panelBaganId()}<span class="inline-block w-1.5 h-1.5 rounded-full bg-emerald-400"></span>{/if}
         </button>
@@ -696,6 +763,11 @@
         </div>
 
         <div class="p-3 flex flex-col gap-3 overflow-y-auto">
+          {#if editMatch.selesai}
+            <div class="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/35 text-amber-200 text-xs font-semibold">
+              ⚠ Partai ini sudah selesai. {viewIsKata ? "Perubahan kata di sini hanya memperbarui catatan dan tidak mengubah hasil." : "Data ditampilkan untuk referensi."}
+            </div>
+          {/if}
           {#each [["aka", "AKA"], ["ao", "AO"]] as const as [side, label] (side)}
             {@const kata = side === "aka" ? akaKata : aoKata}
             {@const repeatHit = side === "aka" ? akaRepeatHit : aoRepeatHit}
@@ -764,8 +836,19 @@
 
   <!-- Kata picker -->
   {#if isPickerOpen}
-    <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs select-none">
-      <div class="bg-[#181a20] border border-white/10 rounded-2xl p-5 shadow-2xl max-w-md w-full flex flex-col max-h-[85vh]">
+    <div
+      class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs select-none"
+      role="presentation"
+      onclick={(e) => {
+        if (e.target === e.currentTarget) isPickerOpen = false;
+      }}
+    >
+      <div
+        class="bg-[#181a20] border border-white/10 rounded-2xl p-5 shadow-2xl max-w-md w-full flex flex-col max-h-[85vh]"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Daftar Kata WKF/FORKI"
+      >
         <div class="flex items-center justify-between pb-3 border-b border-white/10">
           <div class="flex items-center gap-2">
             <span class="px-2 py-0.5 rounded text-[10px] font-mono font-black uppercase text-white {pickerTarget === 'aka' ? 'bg-red-600' : 'bg-blue-600'}">
@@ -782,17 +865,30 @@
             type="text"
             bind:value={searchQuery}
             placeholder="Cari kata (misal: Anan, Chatanyara, Suparinpei)"
-            class="w-full bg-[#111317] border border-white/10 rounded-xl px-3 py-2 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-purple-400"
+            class="w-full bg-[#111317] border border-white/10 rounded-xl px-3 py-2 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-purple-400 select-text"
           />
         </div>
         <div class="flex-1 min-h-0 overflow-y-auto space-y-1 pr-1">
           {#each filteredKataList as item (item.code)}
-            <button onclick={() => selectKata(item)} class="w-full px-3 py-2.5 rounded-xl text-left transition flex items-center justify-between hover:bg-white/[0.06] text-zinc-200">
-              <div>
-                <span class="font-bold text-xs text-white block">{item.name}</span>
-                <span class="text-[10px] font-mono text-zinc-400 block">{item.code}</span>
+            {@const usedSource = pickerUsedKataMap.get(kataKey(item.label)) ?? pickerUsedKataMap.get(kataKey(item.name))}
+            <button
+              type="button"
+              onclick={() => selectKata(item)}
+              class="w-full px-3 py-2.5 rounded-xl text-left transition flex items-center justify-between gap-2 {usedSource
+                ? 'bg-amber-500/10 hover:bg-amber-500/15 border border-amber-500/30 text-amber-100'
+                : 'hover:bg-white/[0.06] text-zinc-200'}"
+            >
+              <div class="min-w-0">
+                <span class="font-bold text-xs text-white block truncate">{item.name}</span>
+                <span class="text-[10px] font-mono text-zinc-400 block">
+                  {item.code}{#if usedSource} • <span class="text-amber-300">Sudah dipakai ({usedSource})</span>{/if}
+                </span>
               </div>
-              <svg class="w-4 h-4 text-zinc-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" /></svg>
+              {#if usedSource}
+                <span class="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[9px] font-mono font-bold uppercase shrink-0">Sudah dipakai</span>
+              {:else}
+                <svg class="w-4 h-4 text-zinc-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" /></svg>
+              {/if}
             </button>
           {:else}
             <div class="p-6 text-center text-zinc-500 text-xs">Tidak ada kata yang cocok dengan "{searchQuery}"</div>

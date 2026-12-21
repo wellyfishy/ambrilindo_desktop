@@ -52,6 +52,7 @@
   /** The pool on screen. */
   let slots = $derived(allSlots[activePool] ?? emptySlots());
   let selectedAthleteId = $state<number | null>(null);
+  let selectedSlot = $state<{ pool: number; index: number } | null>(null);
   let poolSearch = $state("");
   let isLoadingAthletes = $state(false);
   let isSaving = $state(false);
@@ -206,6 +207,7 @@
     poolCount = n;
     activePool = Math.min(activePool, n - 1);
     selectedAthleteId = null;
+    selectedSlot = null;
   }
 
   /** One side of a later-round bout: an athlete already through on a BYE, or what will fill it. */
@@ -247,6 +249,7 @@
     activePool = 0;
     allSlots = Array.from({ length: poolCount }, emptySlots);
     selectedAthleteId = null;
+    selectedSlot = null;
     poolSearch = "";
     saveError = null;
     isLoadingAthletes = true;
@@ -271,21 +274,56 @@
   }
 
   function pickAthlete(id: number) {
+    selectedSlot = null;
     selectedAthleteId = selectedAthleteId === id ? null : id;
   }
 
   function clickSlot(i: number) {
     const current = slots[i];
-    const next = [...slots];
     if (selectedAthleteId !== null) {
-      // Put the picked athlete here; whoever was here goes back to the pool.
+      // Put the picked unplaced athlete here; whoever was here returns to the unplaced list.
+      const next = [...slots];
       next[i] = selectedAthleteId;
       setActiveSlots(next);
       selectedAthleteId = null;
-    } else if (current !== null) {
-      next[i] = null;
-      setActiveSlots(next);
+      selectedSlot = null;
+      return;
     }
+
+    if (selectedSlot !== null) {
+      if (selectedSlot.pool === activePool && selectedSlot.index === i) {
+        selectedSlot = null;
+        return;
+      }
+      // Click-to-swap (or move into empty slot) across matches and even across pools
+      const srcPool = selectedSlot.pool;
+      const srcIdx = selectedSlot.index;
+      const srcVal = allSlots[srcPool]?.[srcIdx] ?? null;
+      const dstVal = allSlots[activePool]?.[i] ?? null;
+      allSlots = allSlots.map((ps, p) => {
+        if (p !== srcPool && p !== activePool) return ps;
+        const copy = [...ps];
+        if (p === srcPool) copy[srcIdx] = dstVal;
+        if (p === activePool) copy[i] = srcVal;
+        return copy;
+      });
+      selectedSlot = null;
+      return;
+    }
+
+    if (current !== null) {
+      selectedSlot = { pool: activePool, index: i };
+    }
+  }
+
+  function removeFromSlot(i: number) {
+    if (slots[i] === null) return;
+    if (selectedSlot?.pool === activePool && selectedSlot?.index === i) {
+      selectedSlot = null;
+    }
+    const next = [...slots];
+    next[i] = null;
+    setActiveSlots(next);
   }
 
   function setActiveSlots(next: (number | null)[]) {
@@ -295,6 +333,7 @@
   function clearAll() {
     allSlots = Array.from({ length: poolCount }, emptySlots);
     selectedAthleteId = null;
+    selectedSlot = null;
   }
 
   function goBack() {
@@ -346,6 +385,7 @@
   function onKeydown(e: KeyboardEvent) {
     if (e.key !== "Escape") return;
     if (confirmLeave) confirmLeave = null;
+    else if (selectedSlot !== null) selectedSlot = null;
     else if (selectedAthleteId !== null) selectedAthleteId = null;
     else requestClose();
   }
@@ -492,7 +532,13 @@
         <div class="flex-1 min-w-0 flex flex-col min-h-0">
           <div class="flex items-center justify-between gap-3 px-5 pt-4 pb-3 shrink-0">
             <span class="text-xs text-zinc-400" aria-live="polite">
-              {selectedAthleteId !== null ? "Klik slot di babak 16 besar untuk menempatkan atlet." : "Pilih atlet di kiri, lalu klik slot. Slot kosong = BYE."}
+              {#if selectedSlot !== null}
+                <span class="text-amber-300 font-semibold">Mode tukar:</span> klik slot lain (bisa pindah Pool) untuk menukar/memindah posisi.
+              {:else if selectedAthleteId !== null}
+                Klik slot di babak 16 besar untuk menempatkan atlet.
+              {:else}
+                Pilih atlet di kiri lalu klik slot, atau klik slot terisi untuk menukar posisi. Slot kosong = BYE.
+              {/if}
             </span>
             <div class="flex items-center gap-2 shrink-0">
               <!-- 2 or 4 pools: the save also creates the Final bagan (pool winners meet there) -->
@@ -588,31 +634,51 @@
                   </div>
                   {#each [m * 2, m * 2 + 1] as i (i)}
                     {@const a = slots[i] != null ? byId.get(slots[i]!) : undefined}
-                    <button
-                      type="button"
-                      onclick={() => clickSlot(i)}
-                      disabled={!a && selectedAthleteId === null}
-                      aria-label={a ? `Slot ${i + 1}: ${a.nama_atlet}. Klik untuk ${selectedAthleteId !== null ? "mengganti" : "mengembalikan ke daftar"}` : `Slot ${i + 1} kosong`}
-                      class="w-full flex items-center gap-2 px-2 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/50
-                        {i % 2 === 0 ? 'border-b border-white/[0.06]' : ''}
-                        {a ? 'hover:bg-white/[0.06] cursor-pointer' : selectedAthleteId !== null ? 'bg-white/[0.03] hover:bg-white/[0.08] cursor-pointer' : 'cursor-default'}"
+                    {@const isSlotPicked = selectedSlot?.pool === activePool && selectedSlot?.index === i}
+                    {@const canTarget = selectedAthleteId !== null || selectedSlot !== null}
+                    <div
+                      class="w-full flex items-center {i % 2 === 0 ? 'border-b border-white/[0.06]' : ''} {isSlotPicked ? 'bg-amber-500/20 ring-1 ring-inset ring-amber-400' : ''}"
                       style="height: {SLOT_H}px;"
                     >
-                      <span class="w-4 text-right text-[11px] font-mono text-zinc-400 tabular-nums shrink-0">{i + 1}</span>
-                      {#if a}
-                        <span class="min-w-0 flex-1">
-                          <span class="flex items-center gap-1 text-xs font-semibold text-white leading-tight">
-                            {#if a.is_priority}
-                              <svg class="w-3 h-3 shrink-0 text-amber-300" viewBox="0 0 24 24" fill="currentColor" role="img" aria-label="Seed"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" /></svg>
-                            {/if}
-                            <span class="truncate">{a.nama_atlet || `Atlet #${a.id}`}</span>
+                      <button
+                        type="button"
+                        onclick={() => clickSlot(i)}
+                        disabled={!a && !canTarget}
+                        aria-label={a
+                          ? `Slot ${i + 1}: ${a.nama_atlet}. Klik untuk ${selectedAthleteId !== null ? "mengganti" : selectedSlot !== null ? "menukar posisi" : "memilih untuk ditukar"}`
+                          : `Slot ${i + 1} kosong`}
+                        class="flex-1 min-w-0 h-full flex items-center gap-2 pl-2 pr-1 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/50
+                          {a ? 'hover:bg-white/[0.06] cursor-pointer' : canTarget ? 'bg-white/[0.03] hover:bg-white/[0.08] cursor-pointer' : 'cursor-default'}"
+                      >
+                        <span class="w-4 text-right text-[11px] font-mono text-zinc-400 tabular-nums shrink-0">{i + 1}</span>
+                        {#if a}
+                          <span class="min-w-0 flex-1">
+                            <span class="flex items-center gap-1 text-xs font-semibold text-white leading-tight">
+                              {#if a.is_priority}
+                                <svg class="w-3 h-3 shrink-0 text-amber-300" viewBox="0 0 24 24" fill="currentColor" role="img" aria-label="Seed"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" /></svg>
+                              {/if}
+                              <span class="truncate">{a.nama_atlet || `Atlet #${a.id}`}</span>
+                            </span>
+                            <span class="block text-[11px] text-zinc-400 truncate leading-tight">{a.utusan_nama || "-"}</span>
                           </span>
-                          <span class="block text-[11px] text-zinc-400 truncate leading-tight">{a.utusan_nama || "-"}</span>
-                        </span>
-                      {:else}
-                        <span class="text-[11px] {selectedAthleteId !== null ? 'text-zinc-200' : 'text-zinc-400'}">{selectedAthleteId !== null ? "Taruh di sini" : "Kosong"}</span>
+                        {:else}
+                          <span class="text-[11px] {canTarget ? 'text-zinc-200' : 'text-zinc-400'}">{selectedSlot !== null ? "Pindah ke sini" : selectedAthleteId !== null ? "Taruh di sini" : "Kosong"}</span>
+                        {/if}
+                      </button>
+                      {#if a}
+                        <button
+                          type="button"
+                          onclick={() => removeFromSlot(i)}
+                          title="Kembalikan ke daftar belum ditempatkan"
+                          aria-label="Hapus {a.nama_atlet} dari slot {i + 1}"
+                          class="w-6 h-full flex items-center justify-center text-zinc-500 hover:text-rose-300 hover:bg-white/[0.06] transition shrink-0 cursor-pointer"
+                        >
+                          <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                          </svg>
+                        </button>
                       {/if}
-                    </button>
+                    </div>
                   {/each}
                 </div>
               {/each}

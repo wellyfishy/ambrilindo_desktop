@@ -21,13 +21,6 @@
   let activeUrgentCall = $state<UrgentCall | null>(null);
   let announcementDismissTimer: any = null;
 
-  // Marshall Call Modal
-  let isCallModalOpen = $state(false);
-  let modalTatamiNumber = $state(1);
-  let modalAthleteName = $state("");
-  let modalContingent = $state("");
-  let modalCallType = $state("PANGGILAN 1 (MASUK TATAMI)");
-
   const CALL_TYPE_PRESETS = [
     "PANGGILAN 1 (MASUK KE AREA TATAMI)",
     "PANGGILAN 2 (PERSIAPAN WARM-UP)",
@@ -35,6 +28,14 @@
     "PEMERIKSAAN PERLENGKAPAN & TIMBANG BADAN",
     "SEGERA MELAPOR KE MEJA MARSHALL / LO",
   ];
+
+  // Marshall Call Modal
+  let isCallModalOpen = $state(false);
+  let modalTatamiNumber = $state(1);
+  let modalAthleteName = $state("");
+  let modalContingent = $state("");
+  let modalCallType = $state(CALL_TYPE_PRESETS[0]);
+  let modalError = $state("");
 
   // Event from the portal link (?event= / ?event_id=); without it, the newest event.
   let eventId = $state<number>(
@@ -93,6 +94,13 @@
   async function loadData(showSpinner = true) {
     if (showSpinner) isLoading = true;
     try {
+      if (!eventId) {
+        await resolveEvent();
+        if (!eventId) {
+          httpOk = false;
+          return;
+        }
+      }
       overview = await apiCall<MarshallingOverview>("get_marshalling_overview", {
         eventId,
         event_id: eventId,
@@ -190,10 +198,33 @@
     }, 16000);
   }
 
+  function openManualCallModal() {
+    modalTatamiNumber = overview?.tatamis?.[0]?.tatami_number ?? 1;
+    modalAthleteName = "";
+    modalContingent = "";
+    modalCallType = CALL_TYPE_PRESETS[0];
+    modalError = "";
+    isCallModalOpen = true;
+  }
+
+  function openTatamiCallModal(tQueue: TatamiQueue) {
+    modalTatamiNumber = tQueue.tatami_number;
+    modalCallType = CALL_TYPE_PRESETS[0];
+    modalError = "";
+    if (tQueue.next_match) {
+      modalAthleteName = `${tQueue.next_match.atlet1_nama} & ${tQueue.next_match.atlet2_nama}`;
+      modalContingent = `${tQueue.next_match.atlet1_kontingen} / ${tQueue.next_match.atlet2_kontingen}`;
+    } else {
+      modalAthleteName = "";
+      modalContingent = "";
+    }
+    isCallModalOpen = true;
+  }
+
   async function handleSendUrgentCall() {
     if (isSendingCall) return;
     if (!modalAthleteName.trim()) {
-      alert("Nama atlet wajib diisi!");
+      modalError = "Nama atlet atau nomor partai wajib diisi.";
       return;
     }
 
@@ -201,9 +232,10 @@
       tatami_number: modalTatamiNumber,
       athlete_name: modalAthleteName.trim(),
       contingent: modalContingent.trim() || "-",
-      message: modalCallType,
+      message: modalCallType || CALL_TYPE_PRESETS[0],
     };
 
+    modalError = "";
     isSendingCall = true;
     try {
       await apiCall("broadcast_urgent_call", { input: payload });
@@ -211,11 +243,19 @@
       modalAthleteName = "";
       modalContingent = "";
     } catch (e: any) {
-      alert("Gagal memanggil atlet: " + (e?.message || e));
+      modalError = "Gagal memanggil atlet: " + (e?.message || e);
     } finally {
       isSendingCall = false;
     }
   }
+
+  let tatamiGridClass = $derived.by(() => {
+    const n = overview?.tatamis?.length ?? 0;
+    if (n <= 1) return "grid-cols-1 max-w-xl mx-auto";
+    if (n === 2) return "grid-cols-1 md:grid-cols-2 max-w-5xl mx-auto";
+    if (n === 3) return "grid-cols-1 md:grid-cols-2 lg:grid-cols-3";
+    return "grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4";
+  });
 
   function toggleFullscreen() {
     if (!document.fullscreenElement) {
@@ -226,7 +266,18 @@
   }
 </script>
 
-<div class="h-screen w-screen bg-[#0d0e12] text-zinc-100 flex flex-col overflow-hidden font-sans select-none">
+<svelte:head>
+  <title>Marshalling • Panggilan Atlet</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+</svelte:head>
+
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key === "Escape" && isCallModalOpen) isCallModalOpen = false;
+  }}
+/>
+
+<div class="h-screen w-screen bg-[#0d0e12] text-zinc-100 flex flex-col overflow-hidden font-sans select-none touch-manipulation">
   <!-- Top Stadium Header -->
   <header class="px-4 sm:px-6 py-3 sm:py-3.5 bg-[#14161b] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3 shrink-0 shadow-lg">
     <div class="flex items-center gap-3 sm:gap-4 min-w-0">
@@ -239,12 +290,9 @@
           <h1 class="text-base sm:text-lg font-black tracking-tight text-white uppercase truncate">
             {overview?.event_name || "KEJUARAAN KARATE RESMI"}
           </h1>
-          <span class="hidden md:inline shrink-0 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-[10px] font-mono font-bold text-emerald-400 animate-pulse">
-            LIVE CALL ROOM
-          </span>
         </div>
         <p class="hidden sm:block text-xs text-zinc-400 font-mono tracking-wide truncate">
-          MONITOR PANGGILAN ATLET & RUANG PEMANASAN (MARSHALLING STATION)
+          MONITOR PANGGILAN ATLET & RUANG PEMANASAN (MARSHALLING)
         </p>
       </div>
     </div>
@@ -254,7 +302,7 @@
       <span
         class="flex items-center gap-1.5 px-2 py-1 rounded-full text-[10px] font-bold font-mono border {isLive ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25' : typeof navigator !== 'undefined' && navigator.onLine === false ? 'bg-rose-500/10 text-rose-400 border-rose-500/25' : httpOk ? 'bg-amber-500/10 text-amber-300 border-amber-500/25' : 'bg-rose-500/10 text-rose-400 border-rose-500/25'}"
       >
-        <span class="w-1.5 h-1.5 rounded-full {isLive ? 'bg-emerald-400' : httpOk ? 'bg-amber-300 animate-pulse' : 'bg-rose-400'}"></span>
+        <span class="w-1.5 h-1.5 rounded-full {isLive ? 'bg-emerald-400 animate-pulse' : httpOk ? 'bg-amber-300 animate-pulse' : 'bg-rose-400'}"></span>
         {isLive ? "LIVE" : typeof navigator !== "undefined" && navigator.onLine === false ? "OFFLINE" : httpOk ? "MENYAMBUNG" : "OFFLINE"}
       </span>
       <!-- Digital Clock -->
@@ -262,11 +310,24 @@
         {currentTime}
       </div>
 
+      <!-- Refresh Button -->
+      <button
+        type="button"
+        onclick={() => loadData(true)}
+        class="p-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 hover:text-white transition border border-white/[0.08] cursor-pointer"
+        title="Segarkan antrean"
+        aria-label="Segarkan antrean"
+      >
+        <svg class="w-4 h-4 {isLoading ? 'animate-spin text-amber-400' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+        </svg>
+      </button>
+
       <!-- Summon Athlete Button -->
       <button
         type="button"
-        onclick={() => (isCallModalOpen = true)}
-        class="px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition flex items-center space-x-1.5 shadow-md active:scale-95"
+        onclick={openManualCallModal}
+        class="px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition flex items-center space-x-1.5 shadow-md active:scale-95 cursor-pointer"
       >
         <span>📢</span>
         <span>Panggil Atlet</span>
@@ -276,8 +337,9 @@
       <button
         type="button"
         onclick={toggleFullscreen}
-        class="p-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 text-xs font-bold transition border border-white/[0.08]"
-        title="Fullscreen"
+        class="p-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 text-xs font-bold transition border border-white/[0.08] cursor-pointer"
+        title="Layar penuh"
+        aria-label="Layar penuh"
       >
         ⛶
       </button>
@@ -322,7 +384,7 @@
         Belum ada Tatami aktif yang terdaftar pada turnamen ini.
       </div>
     {:else}
-      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 md:gap-5">
+      <div class="grid {tatamiGridClass} gap-4 md:gap-5">
         {#each overview.tatamis as tQueue}
           <div class="rounded-2xl bg-[#14161b] border border-white/[0.08] flex flex-col justify-between overflow-hidden shadow-2xl">
             <!-- Tatami Court Header -->
@@ -470,20 +532,13 @@
             <div class="p-3 bg-[#111214] border-t border-white/[0.06] text-center">
               <button
                 type="button"
-                onclick={() => {
-                  modalTatamiNumber = tQueue.tatami_number;
-                  if (tQueue.next_match) {
-                    modalAthleteName = `${tQueue.next_match.atlet1_nama} & ${tQueue.next_match.atlet2_nama}`;
-                    modalContingent = `${tQueue.next_match.atlet1_kontingen} / ${tQueue.next_match.atlet2_kontingen}`;
-                  } else {
-                    modalAthleteName = "";
-                    modalContingent = "";
-                  }
-                  isCallModalOpen = true;
-                }}
-                class="w-full py-1.5 px-3 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 hover:text-white text-xs font-bold transition flex items-center justify-center space-x-1.5"
+                disabled={!tQueue.next_match}
+                onclick={() => openTatamiCallModal(tQueue)}
+                class="w-full py-1.5 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center space-x-1.5 {tQueue.next_match
+                  ? 'bg-white/[0.07] hover:bg-white/[0.14] text-zinc-200 hover:text-white cursor-pointer'
+                  : 'bg-white/[0.02] text-zinc-600 cursor-not-allowed'}"
               >
-                <span>📢 Panggil Atlet Tatami {tQueue.tatami_number}</span>
+                <span>{tQueue.next_match ? `📢 Panggil Partai Berikutnya • Tatami ${tQueue.tatami_number}` : `Menunggu jadwal partai • Tatami ${tQueue.tatami_number}`}</span>
               </button>
             </div>
           </div>
@@ -495,11 +550,18 @@
   <!-- MARSHALL CALL MODAL -->
   {#if isCallModalOpen}
     <div
-      role="dialog"
-      aria-modal="true"
+      role="presentation"
+      onclick={(e) => {
+        if (e.target === e.currentTarget) isCallModalOpen = false;
+      }}
       class="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-100"
     >
-      <div class="bg-[#181a20] border border-[#2b2d31] rounded-2xl w-full max-w-md shadow-2xl overflow-hidden flex flex-col">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Panggil Atlet / Pengumuman"
+        class="bg-[#181a20] border border-[#2b2d31] rounded-2xl w-full max-w-md shadow-2xl overflow-hidden flex flex-col"
+      >
         <!-- Header -->
         <div class="px-5 py-4 border-b border-[#2b2d31] flex items-center justify-between">
           <div class="flex items-center space-x-2">
@@ -509,7 +571,8 @@
           <button
             type="button"
             onclick={() => (isCallModalOpen = false)}
-            class="w-7 h-7 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white flex items-center justify-center text-sm font-bold"
+            aria-label="Tutup modal panggilan"
+            class="w-7 h-7 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white flex items-center justify-center text-sm font-bold cursor-pointer"
           >
             ✕
           </button>
@@ -517,6 +580,11 @@
 
         <!-- Form -->
         <div class="p-5 space-y-4 text-xs">
+          {#if modalError}
+            <div class="rounded-xl px-3 py-2 bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs font-semibold">
+              {modalError}
+            </div>
+          {/if}
           <div>
             <label for="call-tatami" class="block font-bold text-zinc-300 mb-1">Target Tatami</label>
             <select
@@ -537,7 +605,7 @@
               type="text"
               bind:value={modalAthleteName}
               placeholder="Contoh: Ahmad Fauzi / Partai #12"
-              class="w-full bg-[#111214] border border-[#2b2d31] rounded-xl px-3 py-2 text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-red-500"
+              class="w-full bg-[#111214] border border-[#2b2d31] rounded-xl px-3 py-2 text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-red-500 select-text"
             />
           </div>
 
@@ -548,7 +616,7 @@
               type="text"
               bind:value={modalContingent}
               placeholder="Contoh: Kontingen Jawa Timur / INKANAS"
-              class="w-full bg-[#111214] border border-[#2b2d31] rounded-xl px-3 py-2 text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-red-500"
+              class="w-full bg-[#111214] border border-[#2b2d31] rounded-xl px-3 py-2 text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-red-500 select-text"
             />
           </div>
 

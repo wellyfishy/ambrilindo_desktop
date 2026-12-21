@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onMount, onDestroy } from "svelte";
-  import { invoke, getConnectionConfig } from "$lib/api_client";
+  import { onMount, onDestroy, tick } from "svelte";
+  import { invoke, getConnectionConfig, withVenuePin } from "$lib/api_client";
+  import { PERGURUAN_LOGOS } from "$lib/perguruan_logos";
   import type { EnrichedPerguruanItem, ActiveChannel } from "$lib/types";
 
   interface Props {
@@ -36,7 +37,13 @@
   let modalOpen = $state(false);
   let isEditMode = $state(false);
   let isSaving = $state(false);
+  let isLoadingForkiPreset = $state(false);
   let formError = $state<string | null>(null);
+  let nameInputEl = $state<HTMLInputElement | null>(null);
+
+  const FORKI_PERGURUAN_NAMES = PERGURUAN_LOGOS.filter((item) => item.slug !== "forki").map((item) =>
+    item.name.trim().toUpperCase()
+  );
 
   let formInput = $state<{
     id?: number | null;
@@ -55,7 +62,10 @@
   let toastTimer: any = null;
 
   function showToast(msg: string) {
-    if (onShowToast) onShowToast(msg);
+    if (onShowToast) {
+      onShowToast(msg);
+      return;
+    }
     toastMsg = msg;
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
@@ -84,18 +94,29 @@
     });
   });
 
-  let totalPages = $derived(Math.max(1, Math.ceil(filteredPerguruans.length / pageSize)));
+  let totalPages = $derived(pageSize === -1 ? 1 : Math.max(1, Math.ceil(filteredPerguruans.length / pageSize)));
   let paginatedPerguruans = $derived.by(() => {
     if (pageSize === -1) return filteredPerguruans;
-    const start = (currentPage - 1) * pageSize;
+    const safePage = Math.min(currentPage, totalPages);
+    const start = (safePage - 1) * pageSize;
     return filteredPerguruans.slice(start, start + pageSize);
   });
 
   $effect(() => {
-    // Reset to page 1 whenever filters change
-    if (searchKeyword || filterType || sortBy) {
-      currentPage = 1;
-    }
+    // Track all filter dependencies unconditionally (avoid JS || short-circuit)
+    void searchKeyword;
+    void filterType;
+    void sortBy;
+    currentPage = 1;
+  });
+
+  $effect(() => {
+    if (currentPage > totalPages) currentPage = totalPages;
+  });
+
+  let missingForkiCount = $derived.by(() => {
+    const existing = new Set(perguruans.map((p) => (p.nama_perguruan || "").trim().toUpperCase()));
+    return FORKI_PERGURUAN_NAMES.filter((name) => !existing.has(name)).length;
   });
 
   let totalPerguruans = $derived(perguruans.length);
@@ -122,7 +143,7 @@
   }
 
   // Add / Edit Modal
-  function openAddModal() {
+  async function openAddModal() {
     isEditMode = false;
     formError = null;
     formInput = {
@@ -130,6 +151,8 @@
       nama_perguruan: "",
     };
     modalOpen = true;
+    await tick();
+    nameInputEl?.focus();
   }
 
   function openEditModal(item: EnrichedPerguruanItem) {
@@ -142,7 +165,42 @@
     modalOpen = true;
   }
 
-  async function handleSave() {
+  async function handleLoadForkiPreset() {
+    if (!eventId || isLoadingForkiPreset) return;
+    const existing = new Set(perguruans.map((p) => (p.nama_perguruan || "").trim().toUpperCase()));
+    const toCreate = FORKI_PERGURUAN_NAMES.filter((name) => !existing.has(name));
+    if (toCreate.length === 0) {
+      showToast(`Seluruh ${FORKI_PERGURUAN_NAMES.length} perguruan FORKI sudah terdaftar.`);
+      return;
+    }
+    isLoadingForkiPreset = true;
+    let added = 0;
+    try {
+      for (const name of toCreate) {
+        await invoke("create_perguruan", {
+          eventId,
+          event_id: eventId,
+          namaPerguruan: name,
+          nama_perguruan: name,
+        });
+        added++;
+      }
+      await loadData();
+      const skipped = FORKI_PERGURUAN_NAMES.length - added;
+      showToast(
+        skipped > 0
+          ? `${added} perguruan FORKI ditambahkan (${skipped} sudah ada).`
+          : `${added} perguruan FORKI berhasil dimuat.`
+      );
+    } catch (err: any) {
+      await loadData();
+      showToast(`Gagal memuat sebagian preset FORKI: ${err?.message || err}`);
+    } finally {
+      isLoadingForkiPreset = false;
+    }
+  }
+
+  async function handleSave(keepOpen = false) {
     formError = null;
     const name = formInput.nama_perguruan.trim().toUpperCase();
     if (!name) {
@@ -169,8 +227,14 @@
         showToast(`Perguruan "${name}" berhasil ditambahkan.`);
       }
 
-      modalOpen = false;
       await loadData();
+      if (keepOpen && !isEditMode) {
+        formInput = { id: null, nama_perguruan: "" };
+        await tick();
+        nameInputEl?.focus();
+      } else {
+        modalOpen = false;
+      }
     } catch (err: any) {
       console.error("Gagal menyimpan perguruan:", err);
       formError = typeof err === "string" ? err : err?.message || JSON.stringify(err);
@@ -214,8 +278,6 @@
   let wsClient: WebSocket | null = null;
 
   onMount(() => {
-    loadData();
-
     // Listen to Tauri events (Host/Solo mode)
     if (typeof window !== "undefined" && (window as any).__TAURI_INTERNALS__) {
       import("@tauri-apps/api/event").then(({ listen }) => {
@@ -232,8 +294,9 @@
     // Connect to LAN WebSocket for real-time sync across multi-laptop LAN
     try {
       const config = getConnectionConfig();
-      const host = config.hostUrl.replace(/^http:\/\//, "").replace(/^https:\/\//, "");
-      const wsUrl = `ws://${host}/ws/master-data/0`;
+      const proto = config.hostUrl.startsWith("https://") ? "wss://" : "ws://";
+      const host = config.hostUrl.replace(/^https?:\/\//, "").replace(/\/$/, "");
+      const wsUrl = withVenuePin(`${proto}${host}/ws/master-data/0`);
       wsClient = new WebSocket(wsUrl);
       wsClient.onmessage = (ev) => {
         try {
@@ -266,6 +329,18 @@
   ]);
 </script>
 
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key !== "Escape") return;
+    if (deleteModalOpen && !isDeleting) {
+      deleteModalOpen = false;
+      itemToDelete = null;
+    } else if (modalOpen && !isSaving) {
+      modalOpen = false;
+    }
+  }}
+/>
+
 <div class="h-full flex flex-col p-6 select-none bg-[#14161b] text-zinc-200 overflow-hidden font-sans relative">
   <!-- Toast Notification -->
   {#if toastMsg}
@@ -286,6 +361,20 @@
     </div>
 
     <div class="flex items-center gap-2 shrink-0">
+      {#if missingForkiCount > 0}
+        <button
+          type="button"
+          onclick={handleLoadForkiPreset}
+          disabled={isLoadingForkiPreset}
+          title="Tambahkan otomatis perguruan anggota PB FORKI yang belum terdaftar di event ini"
+          class="h-9 px-3.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 hover:text-white font-semibold text-xs rounded-xl border border-white/[0.1] transition-colors flex items-center gap-1.5 disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+        >
+          <svg class="w-4 h-4 text-amber-300 {isLoadingForkiPreset ? 'animate-spin' : ''}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
+          </svg>
+          <span>{isLoadingForkiPreset ? "Memuat FORKI…" : `Muat ${FORKI_PERGURUAN_NAMES.length} Perguruan FORKI`}</span>
+        </button>
+      {/if}
       <button
         type="button"
         onclick={openAddModal}
@@ -387,13 +476,23 @@
         </div>
         {#if perguruans.length === 0}
           <p class="text-sm font-bold text-white">Belum ada perguruan</p>
-          <button
-            type="button"
-            onclick={openAddModal}
-            class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl shadow-md cursor-pointer"
-          >
-            Tambah perguruan
-          </button>
+          <div class="flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onclick={handleLoadForkiPreset}
+              disabled={isLoadingForkiPreset}
+              class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl shadow-md cursor-pointer disabled:opacity-50"
+            >
+              {isLoadingForkiPreset ? "Memuat…" : `Muat ${FORKI_PERGURUAN_NAMES.length} Perguruan FORKI`}
+            </button>
+            <button
+              type="button"
+              onclick={openAddModal}
+              class="h-9 px-3.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-xs font-semibold text-zinc-200 hover:text-white border border-white/[0.1] transition-colors cursor-pointer"
+            >
+              Tambah manual
+            </button>
+          </div>
         {:else}
           <p class="text-sm font-bold text-white">Tidak ada perguruan yang cocok</p>
           <button
@@ -528,8 +627,26 @@
 
 <!-- Modal: Tambah / Edit Perguruan -->
 {#if modalOpen}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 select-none">
-    <div class="bg-[#181a20] border border-white/10 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden flex flex-col animate-in zoom-in-95 duration-150">
+  <div
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 select-none"
+    role="presentation"
+    onclick={(e) => {
+      if (e.target === e.currentTarget && !isSaving) modalOpen = false;
+    }}
+  >
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={isEditMode ? "Edit Perguruan Karate" : "Tambah Perguruan Baru"}
+      class="bg-[#181a20] border border-white/10 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden flex flex-col animate-in zoom-in-95 duration-150"
+    >
+    <form
+      onsubmit={(e) => {
+        e.preventDefault();
+        handleSave(false);
+      }}
+      class="flex flex-col"
+    >
       <!-- Header -->
       <div class="px-6 py-4 bg-[#111215] border-b border-white/[0.08] flex items-center justify-between">
         <h3 class="text-sm font-bold text-white tracking-tight flex items-center space-x-2">
@@ -559,11 +676,12 @@
             Nama Perguruan Karate <span class="text-rose-400">*</span>
           </label>
           <input
+            bind:this={nameInputEl}
             id="nama_perguruan_input"
             type="text"
             bind:value={formInput.nama_perguruan}
             placeholder="Contoh: INKAI / LEMKARI / KKI / INKANAS"
-            class="w-full bg-[#111215] text-xs font-semibold text-white uppercase px-3 py-2.5 rounded-xl border border-white/[0.1] focus:border-white outline-none transition-colors"
+            class="w-full bg-[#111215] text-xs font-semibold text-white uppercase px-3 py-2.5 rounded-xl border border-white/[0.1] focus:border-white outline-none transition-colors select-text"
           />
           <p class="text-[11px] text-zinc-500 mt-1.5">
             Gunakan nama resmi perguruan karate yang terdaftar di FORKI (Federasi Olahraga Karate-Do Indonesia).
@@ -572,30 +690,56 @@
       </div>
 
       <!-- Footer -->
-      <div class="px-6 py-3.5 bg-[#111215] border-t border-white/[0.08] flex items-center justify-end space-x-2">
+      <div class="px-6 py-3.5 bg-[#111215] border-t border-white/[0.08] flex flex-wrap items-center justify-end gap-2">
         <button
+          type="button"
           onclick={() => (modalOpen = false)}
           disabled={isSaving}
           class="h-9 px-3.5 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl hover:bg-white/[0.08] hover:text-white transition-colors cursor-pointer"
         >
           Batal
         </button>
+        {#if !isEditMode}
+          <button
+            type="button"
+            onclick={() => handleSave(true)}
+            disabled={isSaving}
+            class="h-9 px-3.5 bg-white/[0.08] text-white border border-white/15 font-semibold text-xs rounded-xl hover:bg-white/[0.14] transition-colors disabled:opacity-50 cursor-pointer"
+          >
+            Simpan &amp; tambah lagi
+          </button>
+        {/if}
         <button
-          onclick={handleSave}
+          type="submit"
           disabled={isSaving}
           class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl transition-colors shadow-md active:scale-95 disabled:opacity-50 cursor-pointer"
         >
           {isSaving ? "Menyimpan..." : isEditMode ? "Simpan Perubahan" : "Simpan Perguruan"}
         </button>
       </div>
+    </form>
     </div>
   </div>
 {/if}
 
 <!-- Modal: Konfirmasi Hapus Perguruan -->
 {#if deleteModalOpen && itemToDelete}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 select-none">
-    <div class="bg-[#181a20] border border-white/10 rounded-2xl w-full max-w-sm shadow-2xl p-6 animate-in zoom-in-95 duration-150">
+  <div
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 select-none"
+    role="presentation"
+    onclick={(e) => {
+      if (e.target === e.currentTarget && !isDeleting) {
+        deleteModalOpen = false;
+        itemToDelete = null;
+      }
+    }}
+  >
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Hapus Perguruan"
+      class="bg-[#181a20] border border-white/10 rounded-2xl w-full max-w-sm shadow-2xl p-6 animate-in zoom-in-95 duration-150"
+    >
       <div class="flex items-center space-x-3">
         <div class="w-9 h-9 rounded-xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center text-rose-400 shrink-0">
           <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">

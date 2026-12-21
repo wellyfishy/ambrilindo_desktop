@@ -7,7 +7,7 @@
   import { onMount } from "svelte";
   import { page } from "$app/state";
   import { connectTatamiSocket, type TatamiSocket } from "$lib/liveSync";
-  import { getHostBaseUrl, invoke } from "$lib/api_client";
+  import { invoke, venueFetch } from "$lib/api_client";
   import { rowsFromStickLogs, type SideResult, type StickHistoryRow, type StickState } from "$lib/judgeSticks";
   import type { StickLogEntry } from "$lib/types";
   import JudgeStickMonitor from "$lib/components/JudgeStickMonitor.svelte";
@@ -67,14 +67,31 @@
     } catch {}
   }
 
+  function formatRound(raw: any): string {
+    const s = String(raw ?? "").trim();
+    if (!s) return "";
+    const n = Number(s);
+    if (!Number.isNaN(n) && s === String(n)) {
+      return n === 4 ? "Final" : n === 3 ? "Semifinal" : `Babak ${n}`;
+    }
+    return s;
+  }
+
   function applyLive(d: any) {
     if (!d || Number(d.tatami) !== tatamiNumber) return;
     if (d.isClosed && !d.aka && !d.ao) return;
+    const prevMatchId = live?.matchId ?? null;
     const nextMatchId = d.matchId ?? null;
+    if (prevMatchId !== nextMatchId) {
+      // Drop stale stick snapshot from the previous bout so old votes/history never linger
+      monitor = null;
+      savedHistory = [];
+      lastSavedFetchKey = "";
+    }
     live = {
       matchId: nextMatchId,
       category: String(d.category || ""),
-      round: String(d.round || ""),
+      round: formatRound(d.round),
       matchNumber: d.matchNumber != null ? String(d.matchNumber) : "",
       isKata: !!d.isKata,
       timerMs: Number(d.timerMs) || 0,
@@ -95,14 +112,28 @@
     return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
   }
 
+  let isRefreshing = $state(false);
   async function fetchLiveState() {
     try {
-      const res = await fetch(`${getHostBaseUrl()}/api/tatami/${tatamiNumber}/live-state?_t=${Date.now()}`, { cache: "no-store" });
+      const res = await venueFetch(`/api/tatami/${tatamiNumber}/live-state?_t=${Date.now()}`, { cache: "no-store" });
       if (res.ok) {
         const json = await res.json();
         if (json?.data) applyLive(json.data);
       }
     } catch {}
+  }
+
+  async function handleManualRefresh() {
+    isRefreshing = true;
+    socket?.send({ type: "request_tatami_state", tatami: tatamiNumber });
+    lastSavedFetchKey = "";
+    await Promise.all([fetchLiveState(), fetchSavedHistory(live?.matchId ?? null)]);
+    isRefreshing = false;
+  }
+
+  function toggleFullscreen() {
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+    else document.exitFullscreen?.().catch(() => {});
   }
 
   onMount(() => {
@@ -136,11 +167,12 @@
 
 <div class="fixed inset-0 bg-[#0c0e12] text-zinc-100 flex flex-col select-none font-sans overflow-hidden">
   <!-- Header -->
-  <header class="bg-[#14161b] border-b border-white/10 px-4 py-2.5 flex items-center justify-between gap-3 shrink-0">
+  <header class="bg-[#14161b] border-b border-white/10 px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 sm:gap-3 shrink-0">
     <div class="flex items-center gap-2 min-w-0">
       <PortalExitButton title="Keluar dari Admin Control?" />
-      <span class="px-2.5 py-1 rounded-lg bg-purple-500/20 text-purple-300 font-mono font-black text-xs tracking-wider border border-purple-500/30 shrink-0">
-        ADMIN CONTROL • TATAMI {tatamiNumber}
+      <span class="px-2 sm:px-2.5 py-1 rounded-lg bg-purple-500/20 text-purple-300 font-mono font-black text-xs tracking-wider border border-purple-500/30 shrink-0">
+        <span class="sm:hidden">ADMIN • T{tatamiNumber}</span>
+        <span class="hidden sm:inline">ADMIN CONTROL • TATAMI {tatamiNumber}</span>
       </span>
       <span
         class="flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold font-mono shrink-0 border {linkStatus === 'live'
@@ -150,16 +182,47 @@
             : 'bg-red-500/10 text-red-400 border-red-500/20'}"
       >
         <span class="w-1.5 h-1.5 rounded-full {linkStatus === 'live' ? 'bg-emerald-400 animate-pulse' : linkStatus === 'connecting' ? 'bg-amber-300 animate-pulse' : 'bg-red-400'}"></span>
-        {linkStatus === "live" ? "ONLINE" : linkStatus === "connecting" ? "MENYAMBUNG ULANG…" : "OFFLINE"}
+        {linkStatus === "live" ? "ONLINE" : linkStatus === "connecting" ? "MENYAMBUNG…" : "OFFLINE"}
       </span>
     </div>
-    {#if live}
-      <div class="text-right min-w-0 hidden sm:block">
-        <div class="text-xs font-black text-white uppercase truncate">{live.category || "-"}</div>
-        <div class="text-[11px] font-mono text-zinc-400 truncate">{live.round}{live.matchNumber ? ` • Partai ${live.matchNumber}` : ""}</div>
-      </div>
-    {/if}
+    <div class="flex items-center gap-2 min-w-0 shrink-0">
+      {#if live}
+        <div class="text-right min-w-0 hidden md:block max-w-[260px]">
+          <div class="text-xs font-black text-white uppercase truncate">{live.category || "-"}</div>
+          <div class="text-[11px] font-mono text-zinc-400 truncate">{live.round}{live.matchNumber ? ` • Partai ${live.matchNumber}` : ""}</div>
+        </div>
+      {/if}
+      <button
+        type="button"
+        onclick={handleManualRefresh}
+        title="Sinkronkan ulang dengan Control Panel"
+        aria-label="Sinkronkan ulang"
+        class="w-8 h-8 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-zinc-400 hover:text-white flex items-center justify-center transition cursor-pointer"
+      >
+        <svg class="w-4 h-4 {isRefreshing ? 'animate-spin text-purple-300' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        onclick={toggleFullscreen}
+        title="Layar penuh"
+        aria-label="Layar penuh"
+        class="w-8 h-8 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-zinc-400 hover:text-white flex items-center justify-center transition cursor-pointer"
+      >
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4" />
+        </svg>
+      </button>
+    </div>
   </header>
+
+  {#if live}
+    <div class="md:hidden bg-[#111317] border-b border-white/[0.06] px-3 py-1.5 flex items-center justify-between gap-2 text-xs shrink-0">
+      <span class="font-bold text-white uppercase truncate">{live.category || "Partai aktif"}</span>
+      <span class="font-mono text-[11px] text-zinc-400 shrink-0">{live.round}{live.matchNumber ? ` • #${live.matchNumber}` : ""}</span>
+    </div>
+  {/if}
 
   <main class="flex-1 min-h-0 w-full max-w-5xl mx-auto p-3 sm:p-4 flex flex-col gap-3">
     <!-- Bout on the control panel: AO left, AKA right (operator's view) -->
@@ -190,10 +253,40 @@
 
     <!-- Judge sticks, exactly as the control panel computed them -->
     {#if live?.isKata}
-      <div class="flex-1 flex items-center justify-center text-sm font-mono text-zinc-500 text-center">Partai kata: monitor stick juri hanya untuk kumite</div>
+      <div class="flex-1 flex items-center justify-center p-4">
+        <div class="max-w-md w-full rounded-2xl border border-white/[0.08] bg-[#13151b] p-6 text-center space-y-2">
+          <div class="text-sm font-black text-white">Partai Kata Sedang Berlangsung</div>
+          <p class="text-xs text-zinc-400 leading-relaxed">
+            Monitor stick / mouse juri hanya digunakan untuk pertandingan Kumite. Layar akan aktif otomatis saat meja membuka partai Kumite.
+          </p>
+        </div>
+      </div>
     {:else if !monitor && savedHistory.length === 0}
-      <div class="flex-1 flex items-center justify-center text-sm font-mono text-zinc-500 text-center">
-        {linkStatus === "live" ? "Menunggu control panel tatami ini…" : "Menyambungkan ke meja utama…"}
+      <div class="flex-1 flex items-center justify-center p-4">
+        <div class="max-w-md w-full rounded-2xl border border-white/[0.08] bg-[#13151b] p-7 text-center space-y-3 shadow-xl">
+          <div class="w-12 h-12 rounded-2xl bg-purple-500/15 border border-purple-500/30 text-purple-300 mx-auto flex items-center justify-center">
+            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" />
+            </svg>
+          </div>
+          <div>
+            <h2 class="text-base font-black text-white">
+              {linkStatus === "live" ? `Menunggu Control Panel Tatami ${tatamiNumber}` : "Menyambungkan ke Meja Utama…"}
+            </h2>
+            <p class="text-xs text-zinc-400 mt-1.5 leading-relaxed">
+              Pantauan tombol stick / mouse 4 juri akan tampil otomatis begitu operator Tatami {tatamiNumber} membuka partai Kumite dan mengaktifkan Mode Mouse Juri.
+            </p>
+          </div>
+          <div class="pt-1">
+            <button
+              type="button"
+              onclick={handleManualRefresh}
+              class="h-9 px-4 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-bold text-zinc-200 transition cursor-pointer"
+            >
+              {isRefreshing ? "Menyegarkan…" : "Muat Ulang Data Meja"}
+            </button>
+          </div>
+        </div>
       </div>
     {:else if !monitor}
       <div class="px-3 py-2 rounded-xl bg-zinc-800/70 border border-white/10 text-zinc-300 text-xs font-semibold shrink-0">
@@ -232,7 +325,7 @@
           checkMode={monitor.checkMode}
           tested={monitor.tested}
           lastKey={monitor.lastKey}
-          history={monitor.history}
+          history={monitor.history.length > 0 ? monitor.history : savedHistory}
           readOnly
           historyAlwaysOpen
         />
@@ -246,11 +339,5 @@
   .admin-monitor :global(> div) {
     flex: 1;
     min-height: 0;
-  }
-  /* Laptop / TV width: bigger text (zoom only where the width allows it) */
-  @media (min-width: 1100px) {
-    .admin-monitor {
-      zoom: 1.3;
-    }
   }
 </style>

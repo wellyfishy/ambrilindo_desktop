@@ -6,7 +6,7 @@
   // Realtime over the shared socket, plus an HTTP refresh every 4 s (tablets on picky Wi-Fi).
   import { onMount } from "svelte";
   import { page } from "$app/state";
-  import { apiCall, getHostBaseUrl } from "$lib/api_client";
+  import { apiCall } from "$lib/api_client";
   import { connectTatamiSocket, type TatamiSocket } from "$lib/liveSync";
   import { getSharedAudioContext } from "$lib/sounds";
   import type { ApprovalQueue, BoutPanel, EventItem, RefereeBusy, WasitItem } from "$lib/types";
@@ -35,6 +35,9 @@
   let linkLive = $state(false);
   let httpOk = $state(false);
   let isLoadingQueue = false;
+  let isInitialLoading = $state(true);
+  let isRefreshing = $state(false);
+  let audioUnlocked = $state(false);
   let busyId = $state<number | null>(null);
   let actionError = $state("");
 
@@ -43,6 +46,7 @@
   let rejectFor = $state<number | null>(null);
   let rejectChips = $state<string[]>([]);
   let rejectText = $state("");
+  let canConfirmReject = $derived(rejectChips.length > 0 || rejectText.trim().length > 0);
 
   // Revise: the chief referee edits the submitted seats of one bout, then approves
   let reviseFor = $state<number | null>(null);
@@ -60,8 +64,8 @@
 
   async function loadEvent() {
     try {
-      const res = await fetch(`${getHostBaseUrl()}/api/events`, { cache: "no-store" });
-      const list: EventItem[] = (await res.json())?.data ?? [];
+      const rawList = await apiCall<EventItem[]>("get_events");
+      const list = [...(rawList ?? [])].sort((a, b) => b.id - a.id);
       if (!eventId && list.length) eventId = list[0].id;
       eventName = list.find((e) => e.id === eventId)?.nama_event ?? "";
     } catch {
@@ -69,9 +73,10 @@
     }
   }
 
-  async function load() {
+  async function load(manual = false) {
     if (isLoadingQueue) return;
     isLoadingQueue = true;
+    if (manual) isRefreshing = true;
     try {
       if (!eventId || !eventName) {
         await loadEvent();
@@ -111,9 +116,11 @@
       httpOk = true;
     } catch (e: any) {
       httpOk = false;
-      loadError = typeof e === "string" ? e : e?.message || "Gagal memuat antrian";
+      loadError = typeof e === "string" ? e : e?.message || "Gagal memuat antrean";
     } finally {
       isLoadingQueue = false;
+      isInitialLoading = false;
+      isRefreshing = false;
     }
   }
 
@@ -211,10 +218,21 @@
 
   async function confirmReject() {
     const id = rejectFor;
-    if (!id) return;
+    if (!id || !canConfirmReject) return;
     const note = [...rejectChips, rejectText.trim()].filter(Boolean).join("; ");
     rejectFor = null;
-    await decide(id, false, note || null);
+    await decide(id, false, note);
+  }
+
+  function unlockAudio() {
+    try {
+      const ctx = getSharedAudioContext();
+      if (ctx && ctx.state === "suspended") {
+        void ctx.resume();
+      }
+      audioUnlocked = true;
+      chime();
+    } catch {}
   }
 
   /** a short two-tone chime when a new request arrives */
@@ -284,12 +302,20 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 </svelte:head>
 
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key !== "Escape") return;
+    if (rejectFor) rejectFor = null;
+    else if (pickSeat) pickSeat = null;
+  }}
+/>
+
 <div class="fixed inset-0 bg-[#0c0e12] text-zinc-100 flex flex-col select-none font-sans overflow-hidden touch-manipulation">
-  <header class="bg-[#14161b] border-b border-white/10 px-4 py-2.5 flex items-center justify-between gap-2 shrink-0 shadow-lg">
+  <header class="bg-[#14161b] border-b border-white/10 px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 shrink-0 shadow-lg">
     <div class="flex items-center gap-2 min-w-0">
       <PortalExitButton title="Keluar dari Chief Referee?" />
       <span class="px-2.5 py-1 rounded-lg bg-violet-500/20 text-violet-100 font-mono font-black text-xs tracking-wider border border-violet-400/40 shrink-0">CHIEF REFEREE</span>
-      <span class="text-xs text-zinc-400 truncate">{eventName}</span>
+      <span class="text-xs text-zinc-400 truncate hidden sm:inline">{eventName}</span>
     </div>
     <div class="flex items-center gap-2 shrink-0">
       <span class="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold border {queue?.pending.length ? 'bg-violet-500/20 text-violet-100 border-violet-400/50' : 'bg-white/[0.06] text-zinc-400 border-white/10'}">
@@ -297,8 +323,32 @@
       </span>
       <span class="flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold font-mono border {linkLive ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' : httpOk ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' : 'bg-rose-500/10 text-rose-300 border-rose-500/30'}">
         <span class="w-1.5 h-1.5 rounded-full {linkLive ? 'bg-emerald-400 animate-pulse' : httpOk ? 'bg-amber-300 animate-pulse' : 'bg-rose-400'}"></span>
-        {linkLive ? "ONLINE" : httpOk ? "ONLINE · HTTP" : typeof navigator !== "undefined" && navigator.onLine === false ? "OFFLINE" : "MENYAMBUNG"}
+        <span class="hidden sm:inline">{linkLive ? "ONLINE" : httpOk ? "ONLINE · HTTP" : typeof navigator !== "undefined" && navigator.onLine === false ? "OFFLINE" : "MENYAMBUNG"}</span>
       </span>
+      <button
+        type="button"
+        onclick={unlockAudio}
+        title={audioUnlocked ? "Notifikasi suara aktif (ketuk untuk tes bunyi)" : "Aktifkan bunyi notifikasi permintaan masuk"}
+        class="h-8 px-2.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 transition cursor-pointer {audioUnlocked
+          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+          : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/10 text-zinc-300'}"
+      >
+        <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
+        </svg>
+        <span class="hidden md:inline">{audioUnlocked ? "Suara Aktif" : "Aktifkan Suara"}</span>
+      </button>
+      <button
+        type="button"
+        onclick={() => load(true)}
+        title="Segarkan antrean"
+        aria-label="Segarkan antrean"
+        class="p-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-zinc-400 hover:text-white border border-white/10 transition cursor-pointer"
+      >
+        <svg class="w-4 h-4 {isRefreshing ? 'animate-spin text-violet-300' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+        </svg>
+      </button>
     </div>
   </header>
 
@@ -310,7 +360,12 @@
       <div class="rounded-xl px-3 py-2 text-xs font-semibold bg-red-500/10 border border-red-500/30 text-red-200">{actionError}</div>
     {/if}
 
-    {#if queue && queue.pending.length === 0}
+    {#if isInitialLoading && !queue}
+      <div class="rounded-2xl border border-white/[0.08] bg-[#13151b] py-14 flex flex-col items-center justify-center gap-3 text-center">
+        <span class="w-6 h-6 rounded-full border-2 border-violet-400/30 border-t-violet-400 animate-spin"></span>
+        <div class="text-xs font-mono text-zinc-400">Memuat antrean persetujuan Chief Referee…</div>
+      </div>
+    {:else if queue && queue.pending.length === 0}
       <div class="rounded-2xl border border-white/[0.08] bg-[#13151b] py-14 text-center">
         <div class="text-sm font-bold text-white">Tidak ada permintaan</div>
         <div class="text-xs text-zinc-500 mt-1">Permintaan muncul saat operator membuka partai yang wasitnya sudah ditetapkan.</div>
@@ -496,7 +551,7 @@
       <!-- svelte-ignore a11y_click_events_have_key_events -->
       <div class="w-full max-w-md bg-[#181a20] border border-white/10 rounded-2xl shadow-2xl" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => e.stopPropagation()}>
         <div class="px-5 py-4 bg-[#111215] border-b border-white/[0.08] rounded-t-2xl">
-          <h3 class="text-sm font-bold text-white tracking-tight">Tolak Match</h3>
+          <h3 class="text-sm font-bold text-white tracking-tight">Tolak Partai</h3>
         </div>
         <div class="p-5 flex flex-col gap-3">
           <div class="flex flex-wrap gap-2">
@@ -514,13 +569,23 @@
           <textarea
             bind:value={rejectText}
             rows="3"
-            placeholder="Catatan (opsional)"
-            class="w-full bg-[#111215] text-sm text-white px-3 py-2 rounded-xl border border-white/[0.1] focus:border-white outline-none resize-none"
+            placeholder="Catatan alasan penolakan (wajib jika belum memilih alasan di atas)"
+            class="w-full bg-[#111215] text-sm text-white px-3 py-2 rounded-xl border border-white/[0.1] focus:border-white outline-none resize-none select-text"
           ></textarea>
+          {#if !canConfirmReject}
+            <p class="text-[11px] text-amber-300">Pilih minimal satu alasan atau tulis catatan agar Tatami Manager tahu bagian yang perlu diperbaiki.</p>
+          {/if}
         </div>
         <div class="px-5 py-3.5 bg-[#111215] border-t border-white/[0.08] rounded-b-2xl flex justify-end gap-2">
           <button type="button" onclick={() => (rejectFor = null)} class="h-10 px-4 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl">Batal</button>
-          <button type="button" onclick={confirmReject} class="h-10 px-5 bg-red-600 hover:bg-red-500 text-white font-bold text-xs rounded-xl shadow-md">Tolak Match</button>
+          <button
+            type="button"
+            disabled={!canConfirmReject}
+            onclick={confirmReject}
+            class="h-10 px-5 bg-red-600 hover:bg-red-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-xs rounded-xl shadow-md"
+          >
+            Tolak Partai
+          </button>
         </div>
       </div>
     </div>

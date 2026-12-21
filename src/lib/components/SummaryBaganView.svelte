@@ -10,9 +10,10 @@
     eventId: number;
     eventName?: string;
     hostAddress?: string;
+    onOpenBobModal?: () => void;
   }
 
-  let { eventId, eventName = "Event Turnamen", hostAddress }: Props = $props();
+  let { eventId, eventName = "Event Turnamen", hostAddress, onOpenBobModal }: Props = $props();
 
   let isLoading = $state(true);
   let errorMessage = $state<string | null>(null);
@@ -155,15 +156,28 @@
         <h1 class="text-xl font-black tracking-tight text-white uppercase">Juara per bagan</h1>
         <span class="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-white/[0.06] text-zinc-300 border border-white/[0.1] tabular-nums">{summaryData?.total_bagans ?? 0}</span>
       </div>
-      <button
-        type="button"
-        onclick={() => printWithOrientation("portrait", "8mm")}
-        class="h-9 px-3.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 hover:text-white font-semibold text-xs rounded-xl border border-white/[0.1] transition-colors flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-        title="Cetak daftar juara yang sedang ditampilkan (A4 portrait)"
-      >
-        <svg class="w-4 h-4 text-zinc-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4H7v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" /></svg>
-        <span>Cetak</span>
-      </button>
+      <div class="flex items-center gap-2">
+        {#if onOpenBobModal}
+          <button
+            type="button"
+            onclick={onOpenBobModal}
+            class="h-9 px-3.5 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 hover:text-amber-100 font-semibold text-xs rounded-xl border border-amber-500/35 transition-colors flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/50"
+            title="Himpun para Juara 1 (Emas) ke dalam bagan Best of the Best (BOB)"
+          >
+            <svg class="w-4 h-4 text-amber-300" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M8 21h8M12 17v4M7 4h10v5a5 5 0 01-10 0V4zM17 5h3v2a3 3 0 01-3 3M7 5H4v2a3 3 0 003 3" /></svg>
+            <span>Buat Bagan BOB</span>
+          </button>
+        {/if}
+        <button
+          type="button"
+          onclick={() => printWithOrientation("portrait", "8mm")}
+          class="h-9 px-3.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 hover:text-white font-semibold text-xs rounded-xl border border-white/[0.1] transition-colors flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+          title="Cetak daftar juara yang sedang ditampilkan (A4 portrait)"
+        >
+          <svg class="w-4 h-4 text-zinc-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4H7v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" /></svg>
+          <span>Cetak</span>
+        </button>
+      </div>
     </div>
 
     <!-- Status: stat cards that are also the filter, plus the medal tally -->

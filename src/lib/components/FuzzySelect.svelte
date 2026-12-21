@@ -41,14 +41,23 @@
   let containerEl = $state<HTMLDivElement | null>(null);
   let listEl = $state<HTMLUListElement | null>(null);
 
+  function valuesEqual(a: any, b: any): boolean {
+    if (a === b) return true;
+    if (a === null || a === undefined || b === null || b === undefined) return false;
+    return String(a) === String(b);
+  }
+
   function isSelected(optVal: any): boolean {
-    if (value === optVal) return true;
-    if (value === null || value === undefined || optVal === null || optVal === undefined) return false;
-    return String(value) === String(optVal);
+    return valuesEqual(value, optVal);
   }
 
   // Selected Option Finder (robust against string vs number mismatch)
   let selectedOption = $derived(items.find((item) => isSelected(item.value)));
+
+  // Exclude redundant clearValue entry from items when allowClear renders its own clear row
+  let selectableItems = $derived(
+    allowClear ? items.filter((item) => !valuesEqual(item.value, clearValue)) : items
+  );
 
   // Fuzzy match scoring function
   function fuzzyScore(query: string, text: string): number {
@@ -81,9 +90,9 @@
   // Filtered and ranked options
   let filteredItems = $derived.by(() => {
     const q = searchQuery.trim();
-    if (!q) return items;
+    if (!q) return selectableItems;
 
-    const scored = items.map((item) => {
+    const scored = selectableItems.map((item) => {
       const labelScore = fuzzyScore(q, item.label);
       const subScore = item.subLabel ? fuzzyScore(q, item.subLabel) * 0.8 : 0;
       const score = Math.max(labelScore, subScore);
@@ -101,7 +110,7 @@
     isOpen = true;
     searchQuery = "";
     // Set initial highlighted index to currently selected item if visible
-    const curIdx = items.findIndex((item) => isSelected(item.value));
+    const curIdx = selectableItems.findIndex((item) => isSelected(item.value));
     highlightedIndex = curIdx >= 0 ? curIdx : 0;
     await tick();
     if (searchInputEl) {
@@ -159,7 +168,8 @@
 
   function scrollToHighlighted() {
     if (!listEl) return;
-    const item = listEl.children[highlightedIndex] as HTMLElement;
+    const offset = allowClear && !searchQuery ? 1 : 0;
+    const item = listEl.children[highlightedIndex + offset] as HTMLElement;
     if (item) {
       item.scrollIntoView({ block: "nearest" });
     }
@@ -208,6 +218,8 @@
             {selectedOption.badge}
           </span>
         {/if}
+      {:else if allowClear && isSelected(clearValue)}
+        <span class="truncate font-semibold text-zinc-400">{clearLabel}</span>
       {:else}
         <span class="text-zinc-500 truncate">{placeholder}</span>
       {/if}

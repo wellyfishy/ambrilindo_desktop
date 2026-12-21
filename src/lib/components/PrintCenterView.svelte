@@ -7,7 +7,7 @@
   import ResultsBookletView from "$lib/components/ResultsBookletView.svelte";
   import PerguruanLogoPickerModal from "$lib/components/PerguruanLogoPickerModal.svelte";
   import { invoke } from "$lib/api_client";
-  import type { BaganDaysResult, BeritaAcaraConfig, KopSurat, ResultsBookletSignatory, TatamiItem } from "$lib/types";
+  import type { BaganDaysResult, KopSurat, TatamiItem } from "$lib/types";
   import {
     clearCoverSettings,
     defaultCoverSettings,
@@ -145,70 +145,6 @@
       onShowToast?.(`Gagal menyimpan kop surat: ${err?.message || err}`);
     } finally {
       isSavingKop = false;
-    }
-  }
-
-  // Berita Acara configuration per event
-  let baNomor = $state("");
-  let baTanggal = $state("");
-  let baCatatan = $state("");
-  let baSignatories = $state<ResultsBookletSignatory[]>([]);
-  let isSavingBa = $state(false);
-
-  $effect(() => {
-    const id = eventId;
-    invoke<BeritaAcaraConfig>("get_berita_acara_config", { eventId: id })
-      .then((cfg) => {
-        if (id !== eventId) return;
-        baNomor = cfg.nomor_surat ?? "";
-        baTanggal = cfg.tanggal_pengesahan ?? "";
-        baCatatan = cfg.catatan_sanksi ?? "";
-        baSignatories = (cfg.signatories ?? []).map((s) => ({ ...s }));
-      })
-      .catch(() => {});
-  });
-
-  function addBaSignatory() {
-    baSignatories = [
-      ...baSignatories,
-      { jabatan: "", peran: "", nama: "", gelar: null, nomor_lisensi: null, instansi: null },
-    ];
-  }
-
-  function removeBaSignatory(idx: number) {
-    baSignatories = baSignatories.filter((_, i) => i !== idx);
-  }
-
-  async function saveBeritaAcara() {
-    if (isSavingBa) return;
-    isSavingBa = true;
-    try {
-      const cleaned: ResultsBookletSignatory[] = baSignatories
-        .map((s) => ({
-          jabatan: s.jabatan.trim(),
-          peran: (s.peran ?? "").trim(),
-          nama: s.nama.trim(),
-          gelar: s.gelar?.trim() || null,
-          nomor_lisensi: s.nomor_lisensi?.trim() || null,
-          instansi: s.instansi?.trim() || null,
-        }))
-        .filter((s) => s.jabatan || s.nama);
-      await invoke<BeritaAcaraConfig>("save_berita_acara_config", {
-        input: {
-          event_id: eventId,
-          nomor_surat: baNomor.trim(),
-          tanggal_pengesahan: baTanggal.trim(),
-          catatan_sanksi: baCatatan.trim(),
-          signatories: cleaned,
-        },
-      });
-      baSignatories = cleaned;
-      bookletKey++;
-      onShowToast?.("Konfigurasi Berita Acara disimpan.");
-    } catch (err: any) {
-      onShowToast?.(`Gagal menyimpan Berita Acara: ${err?.message || err}`);
-    } finally {
-      isSavingBa = false;
     }
   }
 
@@ -400,50 +336,6 @@
         </button>
       </div>
 
-      {#if documentKind === "booklet_hasil"}
-        <div class="space-y-3 pb-4 border-b border-white/[0.08]">
-          <span class="text-sm font-semibold text-zinc-200">Berita acara</span>
-          <label class="block">
-            <span class="text-xs text-zinc-400">Nomor surat</span>
-            <input type="text" bind:value={baNomor} placeholder="Contoh: 001/BA-FORKI/XI/2026" class="mt-1 w-full bg-[#181a20] text-sm text-white px-2.5 py-1.5 rounded-lg border border-white/[0.1] focus:border-white/30 outline-none placeholder:text-zinc-500 select-text" />
-          </label>
-          <label class="block">
-            <span class="text-xs text-zinc-400">Tanggal pengesahan</span>
-            <input type="text" bind:value={baTanggal} placeholder="Contoh: 24 November 2026" class="mt-1 w-full bg-[#181a20] text-sm text-white px-2.5 py-1.5 rounded-lg border border-white/[0.1] focus:border-white/30 outline-none placeholder:text-zinc-500 select-text" />
-          </label>
-          <label class="block">
-            <span class="text-xs text-zinc-400">Catatan / sanksi</span>
-            <textarea rows="2" bind:value={baCatatan} placeholder="Opsional" class="mt-1 w-full resize-none bg-[#181a20] text-sm text-white px-2.5 py-1.5 rounded-lg border border-white/[0.1] focus:border-white/30 outline-none placeholder:text-zinc-500 select-text"></textarea>
-          </label>
-          <div class="space-y-2">
-            <div class="flex items-center justify-between">
-              <span class="text-xs text-zinc-400">Penanda tangan</span>
-              <button type="button" onclick={addBaSignatory} class="text-[11px] font-semibold text-zinc-300 hover:text-white transition">
-                + Tambah
-              </button>
-            </div>
-            {#each baSignatories as sig, idx (idx)}
-              <div class="p-2 rounded-lg bg-[#181a20] border border-white/[0.08] space-y-1.5">
-                <div class="flex items-center gap-1.5">
-                  <input type="text" bind:value={sig.jabatan} placeholder="Jabatan (mis. Technical Delegate)" class="flex-1 min-w-0 bg-[#111215] text-xs text-white px-2 py-1 rounded border border-white/[0.08] outline-none select-text" />
-                  <button type="button" onclick={() => removeBaSignatory(idx)} class="text-xs text-rose-400 hover:text-rose-300 px-1.5" aria-label="Hapus penanda tangan">×</button>
-                </div>
-                <input type="text" bind:value={sig.nama} placeholder="Nama lengkap" class="w-full bg-[#111215] text-xs text-white px-2 py-1 rounded border border-white/[0.08] outline-none select-text" />
-                <input type="text" bind:value={sig.nomor_lisensi} placeholder="No. Lisensi / NIP (opsional)" class="w-full bg-[#111215] text-xs text-white px-2 py-1 rounded border border-white/[0.08] outline-none select-text" />
-              </div>
-            {/each}
-          </div>
-          <button
-            type="button"
-            onclick={saveBeritaAcara}
-            disabled={isSavingBa}
-            class="w-full h-9 px-4 bg-white/[0.08] hover:bg-white/[0.14] text-white font-bold text-xs rounded-xl border border-white/[0.12] transition disabled:opacity-40"
-          >
-            {isSavingBa ? "Menyimpan..." : "Simpan berita acara"}
-          </button>
-        </div>
-      {/if}
-
       {#if documentKind === "roster_bagan"}
         <div class="space-y-3">
           <label class="block">
@@ -555,34 +447,6 @@
           </p>
         {/if}
       {/if}
-      {#if documentKind === "booklet_hasil" && (baganDays?.days.length ?? 0) > 0}
-        <div class="pt-4 border-t border-white/[0.08] space-y-2">
-          <div class="flex items-center justify-between">
-            <span class="text-sm font-semibold text-zinc-200">Lampiran bagan</span>
-            <label class="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={!settings.lampiranDays}
-                onchange={() => (settings.lampiranDays = settings.lampiranDays ? null : [])}
-                class="w-4 h-4 accent-white cursor-pointer"
-              />
-              Semua hari
-            </label>
-          </div>
-          <div class="space-y-1.5">
-            {#each dayOptions as day (day.value)}
-              <label class="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
-                <input type="checkbox" checked={isDayChecked(day.value)} onchange={() => toggleDay(day.value)} class="w-4 h-4 accent-white cursor-pointer" />
-                {day.label}
-              </label>
-            {/each}
-          </div>
-          {#if settings.lampiranDays && settings.lampiranDays.length === 0}
-            <p class="text-[11px] text-amber-300/80">Tidak ada hari dipilih: lampiran bagan kosong.</p>
-          {/if}
-        </div>
-      {/if}
-
       {#if documentKind === "booklet_hasil"}
       <div class="pt-4 border-t border-white/[0.08] space-y-3">
           <div class="flex items-center justify-between">
@@ -613,9 +477,37 @@
                 class="mt-1 w-full resize-none bg-[#181a20] text-sm text-white select-text px-2.5 py-1.5 rounded-lg border outline-none placeholder:text-zinc-500 {settings.penutupPesan !== null ? 'border-amber-500/40' : 'border-white/[0.1] focus:border-white/30'}"
               ></textarea>
             </label>
-            <p class="text-[11px] text-zinc-500">Latar, logo, label, nama event dan tanggal mengikuti sampul pembuka.</p>
+            <p class="text-[11px] text-zinc-500">Disisipkan setelah daftar juara (sebelum lampiran bagan). Latar, logo, label, nama event dan tanggal mengikuti sampul pembuka.</p>
           {/if}
         </div>
+
+        {#if (baganDays?.days.length ?? 0) > 0}
+          <div class="pt-4 border-t border-white/[0.08] space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-sm font-semibold text-zinc-200">Lampiran bagan</span>
+              <label class="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={!settings.lampiranDays}
+                  onchange={() => (settings.lampiranDays = settings.lampiranDays ? null : [])}
+                  class="w-4 h-4 accent-white cursor-pointer"
+                />
+                Semua hari
+              </label>
+            </div>
+            <div class="space-y-1.5">
+              {#each dayOptions as day (day.value)}
+                <label class="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+                  <input type="checkbox" checked={isDayChecked(day.value)} onchange={() => toggleDay(day.value)} class="w-4 h-4 accent-white cursor-pointer" />
+                  {day.label}
+                </label>
+              {/each}
+            </div>
+            {#if settings.lampiranDays && settings.lampiranDays.length === 0}
+              <p class="text-[11px] text-amber-300/80">Tidak ada hari dipilih: lampiran bagan kosong.</p>
+            {/if}
+          </div>
+        {/if}
 
         <div class="pt-4 border-t border-white/[0.08] space-y-3">
           <div class="flex items-center justify-between">

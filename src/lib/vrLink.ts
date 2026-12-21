@@ -10,7 +10,7 @@
 // duplicate.
 
 import { connectTatamiSocket, type TatamiSocket } from "$lib/liveSync";
-import { getHostBaseUrl } from "$lib/api_client";
+import { venueFetch } from "$lib/api_client";
 
 export type VrSide = "aka" | "ao";
 export type VrStatus = "in_progress" | "accepted" | "rejected" | "minai";
@@ -172,7 +172,7 @@ export function connectVrLink(
 
   async function fetchHttp() {
     try {
-      const res = await fetch(`${getHostBaseUrl()}/api/tatami/${tatami}/live-state?_t=${Date.now()}`, { cache: "no-store" });
+      const res = await venueFetch(`/api/tatami/${tatami}/live-state?_t=${Date.now()}`, { cache: "no-store" });
       if (res.ok) {
         const json = await res.json();
         if (json?.data) onState(json.data);
@@ -268,7 +268,7 @@ async function postServer(path: string, body: any): Promise<boolean> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8000);
   try {
-    const res = await fetch(`${getHostBaseUrl()}${path}`, {
+    const res = await venueFetch(path, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),

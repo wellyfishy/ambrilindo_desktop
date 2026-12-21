@@ -619,6 +619,25 @@ async fn delete_category_bagans(
     res
 }
 
+/// Deletes one Festival or BOB bracket safely without touching other categories.
+#[tauri::command]
+async fn delete_single_bagan(
+    bagan_id: i64,
+    force: Option<bool>,
+    state: tauri::State<'_, DesktopState>,
+) -> Result<(), String> {
+    let db = state.db_snapshot().await;
+    let res = db.delete_single_bagan(bagan_id, force.unwrap_or(false)).await;
+    if let Ok(event_id_opt) = &res {
+        if let (Some(pool), Some(ev_id)) = (db.get_pool_cloned(), *event_id_opt) {
+            let db_path = db.get_active_db_path_cloned();
+            sync::SyncService::queue_prune_deleted_bagans(&pool, db_path.as_ref(), ev_id).await;
+        }
+        notify_bracket_changed(&state);
+    }
+    res.map(|_| ())
+}
+
 #[tauri::command]
 async fn delete_all_athletes(
     event_id: i64,
@@ -2849,6 +2868,7 @@ pub fn run() {
             delete_all_festival_bagans,
             delete_category_bagans,
             delete_repechage_bagan,
+            delete_single_bagan,
             delete_all_athletes,
             reset_total_tournament,
             delete_event,

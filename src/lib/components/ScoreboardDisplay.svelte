@@ -9,6 +9,7 @@
   import { startTicker, type Ticker } from "$lib/ticker";
   import { getHostBaseUrl } from "$lib/api_client";
   import { JUDGE_KEYS } from "$lib/judgeSticks";
+  import { formatCountdownDurationLabel } from "$lib/waitingTimer";
   import type { TeamResultBannerPayload } from "$lib/teamKumite";
   import "@fontsource/oswald/500.css";
   import "@fontsource/oswald/700.css";
@@ -171,8 +172,8 @@
   let stickCheck = $state<{ tested: string[]; last: string | null } | null>(null);
   let stickCheckView = $derived(stickCheck ?? { tested: [], last: null });
 
-  // kind "kata" = preparation (35 s), "medis" = kumite medical / injury time (3 min)
-  type PrepInfo = { id: number; side: "aka" | "ao"; kind: "kata" | "medis"; durationMs: number };
+  // kind "kata" = preparation (35 s), "medis" = kumite medical / injury time (3 min), "waiting" = neutral waiting timer (1–3 min)
+  type PrepInfo = { id: number; side: "aka" | "ao" | "neutral"; kind: "kata" | "medis" | "waiting"; durationMs: number };
   let prep = $state<PrepInfo | null>(null);
   // Last countdown shown, so the pop up keeps its content while it closes
   let prepView = $state<PrepInfo>({ id: 0, side: "aka", kind: "kata", durationMs: 35000 });
@@ -203,11 +204,15 @@
       const isNew = !prep || prep.id !== p.id;
       const remaining = Math.max(0, Number(p.remainingMs) || 0);
       const wantEnd = performance.now() + remaining;
+      const kind: PrepInfo["kind"] =
+        p.kind === "medis" ? "medis" : p.kind === "waiting" ? "waiting" : "kata";
+      const side: PrepInfo["side"] =
+        kind === "waiting" || p.side === "neutral" ? "neutral" : p.side === "ao" ? "ao" : "aka";
       prep = {
         id: p.id,
-        side: p.side === "ao" ? "ao" : "aka",
-        kind: p.kind === "medis" ? "medis" : "kata",
-        durationMs: Number(p.durationMs) || 35000,
+        side,
+        kind,
+        durationMs: Number(p.durationMs) || (kind === "waiting" ? 60000 : kind === "medis" ? 180000 : 35000),
       };
       prepView = prep;
       if (isNew || Math.abs(wantEnd - prepEndAt) > 250) prepEndAt = wantEnd;
@@ -238,9 +243,7 @@
     const s = Math.max(0, Math.ceil(prepRemainingMs / 1000));
     return { min: String(Math.floor(s / 60)), sec: String(s % 60).padStart(2, "0") };
   });
-  let prepSecondsLabel = $derived(
-    prepView.durationMs % 60000 === 0 ? `${prepView.durationMs / 60000} MENIT` : `${Math.round(prepView.durationMs / 1000)} DETIK`
-  );
+  let prepSecondsLabel = $derived(formatCountdownDurationLabel(prepView.durationMs));
   let isMatchFinished = $state(false);
   let showKataScoreOverlay = $state(false);
   // Big kata totals read 0 until the operator turns them on in the control panel
@@ -964,6 +967,30 @@
 
 <div class="sb-frame" bind:clientHeight={frameHeight}>
 <div class="sb-root">
+  <!-- ==================== FULL-SCREEN NEUTRAL WAITING TIMER (1–3 min, monochrome) ==================== -->
+  {#if prep && prep.kind === "waiting"}
+    {@const timeUp = prepRemainingMs <= 0}
+    <div
+      class="sb-prep sb-prep-neutral sb-prep-full is-waiting"
+      class:is-ending={!timeUp && prepRemainingMs <= 10000}
+      class:is-up={timeUp}
+      role="timer"
+      aria-live="polite"
+      transition:prepPop|global
+    >
+      <div class="sb-prep-tatami">TATAMI {tatamiNumber}</div>
+      <div class="sb-prep-eyebrow">
+        <svg class="sb-prep-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+        WAKTU TUNGGU · {prepSecondsLabel}
+      </div>
+      <div class="sb-prep-digits">{#each prepClock.min.split("") as ch}<span class="sb-tdig">{ch}</span>{/each}<span class="sb-tsep">:</span>{#each prepClock.sec.split("") as ch}<span class="sb-tdig">{ch}</span>{/each}</div>
+      <div class="sb-prep-track">
+        <div class="sb-prep-bar" style="width: {Math.max(0, Math.min(100, (prepRemainingMs / prepView.durationMs) * 100))}%"></div>
+      </div>
+      <div class="sb-prep-status">{timeUp ? "WAKTU HABIS" : "MENUNGGU PERTANDINGAN"}</div>
+    </div>
+  {/if}
+
   <!-- Header + arena; the winner banner covers this whole stage, never the footer -->
   <div class="sb-stage">
   {#if teamResultBanner && teamResultView}
@@ -1168,7 +1195,7 @@
   {/if}
 
   <!-- ==================== COUNTDOWN POP UP: KATA PREPARATION (35 s) / MEDICAL TIME (3 min) ==================== -->
-  {#if prep}
+  {#if prep && prep.kind !== "waiting"}
     {@const timeUp = prepRemainingMs <= 0}
     <div
       class="sb-prep sb-prep-{prepView.side}"
@@ -1200,7 +1227,9 @@
       <div class="sb-prep-track">
         <div class="sb-prep-bar" style="width: {Math.max(0, Math.min(100, (prepRemainingMs / prepView.durationMs) * 100))}%"></div>
       </div>
-      <div class="sb-prep-status">{timeUp ? "WAKTU HABIS" : prepView.kind === "medis" ? "PEMERIKSAAN MEDIS" : "MOHON SEGERA MEMASUKI MATRAS"}</div>
+      <div class="sb-prep-status">
+        {timeUp ? "WAKTU HABIS" : prepView.kind === "medis" ? "PEMERIKSAAN MEDIS" : "MOHON SEGERA MEMASUKI MATRAS"}
+      </div>
     </div>
   {/if}
 
@@ -1421,6 +1450,7 @@
   height: 100%;
   position: relative;
   overflow: hidden;
+  isolation: isolate;
 }
 
 .sb-root {
@@ -1444,6 +1474,7 @@
 
   height: 100cqh;
   width: 100%;
+  position: relative;
   overflow: clip;
   display: flex;
   flex-direction: column;
@@ -1601,6 +1632,11 @@
 }
 .sb-prep-aka { background: radial-gradient(ellipse at 50% 45%, #e0233f 0%, var(--sb-aka) 45%, var(--sb-aka-deep) 100%); }
 .sb-prep-ao { background: radial-gradient(ellipse at 50% 45%, #1f5ae0 0%, var(--sb-ao) 45%, var(--sb-ao-deep) 100%); }
+.sb-prep-neutral {
+  background: radial-gradient(ellipse at 50% 45%, #22252c 0%, #121418 50%, #08090c 100%);
+  border-top-color: rgba(255, 255, 255, 0.22);
+  border-bottom-color: rgba(255, 255, 255, 0.22);
+}
 
 .sb-prep-eyebrow {
   display: inline-flex;
@@ -1682,6 +1718,50 @@
   padding: 1cqh 3cqh;
   border-radius: 1cqh;
   animation: sbTimerAlert 0.6s infinite alternate;
+}
+
+/* Strictly neutral / monochrome overrides for waiting timer (zero color accents) */
+.sb-prep-full {
+  z-index: 80;
+  gap: 3cqh;
+}
+.sb-prep-tatami {
+  font-size: 3.6cqh;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.14em;
+  color: rgba(255, 255, 255, 0.85);
+  background-color: rgba(255, 255, 255, 0.07);
+  border: 0.35cqh solid rgba(255, 255, 255, 0.2);
+  padding: 1cqh 2.6cqh;
+  border-radius: 9999px;
+}
+.sb-prep-neutral .sb-prep-eyebrow {
+  color: rgba(255, 255, 255, 0.72);
+  letter-spacing: 0.08em;
+}
+.sb-prep-neutral.is-waiting .sb-prep-digits {
+  font-size: 40cqh;
+}
+.sb-prep-neutral .sb-prep-digits,
+.sb-prep-neutral.is-ending .sb-prep-digits,
+.sb-prep-neutral.is-up .sb-prep-digits {
+  color: #ffffff;
+}
+.sb-prep-neutral .sb-prep-track {
+  background-color: rgba(255, 255, 255, 0.14);
+}
+.sb-prep-neutral .sb-prep-bar,
+.sb-prep-neutral.is-ending .sb-prep-bar {
+  background-color: rgba(255, 255, 255, 0.86);
+}
+.sb-prep-neutral .sb-prep-status {
+  color: rgba(255, 255, 255, 0.72);
+  letter-spacing: 0.06em;
+}
+.sb-prep-neutral.is-up .sb-prep-status {
+  color: #090a0d;
+  background-color: #ffffff;
 }
 
 /* ==================== WINNER BANNER ==================== */

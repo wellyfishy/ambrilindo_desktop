@@ -27,7 +27,7 @@
     /** 0 = no timer: shuffle until the operator presses STOP ACAK */
     durationMs: number;
     autoNext: boolean;
-    onFinish: (summary: DrawingSummary) => void;
+    onFinish: (summary: DrawingSummary, opts?: { openBagan?: boolean; lastCategoryId?: number }) => void;
   }
 
   let {
@@ -75,6 +75,7 @@
   let errorMessage = $state("");
   let draws = $state<BaganDraw[]>([]);
   let shown = $state<DetailBaganItem[][]>([]); // what the trees draw right now
+  let lastDrawnCategoryId = $state<number | null>(null);
   let locked = $state(0); // slots already locked to the real draw (across all bagans)
   let holdLeftMs = $state(0);
   // Shuffle countdown (timer mode). Pausing and continuing starts it again from the full time.
@@ -360,6 +361,7 @@
         vrCategoryIds: vrCategoryIds.filter((id) => id === cat.id),
       });
       perCategory.set(cat.id, s);
+      lastDrawnCategoryId = cat.id;
       draws = await loadDraws(cat);
     } catch (e: any) {
       phase = "error";
@@ -367,6 +369,11 @@
       return;
     }
     if (destroyed) return;
+    if (draws.length === 0) {
+      phase = "error";
+      errorMessage = `Bagan untuk ${cat.nama_nomor_tanding} tidak memiliki slot peserta yang dapat diundi.`;
+      return;
+    }
 
     // Shuffle: every slot shows a random participant, every shuffleMs
     render(0);
@@ -522,10 +529,13 @@
     skip = true;
   }
 
-  function stop() {
+  function stop(openBagan = false) {
     stopTicker();
     destroyed = true;
-    onFinish(totalSummary());
+    onFinish(totalSummary(), {
+      openBagan,
+      lastCategoryId: lastDrawnCategoryId ?? current?.id,
+    });
   }
 
   function toggleFullscreen() {
@@ -557,7 +567,7 @@
       else if (phase === "shuffle" && manualStop && !stopShuffle) stopShuffle = true;
       else if ((phase === "shuffle" || phase === "reveal") && shown.length > 0) skipAnimation();
       else if (phase === "hold") {
-        if (index >= categories.length - 1) stop();
+        if (index >= categories.length - 1) stop(true);
         else next();
       }
     }
@@ -618,8 +628,8 @@
       </button>
       <button
         type="button"
-        onclick={stop}
-        class="h-9 px-3.5 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl"
+        onclick={() => stop(false)}
+        class="h-9 px-3.5 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl cursor-pointer"
         title="Tutup drawing live. Nomor yang sudah diundi tetap tersimpan; sisanya bisa dilanjutkan nanti."
       >
         {phase === "done" || (phase === "hold" && index >= categories.length - 1) ? "Tutup" : "Hentikan (lanjut nanti)"}
@@ -794,62 +804,101 @@
         <div class="ld-flash" aria-hidden="true"></div>
       {/if}
     {/key}
-    <!-- Controls float over the bracket's bottom-right corner (empty: no podium here) -->
-  {#if phase === "ready" && !athletesLoading}
-    <div class="absolute bottom-3 right-3 z-30 flex items-center gap-3 font-mono p-2 rounded-xl bg-[#0d0e12]/85 backdrop-blur-xs">
-      {#if introLeftMs > 0}
-        <span class="text-xs text-zinc-400">{paused ? "Dijeda" : `Undian mulai dalam ${Math.ceil(introLeftMs / 1000)} dtk`}</span>
-      {/if}
-      <button
-        type="button"
-        onclick={runCategory}
-        class="h-12 px-8 bg-white text-black hover:bg-zinc-200 font-black text-sm rounded-xl shadow-md uppercase tracking-wider"
-        title="Enter"
-      >
-        {index > 0 ? "Mulai undi nomor ini" : "Mulai Undi"}
-      </button>
-    </div>
-  {/if}
-  {#if phase === "shuffle" || phase === "hold"}
-    <div class="absolute bottom-3 right-3 z-30 flex flex-wrap items-center justify-end gap-2 font-mono max-w-[60%] p-2 rounded-xl bg-[#0d0e12]/85 backdrop-blur-xs">
-      {#if phase === "shuffle" && manualStop && !stopShuffle}
-        <button
-          type="button"
-          onclick={() => (stopShuffle = true)}
-          disabled={shown.length === 0}
-          class="h-12 px-8 bg-white text-black hover:bg-zinc-200 font-black text-sm rounded-xl shadow-md uppercase tracking-wider disabled:opacity-40"
-        >
-          Stop Acak
-        </button>
-      {:else if phase === "shuffle"}
-        <button type="button" onclick={skipAnimation} class="h-9 px-3.5 bg-white/[0.04] text-zinc-300 border border-white/[0.1] font-semibold text-xs rounded-xl">
-          Tampilkan hasil sekarang
-        </button>
-      {:else}
-        <button
-          type="button"
-          onclick={redraw}
-          class="h-9 px-3.5 bg-white/[0.04] text-zinc-300 border border-white/[0.1] font-semibold text-xs rounded-xl"
-          title="Undi ulang nomor ini (bagan lama diganti)"
-        >
-          Undi ulang nomor ini
-        </button>
-        {#if index < categories.length - 1}
-          {#if autoNext}
-            <span class="text-xs text-zinc-500">{paused ? "Dijeda" : `Lanjut dalam ${Math.ceil(holdLeftMs / 1000)} dtk`}</span>
-          {/if}
-          <button type="button" onclick={next} class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl shadow-md">
-            Nomor berikutnya: {categories[index + 1].nama_nomor_tanding}
-          </button>
-        {:else}
-          <button type="button" onclick={stop} class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl shadow-md">
-            Selesai · Lihat bagan
-          </button>
-        {/if}
-      {/if}
-    </div>
-  {/if}
   </div>
+
+  <!-- Dedicated slim footer bar: controls never overlap athlete seed checkboxes or multi-pool trees -->
+  {#if (phase === "ready" && !athletesLoading) || phase === "shuffle" || phase === "hold"}
+    <footer class="px-6 py-3 bg-[#14161b] border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-3 shrink-0 font-mono">
+      <div class="text-xs text-zinc-400">
+        {#if phase === "ready"}
+          {#if introLeftMs > 0}
+            <span>{paused ? "Dijeda" : `Undian mulai dalam ${Math.ceil(introLeftMs / 1000)} dtk`}</span>
+          {:else}
+            <span>Centang ★ untuk unggulan, lalu tekan <strong class="text-zinc-200">Enter</strong> atau klik Mulai Undi</span>
+          {/if}
+        {:else if phase === "shuffle"}
+          {#if manualStop}
+            <span>Tekan <strong class="text-zinc-200">Enter</strong> atau klik Stop Acak untuk mengunci hasil</span>
+          {:else}
+            <span>{paused ? "Dijeda — tekan Spasi untuk lanjut" : "Tekan Spasi untuk jeda"}</span>
+          {/if}
+        {:else if phase === "hold"}
+          {#if index < categories.length - 1 && autoNext}
+            <span>{paused ? "Dijeda" : `Otomatis lanjut dalam ${Math.ceil(holdLeftMs / 1000)} dtk`}</span>
+          {:else}
+            <span>Hasil undian sudah tersimpan ke database</span>
+          {/if}
+        {/if}
+      </div>
+
+      <div class="flex flex-wrap items-center justify-end gap-2">
+        {#if phase === "ready" && !athletesLoading}
+          {#if index < categories.length - 1}
+            <button
+              type="button"
+              onclick={next}
+              class="h-10 px-4 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-300 border border-white/[0.1] font-semibold text-xs rounded-xl transition cursor-pointer"
+              title="Lewati nomor ini tanpa mengundi"
+            >
+              Lewati
+            </button>
+          {/if}
+          <button
+            type="button"
+            onclick={runCategory}
+            disabled={currentAthletes.length === 0}
+            class="h-10 px-6 bg-white text-black hover:bg-zinc-200 font-black text-xs rounded-xl shadow-md uppercase tracking-wider transition disabled:opacity-40 cursor-pointer"
+            title="Enter"
+          >
+            {index > 0 ? "Mulai undi nomor ini" : "Mulai Undi"}
+          </button>
+        {:else if phase === "shuffle" && manualStop && !stopShuffle}
+          <button
+            type="button"
+            onclick={() => (stopShuffle = true)}
+            disabled={shown.length === 0}
+            class="h-10 px-6 bg-white text-black hover:bg-zinc-200 font-black text-xs rounded-xl shadow-md uppercase tracking-wider disabled:opacity-40 cursor-pointer"
+          >
+            Stop Acak
+          </button>
+        {:else if phase === "shuffle"}
+          <button
+            type="button"
+            onclick={skipAnimation}
+            class="h-9 px-3.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl transition cursor-pointer"
+          >
+            Tampilkan hasil sekarang
+          </button>
+        {:else if phase === "hold"}
+          <button
+            type="button"
+            onclick={redraw}
+            class="h-9 px-3.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-300 border border-white/[0.1] font-semibold text-xs rounded-xl transition cursor-pointer"
+            title="Undi ulang nomor ini (bagan lama diganti)"
+          >
+            Undi ulang nomor ini
+          </button>
+          {#if index < categories.length - 1}
+            <button
+              type="button"
+              onclick={next}
+              class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl shadow-md transition cursor-pointer"
+            >
+              Nomor berikutnya: {categories[index + 1].nama_nomor_tanding}
+            </button>
+          {:else}
+            <button
+              type="button"
+              onclick={() => stop(true)}
+              class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl shadow-md transition cursor-pointer"
+            >
+              Selesai · Lihat bagan
+            </button>
+          {/if}
+        {/if}
+      </div>
+    </footer>
+  {/if}
 
 </div>
 

@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
-  import { invoke } from "$lib/api_client";
-  import { listen } from "@tauri-apps/api/event";
+  import { invoke, withVenuePin } from "$lib/api_client";
   import { initLiveSync, subscribeLiveSync, subscribeBracketUpdates, subscribeRefereeUpdates } from "$lib/liveSync";
   import type { TatamiItem } from "$lib/types";
 
@@ -54,19 +53,43 @@
   let isLoadingQr = $state(false);
   let availableIps = $state<Array<{ name: string; ip: string; is_default: boolean }>>([]);
   let currentQrHost = $state<string>("");
+  let activeVenuePin = $state<string | null>(null);
 
-  // Toast Notification State
+  // Toast Notification State (fallback only when parent onShowToast isn't provided)
   let toastMsg = $state<string | null>(null);
   let toastTimer: any = null;
   let syncInterval: any = null;
 
   function showToast(msg: string) {
+    if (onShowToast) {
+      onShowToast(msg);
+      return;
+    }
     toastMsg = msg;
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       toastMsg = null;
     }, 3500);
-    onShowToast?.(msg);
+  }
+
+  function buildQrTargetUrl(
+    baseHost: string,
+    tNum: number,
+    role: "jury" | "lo-kata" | "operator" | "coach-supervisor" | "wasit-vr",
+    pin: string | null = activeVenuePin
+  ): string {
+    const cleanHost = baseHost.replace(/\/$/, "");
+    let url = `${cleanHost}/jury/${tNum}/`;
+    if (role === "lo-kata") {
+      url = `${cleanHost}/lo-kata/${tNum}/`;
+    } else if (role === "coach-supervisor") {
+      url = `${cleanHost}/coach-supervisor/${tNum}`;
+    } else if (role === "wasit-vr") {
+      url = `${cleanHost}/wasit-vr/${tNum}`;
+    } else if (role === "operator") {
+      url = `${cleanHost}/control-panel?tatami=${tNum}&event=${eventId}`;
+    }
+    return withVenuePin(url, pin);
   }
 
   let effectiveTatamis = $derived(tatamis ?? []);
@@ -222,25 +245,14 @@
     if (!qrModalTatami) return;
     const tNum = qrModalTatami.tatami_number ?? 1;
     const baseHost = currentQrHost || hostAddress;
-    let targetUrl = `${baseHost}/jury/${tNum}/`;
-    if (qrRole === "lo-kata") {
-      targetUrl = `${baseHost}/lo-kata/${tNum}/`;
-    } else if (qrRole === "coach-supervisor") {
-      targetUrl = `${baseHost}/coach-supervisor/${tNum}`;
-    } else if (qrRole === "wasit-vr") {
-      targetUrl = `${baseHost}/wasit-vr/${tNum}`;
-    } else if (qrRole === "operator") {
-      targetUrl = `${baseHost}/control-panel?tatami=${tNum}`;
-    }
 
     try {
       if (typeof window !== "undefined" && (window as any).__TAURI_INTERNALS__) {
-        const pin = await invoke<string | null>("get_venue_pin");
-        if (pin) {
-          targetUrl += (targetUrl.includes("?") ? "&" : "?") + `pin=${encodeURIComponent(pin)}`;
-        }
+        activeVenuePin = await invoke<string | null>("get_venue_pin");
       }
     } catch (_) {}
+
+    const targetUrl = buildQrTargetUrl(baseHost, tNum, qrRole, activeVenuePin);
 
     isLoadingQr = true;
     try {
@@ -260,31 +272,21 @@
     if (!qrModalTatami) return;
     const tNum = qrModalTatami.tatami_number ?? 1;
     const baseHost = currentQrHost || hostAddress;
-    let targetUrl = `${baseHost}/jury/${tNum}/`;
-    let label = "Panel Juri";
-    if (qrRole === "lo-kata") {
-      targetUrl = `${baseHost}/lo-kata/${tNum}/`;
-      label = "LO / Guide";
-    } else if (qrRole === "coach-supervisor") {
-      targetUrl = `${baseHost}/coach-supervisor/${tNum}`;
-      label = "Coach Supervisor (VR)";
-    } else if (qrRole === "wasit-vr") {
-      targetUrl = `${baseHost}/wasit-vr/${tNum}`;
-      label = "Meja Wasit VR";
-    } else if (qrRole === "operator") {
-      targetUrl = `${baseHost}/control-panel?tatami=${tNum}`;
-      label = "Operator Meja";
-    }
+    const labelMap: Record<typeof qrRole, string> = {
+      jury: "Panel Juri",
+      "lo-kata": "LO / Guide",
+      "coach-supervisor": "Coach Supervisor (VR)",
+      "wasit-vr": "Meja Wasit VR",
+      operator: "Operator Meja",
+    };
     try {
       if (typeof window !== "undefined" && (window as any).__TAURI_INTERNALS__) {
-        const pin = await invoke<string | null>("get_venue_pin");
-        if (pin) {
-          targetUrl += (targetUrl.includes("?") ? "&" : "?") + `pin=${encodeURIComponent(pin)}`;
-        }
+        activeVenuePin = await invoke<string | null>("get_venue_pin");
       }
     } catch (_) {}
+    const targetUrl = buildQrTargetUrl(baseHost, tNum, qrRole, activeVenuePin);
     navigator.clipboard.writeText(targetUrl);
-    showToast(`URL ${label} Tatami ${tNum} disalin!`);
+    showToast(`URL ${labelMap[qrRole]} Tatami ${tNum} disalin!`);
   }
 
   // Stop the match running on a tatami (operator left, laptop crashed, LIVE badge stuck)
@@ -307,9 +309,6 @@
     }
   }
 
-  let unlistenLiveState: any = null;
-  let liveBroadcastChannel: BroadcastChannel | null = null;
-
   onMount(() => {
     // Initial fetch
     onRefreshTatamis();
@@ -325,28 +324,10 @@
       onRefreshTatamis();
     });
 
-    // Instant sync on tatami state events
-    listen("tatami_live_state", () => {
-      onRefreshTatamis();
-    }).then((u) => {
-      unlistenLiveState = u;
-    }).catch(() => {});
-
-    try {
-      if (typeof window !== "undefined" && window.BroadcastChannel) {
-        liveBroadcastChannel = new BroadcastChannel("ambrilindo_live_sync");
-        liveBroadcastChannel.onmessage = () => {
-          onRefreshTatamis();
-        };
-      }
-    } catch (_) {}
-
     return () => {
       unsubLive();
       unsubBracket();
       unsubReferee();
-      if (unlistenLiveState) unlistenLiveState();
-      if (liveBroadcastChannel) liveBroadcastChannel.close();
     };
   });
 
@@ -355,6 +336,12 @@
     if (toastTimer) clearTimeout(toastTimer);
   });
 </script>
+
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key === "Escape" && qrModalTatami) qrModalTatami = null;
+  }}
+/>
 
 <div class="h-full flex flex-col p-6 select-none bg-[#14161b] text-zinc-200 overflow-hidden font-sans relative">
   <!-- Toast Notification Overlay -->
@@ -530,7 +517,7 @@
             <!-- Venue access -->
             <div class="flex flex-wrap items-center gap-2 pt-3 border-t border-white/[0.06]">
               <a
-                href="{hostAddress}/scoreboard?tatami={tNum}"
+                href="{hostAddress}/scoreboard?tatami={tNum}&event={eventId}"
                 target="_blank"
                 class="h-9 px-3 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-xs font-semibold transition-colors flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300/50"
                 title={`Buka scoreboard tatami ${tNum} di browser`}
@@ -539,7 +526,7 @@
                 Scoreboard
               </a>
               <a
-                href="{hostAddress}/tatami-{tNum}/"
+                href="{hostAddress}/control-panel?tatami={tNum}&event={eventId}"
                 target="_blank"
                 class="h-9 px-3 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 hover:text-white border border-white/[0.1] text-xs font-semibold transition-colors flex items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
                 title={`Buka panel operator tatami ${tNum} di browser`}
@@ -737,13 +724,26 @@
   {#if qrModalTatami}
     {@const tNum = qrModalTatami.tatami_number ?? 1}
     {@const baseHost = currentQrHost || hostAddress}
-    {@const targetUrl = qrRole === "jury" ? `${baseHost}/jury/${tNum}/` : (qrRole === "lo-kata" ? `${baseHost}/lo-kata/${tNum}/` : `${baseHost}/control-panel?tatami=${tNum}`)}
-    <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs select-none">
-      <div class="bg-[#181a20] border border-white/10 rounded-2xl p-6 shadow-2xl max-w-sm w-full space-y-4 animate-in zoom-in-95 duration-150 text-center">
+    {@const targetUrl = buildQrTargetUrl(baseHost, tNum, qrRole, activeVenuePin)}
+    <div
+      class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs select-none"
+      role="presentation"
+      onclick={(e) => {
+        if (e.target === e.currentTarget) qrModalTatami = null;
+      }}
+    >
+      <div
+        class="bg-[#181a20] border border-white/10 rounded-2xl p-6 shadow-2xl max-w-sm w-full space-y-4 animate-in zoom-in-95 duration-150 text-center"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Akses Mobile Tatami ${tNum}`}
+      >
         <div class="flex items-center justify-between border-b border-white/[0.08] pb-2.5 text-left">
           <h3 class="text-sm font-bold text-white tracking-tight">Akses Mobile Tatami {tNum}</h3>
           <button
+            type="button"
             onclick={() => (qrModalTatami = null)}
+            aria-label="Tutup modal QR"
             class="text-zinc-500 hover:text-white transition-colors cursor-pointer"
           >
             ✕

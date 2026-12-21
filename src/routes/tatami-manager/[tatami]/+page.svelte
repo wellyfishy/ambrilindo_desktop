@@ -7,7 +7,7 @@
   import { onMount } from "svelte";
   import { page } from "$app/state";
   import { connectTatamiSocket, type TatamiSocket } from "$lib/liveSync";
-  import { apiCall, getHostBaseUrl } from "$lib/api_client";
+  import { apiCall, getHostBaseUrl, venueFetch } from "$lib/api_client";
   import type { BoutPanel, BoutStatusRow, RefereeBusy, RevisionNotice, TatamiItem, TatamiPanelOverview, WasitItem } from "$lib/types";
   import {
     BOUT_STATUS_CLASS,
@@ -122,7 +122,27 @@
   let teamOpen = $state(false);
   let teamTatamiNumber = $state<number | null>(null);
   let teamOverview = $state<TatamiPanelOverview | null>(null);
+  let teamError = $state("");
   let teamTatamiId = $derived(tatamiList.find((t) => t.tatami_number === (teamTatamiNumber ?? tatamiNumber))?.id ?? null);
+
+  // Inline confirmation dialog (replaces native browser confirm())
+  let pendingConfirm = $state<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    tone?: "amber" | "white";
+    onConfirm: () => void | Promise<void>;
+  } | null>(null);
+
+  function askConfirm(opts: {
+    title: string;
+    message: string;
+    confirmLabel: string;
+    tone?: "amber" | "white";
+    onConfirm: () => void | Promise<void>;
+  }) {
+    pendingConfirm = opts;
+  }
 
   function errText(e: any): string {
     return typeof e === "string" ? e : e?.message || String(e);
@@ -232,20 +252,26 @@
     return next;
   }
 
-  /** Changing a submitted / approved bout makes it a draft again: ask first */
-  function confirmBackToDraft(): boolean {
+  /** Changing a submitted / approved bout makes it a draft again: ask first via inline dialog */
+  function withBackToDraftConfirm(action: () => void | Promise<void>) {
     const s = boutPanel?.status ?? "draft";
-    if (s === "draft") return true;
+    if (s === "draft") {
+      void action();
+      return;
+    }
     const what = s === "approved" ? "sudah disetujui Chief Referee" : s === "pending" ? "sedang menunggu Chief Referee" : "sudah ditetapkan";
-    return confirm(`Partai ini ${what}. Mengubah wasit membuatnya kembali Draft dan perlu di-submit ulang. Lanjutkan?`);
+    askConfirm({
+      title: "Ubah Susunan Wasit?",
+      message: `Partai ini ${what}. Mengubah wasit membuatnya kembali Draft dan perlu di-submit ulang.`,
+      confirmLabel: "Ya, Ubah",
+      tone: "amber",
+      onConfirm: action,
+    });
   }
 
   /** Submit: this bout's officials are final (the operator may then ask the chief referee) */
-  async function submitBout() {
-    if (!editMatchId || !effective) return;
-    const next = currentSeatIds();
-    if (Object.keys(next).length === 0) return;
-    if (Object.keys(next).length < seats.length && !confirm(`Baru ${Object.keys(next).length} dari ${seats.length} kursi terisi. Tetap submit?`)) return;
+  async function executeSubmitBout(next: Record<string, number>) {
+    if (!editMatchId) return;
     boutSaving = true;
     try {
       await apiCall("submit_bout_panel", {
@@ -263,6 +289,24 @@
     } finally {
       boutSaving = false;
     }
+  }
+
+  function submitBout() {
+    if (!editMatchId || !effective) return;
+    const next = currentSeatIds();
+    const count = Object.keys(next).length;
+    if (count === 0) return;
+    if (count < seats.length) {
+      askConfirm({
+        title: "Kursi Belum Lengkap",
+        message: `Baru ${count} dari ${seats.length} kursi terisi. Tetap menetapkan susunan wasit untuk partai ini?`,
+        confirmLabel: "Tetap Submit",
+        tone: "white",
+        onConfirm: () => executeSubmitBout(next),
+      });
+      return;
+    }
+    void executeSubmitBout(next);
   }
 
   // ---- Approval status of the bouts on screen (bracket badges) ----
@@ -359,20 +403,21 @@
   }
 
   /** One seat changed (a referee moved here leaves their old seat, unless the Tatami Manager also takes Kansa / Score Supervisor) */
-  async function setBoutSeat(seatKey: string, holder: SeatHolder | null) {
+  function setBoutSeat(seatKey: string, holder: SeatHolder | null) {
     if (!effective || !editMatchId) return;
-    if (!confirmBackToDraft()) return;
-    let next = currentSeatIds();
-    if (holder) {
-      const placed = placeInSeat<number>(next, seatKey, holder.wasit_id, (n) => n);
-      next = Object.fromEntries(Object.entries(placed).filter((e): e is [string, number] => e[1] != null));
-      const warn = [boutBusy(holder.wasit_id), conflictReason(holder, boutPanel)].filter(Boolean).join(" · ");
-      const label = seats.find((s) => s.key === seatKey)?.label ?? seatKey;
-      showNotice(warn ? `⚠ ${holder.nama_wasit} (${label}): ${warn}` : `${holder.nama_wasit} → ${label}`, !!warn);
-    } else {
-      delete next[seatKey];
-    }
-    await saveBout(next);
+    withBackToDraftConfirm(async () => {
+      let next = currentSeatIds();
+      if (holder) {
+        const placed = placeInSeat<number>(next, seatKey, holder.wasit_id, (n) => n);
+        next = Object.fromEntries(Object.entries(placed).filter((e): e is [string, number] => e[1] != null));
+        const warn = [boutBusy(holder.wasit_id), conflictReason(holder, boutPanel)].filter(Boolean).join(" · ");
+        const label = seats.find((s) => s.key === seatKey)?.label ?? seatKey;
+        showNotice(warn ? `⚠ ${holder.nama_wasit} (${label}): ${warn}` : `${holder.nama_wasit} → ${label}`, !!warn);
+      } else {
+        delete next[seatKey];
+      }
+      await saveBout(next);
+    });
   }
 
   function openSeat(seat: { key: string; label: string }) {
@@ -382,79 +427,85 @@
   }
 
   /** Every seat of this bout empty (the tatami team no longer applies to it) */
-  async function clearBout() {
-    if (!confirmBackToDraft()) return;
-    await saveBout({});
-    showNotice("Semua kursi partai ini dikosongkan", false);
+  function clearBout() {
+    withBackToDraftConfirm(async () => {
+      await saveBout({});
+      showNotice("Semua kursi partai ini dikosongkan", false);
+    });
   }
 
   /** Kumite 2/4, kata 3/5/7 judges for this bout; also the tatami's default for the next bouts */
-  async function setJudges(n: number) {
+  function setJudges(n: number) {
     if (!editMatchId || n === judgeCount) return;
-    if (!confirmBackToDraft()) return;
-    boutSaving = true;
-    try {
-      const rev = await apiCall<number>("set_bout_judges", { matchId: editMatchId, tatamiNumber, judges: n, kata: boutIsKata, expectedRev: boutPanel?.rev ?? null });
-      // a bout with its own panel drops the seats that no longer exist
-      if (effective?.fromBout) {
-        const keep = new Set(boutSeats(boutPanel?.category, n).map((s) => s.key));
-        const next = Object.fromEntries(Object.entries(currentSeatIds()).filter(([k]) => keep.has(k)));
-        await saveBout(next, n, rev);
-      } else {
-        await loadBoutPanel();
+    withBackToDraftConfirm(async () => {
+      if (!editMatchId) return;
+      boutSaving = true;
+      try {
+        const rev = await apiCall<number>("set_bout_judges", { matchId: editMatchId, tatamiNumber, judges: n, kata: boutIsKata, expectedRev: boutPanel?.rev ?? null });
+        // a bout with its own panel drops the seats that no longer exist
+        if (effective?.fromBout) {
+          const keep = new Set(boutSeats(boutPanel?.category, n).map((s) => s.key));
+          const next = Object.fromEntries(Object.entries(currentSeatIds()).filter(([k]) => keep.has(k)));
+          await saveBout(next, n, rev);
+        } else {
+          await loadBoutPanel();
+        }
+      } catch (e) {
+        if (isPanelConflict(e)) await onPanelConflict(e);
+        else boutError = `Gagal: ${errText(e)}`;
+      } finally {
+        boutSaving = false;
       }
-    } catch (e) {
-      if (isPanelConflict(e)) await onPanelConflict(e);
-      else boutError = `Gagal: ${errText(e)}`;
-    } finally {
-      boutSaving = false;
-    }
+    });
   }
 
   /** "Pakai wasit partai sebelumnya": the officials (and number of judges) of the previous bout */
-  async function copyPreviousBout() {
+  function copyPreviousBout() {
     const prevId = boutPanel?.prev_match_id;
     if (!prevId || !boutPanel) return;
-    if (!confirmBackToDraft()) return;
-    boutSaving = true;
-    try {
-      const prev = await apiCall<BoutPanel>("get_bout_panel", { matchId: prevId, tatamiNumber });
-      const sameKind = isKataCategory(prev.category) === boutIsKata;
-      const prevJudges = boutJudgeCount(prev, kataJudges);
-      const prevSeats = boutSeats(prev.category, prevJudges);
-      const prevEff = effectivePanel(prev, prevSeats);
-      const judges = sameKind ? prevJudges : judgeCount;
-      const target = boutSeats(boutPanel.category, judges);
-      const next: Record<string, number> = {};
-      if (sameKind) {
-        for (const s of target) {
-          const h = prevEff.seats[s.key];
-          if (h) next[s.key] = h.wasit_id;
+    withBackToDraftConfirm(async () => {
+      if (!boutPanel || !prevId) return;
+      boutSaving = true;
+      try {
+        const prev = await apiCall<BoutPanel>("get_bout_panel", { matchId: prevId, tatamiNumber });
+        const sameKind = isKataCategory(prev.category) === boutIsKata;
+        const prevJudges = boutJudgeCount(prev, kataJudges);
+        const prevSeats = boutSeats(prev.category, prevJudges);
+        const prevEff = effectivePanel(prev, prevSeats);
+        const judges = sameKind ? prevJudges : judgeCount;
+        const target = boutSeats(boutPanel.category, judges);
+        const next: Record<string, number> = {};
+        if (sameKind) {
+          for (const s of target) {
+            const h = prevEff.seats[s.key];
+            if (h) next[s.key] = h.wasit_id;
+          }
+        } else {
+          // kata ↔ kumite: the same people in seat order
+          const holders = prevSeats.map((s) => prevEff.seats[s.key]).filter((h): h is SeatHolder => !!h);
+          target.forEach((s, i) => {
+            if (holders[i]) next[s.key] = holders[i].wasit_id;
+          });
         }
-      } else {
-        // kata ↔ kumite: the same people in seat order
-        const holders = prevSeats.map((s) => prevEff.seats[s.key]).filter((h): h is SeatHolder => !!h);
-        target.forEach((s, i) => {
-          if (holders[i]) next[s.key] = holders[i].wasit_id;
-        });
+        let rev = boutPanel.rev;
+        if (judges !== judgeCount) {
+          rev = await apiCall<number>("set_bout_judges", { matchId: editMatchId, tatamiNumber, judges, kata: boutIsKata, expectedRev: rev ?? null });
+        }
+        const label = boutPanel.prev_label ?? "partai sebelumnya";
+        await saveBout(next, judges, rev);
+        if (!boutError && boutNotice?.warn !== true) showNotice(`Wasit ${label} dipakai`, false);
+      } catch (e) {
+        if (isPanelConflict(e)) await onPanelConflict(e);
+        else boutError = `Gagal: ${errText(e)}`;
+      } finally {
+        boutSaving = false;
       }
-      let rev = boutPanel.rev;
-      if (judges !== judgeCount) {
-        rev = await apiCall<number>("set_bout_judges", { matchId: editMatchId, tatamiNumber, judges, kata: boutIsKata, expectedRev: rev ?? null });
-      }
-      const label = boutPanel.prev_label ?? "partai sebelumnya";
-      await saveBout(next, judges, rev);
-      if (!boutError && boutNotice?.warn !== true) showNotice(`Wasit ${label} dipakai`, false);
-    } catch (e) {
-      if (isPanelConflict(e)) await onPanelConflict(e);
-      else boutError = `Gagal: ${errText(e)}`;
-    } finally {
-      boutSaving = false;
-    }
+    });
   }
 
   async function setTeamSeat(seatKey: string, w: WasitItem | null) {
     if (!teamTatamiId || !eventId) return;
+    teamError = "";
     try {
       if (w) {
         await apiCall("assign_wasit_tatami", { input: { event_id: eventId, tatami_id: teamTatamiId, wasit_id: w.id, posisi: seatKey } });
@@ -465,11 +516,12 @@
       await Promise.all([loadTeam(), loadWasits()]);
       if (editMatchId) loadBoutPanel();
     } catch (e) {
-      alert(`Gagal menyimpan tim tatami: ${errText(e)}`);
+      teamError = `Gagal menyimpan tim tatami: ${errText(e)}`;
     }
   }
 
   function openTeam() {
+    teamError = "";
     teamTatamiNumber = teamTatamiNumber ?? tatamiNumber;
     teamOpen = true;
     loadTatamis();
@@ -523,7 +575,7 @@
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
     try {
-      const res = await fetch(`${getHostBaseUrl()}${path}`, { cache: "no-store", signal: controller.signal });
+      const res = await venueFetch(path, { cache: "no-store", signal: controller.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
       return json?.status === "success" ? json.data : null;
@@ -666,7 +718,7 @@
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 5000);
     try {
-      const res = await fetch(`${getHostBaseUrl()}/api/tatami/${tatamiNumber}/live-state`, {
+      const res = await venueFetch(`/api/tatami/${tatamiNumber}/live-state`, {
         cache: "no-store",
         signal: controller.signal,
       });
@@ -750,13 +802,25 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 </svelte:head>
 
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key !== "Escape") return;
+    if (pendingConfirm) pendingConfirm = null;
+    else if (pickFor) pickFor = null;
+    else if (teamOpen) teamOpen = false;
+    else if (editMatchId) editMatchId = null;
+    else if (showLinkInfo) showLinkInfo = false;
+  }}
+/>
+
 <div class="fixed inset-0 bg-[#0c0e12] text-zinc-100 flex flex-col select-none font-sans overflow-hidden touch-manipulation">
   <!-- Header -->
-  <header class="bg-[#14161b] border-b border-white/10 px-4 py-2.5 flex items-center justify-between gap-2 shrink-0 shadow-lg relative z-20">
+  <header class="bg-[#14161b] border-b border-white/10 px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 shrink-0 shadow-lg relative z-20">
     <div class="flex items-center gap-2 min-w-0">
       <PortalExitButton title="Keluar dari Tatami Manager?" />
-      <span class="px-2.5 py-1 rounded-lg bg-zinc-500/20 text-zinc-200 font-mono font-black text-xs tracking-wider border border-zinc-400/30 shrink-0">
-        TATAMI MANAGER • TATAMI {tatamiNumber}
+      <span class="px-2 sm:px-2.5 py-1 rounded-lg bg-zinc-500/20 text-zinc-200 font-mono font-black text-xs tracking-wider border border-zinc-400/30 shrink-0">
+        <span class="sm:hidden">TM • T{tatamiNumber}</span>
+        <span class="hidden sm:inline">TATAMI MANAGER • TATAMI {tatamiNumber}</span>
       </span>
       <button
         type="button"
@@ -771,9 +835,15 @@
               : 'bg-red-500/10 text-red-400 border border-red-500/20'}"
       >
         <span class="w-1.5 h-1.5 rounded-full {linkStatus === 'live' || viaHttp ? 'bg-emerald-400 animate-pulse' : linkStatus === 'connecting' ? 'bg-amber-300 animate-pulse' : 'bg-red-400'}"></span>
-        <span>{linkStatus === "live" ? "ONLINE" : viaHttp ? "ONLINE · HTTP" : linkStatus === "connecting" ? "MENYAMBUNG ULANG…" : "OFFLINE"}</span>
+        <span class="hidden xs:inline sm:inline">{linkStatus === "live" ? "ONLINE" : viaHttp ? "ONLINE · HTTP" : linkStatus === "connecting" ? "MENYAMBUNG…" : "OFFLINE"}</span>
       </button>
       {#if showLinkInfo}
+        <button
+          type="button"
+          aria-label="Tutup info koneksi"
+          onclick={() => (showLinkInfo = false)}
+          class="fixed inset-0 z-40 bg-transparent cursor-default"
+        ></button>
         <div class="absolute left-3 top-12 z-50 w-80 max-w-[calc(100vw-24px)] rounded-xl border border-white/10 bg-[#181a20] p-3 shadow-2xl text-[11px] font-mono text-zinc-300 space-y-1">
           <div>Host: <span class="text-white break-all">{getHostBaseUrl()}</span></div>
           <div>WebSocket: <span class="text-white">{wsInfo}</span></div>
@@ -899,12 +969,20 @@
       <!-- Not an elimination tree (e.g. round robin): plain list of bouts -->
       <div class="grid gap-2" style="grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));">
         {#each baganMatches.filter((m) => m.atlet1_id || m.atlet2_id) as m (m.id)}
+          {@const badge = statusBadge(m)}
           <button
             type="button"
             onclick={() => openSheet(m)}
-            class="text-left rounded-xl border p-3 bg-[#16181f] {m.id === livePanelMatchId ? 'border-emerald-400 ring-2 ring-emerald-400/40' : 'border-white/10'}"
+            class="text-left rounded-xl border p-3 bg-[#16181f] hover:border-white/25 transition {m.id === livePanelMatchId ? 'border-emerald-400 ring-2 ring-emerald-400/40' : 'border-white/10'}"
           >
-            <div class="text-[10px] font-mono text-zinc-400 mb-1">Partai #{m.urutan || 1} • {roundLabel(m)}</div>
+            <div class="flex items-center justify-between gap-2 mb-1">
+              <div class="text-[10px] font-mono text-zinc-400 truncate">Partai #{m.urutan || 1} • {roundLabel(m)}</div>
+              {#if badge}
+                <span class="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase border shrink-0 {badge.cls}">{badge.text}</span>
+              {:else if m.selesai}
+                <span class="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase border shrink-0 bg-emerald-500/15 text-emerald-300 border-emerald-500/30">SELESAI</span>
+              {/if}
+            </div>
             <div class="text-xs font-black text-red-300 truncate">{m.atlet1_nama || "-"}</div>
             <div class="text-xs font-black text-blue-300 truncate">{m.atlet2_nama || "-"}</div>
           </button>
@@ -968,9 +1046,19 @@
                 ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
                 : 'bg-white/[0.06] text-zinc-300 border-white/10'}">{filledCount} / {seats.length} Terisi</span>
               {#if boutPanel}
-                <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase border {BOUT_STATUS_CLASS[boutPanel.status]}">
-                  {BOUT_STATUS_LABEL[boutPanel.status]}
-                </span>
+                {#if boutPanel.status === "draft" && boutPanel.reject_note}
+                  <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase border bg-red-600/30 text-red-200 border-red-500/60">
+                    DITOLAK
+                  </span>
+                {:else if boutPanel.status === "approved" && boutPanel.revised_at}
+                  <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase border bg-violet-500/25 text-violet-100 border-violet-400/60">
+                    DIREVISI CR
+                  </span>
+                {:else}
+                  <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase border {BOUT_STATUS_CLASS[boutPanel.status]}">
+                    {BOUT_STATUS_LABEL[boutPanel.status]}
+                  </span>
+                {/if}
               {/if}
             </div>
             <div class="flex items-center flex-wrap gap-2">
@@ -1103,6 +1191,11 @@
             </button>
           {/each}
         </div>
+        {#if teamError}
+          <div class="mx-3 mt-2 rounded-xl px-3 py-2 text-xs font-semibold bg-red-500/10 border border-red-500/40 text-red-200">
+            {teamError}
+          </div>
+        {/if}
         <div class="p-3 grid grid-cols-1 sm:grid-cols-2 gap-2 overflow-y-auto">
           {#each TEAM_SEATS as seat (seat.key)}
             {@const a = teamOverview?.assignments.find((x) => x.posisi === seat.key)}
@@ -1161,5 +1254,49 @@
       }}
       onClose={() => (pickFor = null)}
     />
+  {/if}
+
+  {#if pendingConfirm}
+    <div
+      class="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs"
+      role="presentation"
+      onclick={() => (pendingConfirm = null)}
+    >
+      <!-- svelte-ignore a11y_click_events_have_key_events -->
+      <div
+        class="w-full max-w-sm bg-[#181a20] border border-white/10 rounded-2xl p-5 shadow-2xl space-y-4"
+        role="dialog"
+        aria-modal="true"
+        tabindex="-1"
+        onclick={(e) => e.stopPropagation()}
+      >
+        <div>
+          <h3 class="text-sm font-black text-white">{pendingConfirm.title}</h3>
+          <p class="text-xs text-zinc-300 mt-1.5 leading-relaxed">{pendingConfirm.message}</p>
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onclick={() => (pendingConfirm = null)}
+            class="h-10 rounded-xl bg-white/[0.06] hover:bg-white/10 border border-white/10 text-zinc-200 font-bold text-xs transition"
+          >
+            Batal
+          </button>
+          <button
+            type="button"
+            onclick={() => {
+              const fn = pendingConfirm?.onConfirm;
+              pendingConfirm = null;
+              if (fn) void fn();
+            }}
+            class="h-10 rounded-xl font-black text-xs transition {pendingConfirm.tone === 'amber'
+              ? 'bg-amber-400 hover:bg-amber-300 text-black'
+              : 'bg-white hover:bg-zinc-200 text-black'}"
+          >
+            {pendingConfirm.confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>
   {/if}
 </div>

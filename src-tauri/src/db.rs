@@ -1598,6 +1598,7 @@ impl DatabaseManager {
             LEFT JOIN backend_utusan u ON a.utusan_id = u.id
             LEFT JOIN backend_nomortanding nt ON a.nomor_tanding_id = nt.id
             WHERE a.nomor_tanding_id = ?
+              AND (a.additional_code IS NULL OR a.additional_code NOT LIKE 'MEMBER_%')
             ORDER BY a.nama_atlet ASC
             "#
         )
@@ -3162,6 +3163,7 @@ impl DatabaseManager {
             LEFT JOIN backend_utusan u ON a.utusan_id = u.id
             LEFT JOIN backend_nomortanding nt ON a.nomor_tanding_id = nt.id
             WHERE a.event_id = ?
+              AND (a.additional_code IS NULL OR a.additional_code NOT LIKE 'MEMBER_%')
             ORDER BY a.nama_atlet ASC
             "#
         )
@@ -3530,6 +3532,7 @@ impl DatabaseManager {
             "SELECT u.id, u.event_id, u.nama_utusan, u.logo, COUNT(a.id) as athlete_count
              FROM backend_utusan u
              LEFT JOIN backend_atlet a ON a.utusan_id = u.id AND a.event_id = ?
+               AND (a.additional_code IS NULL OR a.additional_code NOT LIKE 'MEMBER_%')
              WHERE u.event_id = ?
                 OR u.id IN (SELECT DISTINCT utusan_id FROM backend_atlet WHERE event_id = ? AND utusan_id IS NOT NULL)
              GROUP BY u.id, u.event_id, u.nama_utusan, u.logo
@@ -3641,6 +3644,7 @@ impl DatabaseManager {
             "SELECT p.id, p.event_id, p.nama_perguruan, COUNT(a.id) as athlete_count
              FROM backend_perguruan p
              LEFT JOIN backend_atlet a ON a.perguruan_id = p.id AND a.event_id = ?
+               AND (a.additional_code IS NULL OR a.additional_code NOT LIKE 'MEMBER_%')
              WHERE p.event_id = ?
                 OR p.id IN (SELECT DISTINCT perguruan_id FROM backend_atlet WHERE event_id = ? AND perguruan_id IS NOT NULL)
              GROUP BY p.id, p.event_id, p.nama_perguruan
@@ -4637,6 +4641,79 @@ impl DatabaseManager {
 
         tx.commit().await.map_err(|e| format!("Gagal menyimpan perubahan: {}", e))?;
         Ok(())
+    }
+
+    /// Deletes one Festival or BOB bracket by id without deleting other categories or brackets.
+    /// Returns the bracket's `event_id` so callers can queue web-sync pruning.
+    pub async fn delete_single_bagan(&self, bagan_id: i64, force: bool) -> Result<Option<i64>, String> {
+        let pool = self.get_pool()?;
+        let row: Option<(Option<i64>, Option<String>, bool)> = sqlx::query_as(
+            "SELECT event_id, nama_bagan, COALESCE(is_bob, 0) FROM backend_bagan WHERE id = ?",
+        )
+        .bind(bagan_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| format!("Gagal memuat bagan: {}", e))?;
+        let Some((event_id, name, is_bob)) = row else {
+            return Err("Bagan tidak ditemukan.".to_string());
+        };
+        let upper = name.unwrap_or_default().to_uppercase();
+        let is_festival = upper.contains("FESTIVAL");
+        let is_bob_name = upper.contains("BEST OF THE BEST")
+            || upper
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|w| w == "BOB");
+        if !is_festival && !is_bob && !is_bob_name {
+            return Err(
+                "Hanya bagan Festival atau BOB yang bisa dihapus satuan. Bagan prestasi reguler dihapus per kategori."
+                    .to_string(),
+            );
+        }
+
+        if !force {
+            let finished: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM backend_detailbagan WHERE bagan_id = ? AND selesai = 1",
+            )
+            .bind(bagan_id)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| format!("Gagal memeriksa partai: {}", e))?;
+            if finished > 0 {
+                return Err(format!(
+                    "Bagan tidak dihapus: sudah ada {} partai selesai di bagan ini. Konfirmasi penghapusan hasil bila memang ingin dihapus.",
+                    finished
+                ));
+            }
+        }
+
+        let mut tx = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|e| format!("Gagal memulai transaksi: {}", e))?;
+        sqlx::query(
+            "UPDATE backend_tatami SET detail_bagan_id = NULL WHERE detail_bagan_id IN (
+                SELECT id FROM backend_detailbagan WHERE bagan_id = ?
+            )",
+        )
+        .bind(bagan_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Gagal mereset tatami: {}", e))?;
+        Self::purge_bout_dependents(&mut *tx, "SELECT ?", bagan_id).await?;
+        sqlx::query("DELETE FROM backend_detailbagan WHERE bagan_id = ?")
+            .bind(bagan_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("Gagal menghapus detail bagan: {}", e))?;
+        sqlx::query("DELETE FROM backend_bagan WHERE id = ?")
+            .bind(bagan_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("Gagal menghapus bagan: {}", e))?;
+        tx.commit()
+            .await
+            .map_err(|e| format!("Gagal menyimpan perubahan: {}", e))?;
+        Ok(event_id)
     }
 
     /// Executes tournament bracket drawing for selected categories
@@ -14749,5 +14826,168 @@ mod summary_team_members_tests {
             updated.total_matches, unplayed.total_matches,
             "total_matches must stay stable as bouts complete"
         );
+    }
+
+    #[tokio::test]
+    async fn member_rows_excluded_from_display_queries_but_kept_in_db() {
+        let Some(t) = real_db_copy().await else { return };
+        let event_id = 17_i64; // PORPROV VIII KALTIM
+        let pool = t.db.get_pool().unwrap();
+
+        let (cat_id, utusan_id, perguruan_id): (i64, i64, i64) = sqlx::query_as(
+            "SELECT nomor_tanding_id, utusan_id, perguruan_id FROM backend_atlet
+             WHERE event_id = ? AND nomor_tanding_id IS NOT NULL AND utusan_id IS NOT NULL AND perguruan_id IS NOT NULL
+             LIMIT 1",
+        )
+        .bind(event_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+
+        let before_all = t.db.get_enriched_athletes(event_id).await.unwrap().len();
+        let before_cat = t.db.get_category_athletes(cat_id).await.unwrap().len();
+        let before_utusan = t
+            .db
+            .get_enriched_contingents(event_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|u| u.id == utusan_id)
+            .unwrap()
+            .athlete_count;
+        let before_perguruan = t
+            .db
+            .get_enriched_perguruans(event_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == perguruan_id)
+            .unwrap()
+            .athlete_count;
+
+        // Insert a synthetic Beregu member sub-row (MEMBER_B_...)
+        sqlx::query(
+            "INSERT INTO backend_atlet (event_id, nama_atlet, nomor_tanding_id, utusan_id, perguruan_id, additional_code, is_priority)
+             VALUES (?, 'ANGGOTA BEREGU UJI', ?, ?, ?, 'MEMBER_B_999_1', 0)",
+        )
+        .bind(event_id)
+        .bind(cat_id)
+        .bind(utusan_id)
+        .bind(perguruan_id)
+        .execute(pool)
+        .await
+        .unwrap();
+
+        // Still present in raw table (for team lineups, sync, and podium member lookup)
+        let raw_members: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM backend_atlet WHERE event_id = ? AND additional_code = 'MEMBER_B_999_1'",
+        )
+        .bind(event_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(raw_members, 1);
+
+        // Excluded from all 4 master-data display lists & counts
+        let after_all = t.db.get_enriched_athletes(event_id).await.unwrap();
+        assert_eq!(after_all.len(), before_all);
+        assert!(after_all.iter().all(|a| !a.additional_code.as_deref().unwrap_or("").starts_with("MEMBER_")));
+
+        let after_cat = t.db.get_category_athletes(cat_id).await.unwrap();
+        assert_eq!(after_cat.len(), before_cat);
+        assert!(after_cat.iter().all(|a| !a.additional_code.as_deref().unwrap_or("").starts_with("MEMBER_")));
+
+        let after_utusan = t
+            .db
+            .get_enriched_contingents(event_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|u| u.id == utusan_id)
+            .unwrap()
+            .athlete_count;
+        assert_eq!(after_utusan, before_utusan);
+
+        let after_perguruan = t
+            .db
+            .get_enriched_perguruans(event_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == perguruan_id)
+            .unwrap()
+            .athlete_count;
+        assert_eq!(after_perguruan, before_perguruan);
+    }
+
+    #[tokio::test]
+    async fn delete_single_bagan_allows_festival_and_bob_and_protects_regular() {
+        let Some(t) = real_db_copy().await else { return };
+        let pool = t.db.get_pool().unwrap();
+
+        let event_id: i64 = sqlx::query_scalar("SELECT id FROM backend_event LIMIT 1")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+
+        // 1. Regular prestasi bracket must be refused by delete_single_bagan
+        let regular_id: i64 = sqlx::query_scalar(
+            "INSERT INTO backend_bagan (event_id, nama_bagan, kode, tipe_tanding, pool, is_bob, round_robin, has_vr)
+             VALUES (?, 'KUMITE SENIOR -67 KG PUTRA', 'T01', '2', 1, 0, 0, 0) RETURNING id",
+        )
+        .bind(event_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let err = t.db.delete_single_bagan(regular_id, false).await.unwrap_err();
+        assert!(err.contains("Festival atau BOB"), "unexpected error: {}", err);
+
+        // 2. BOB bracket with a finished match is refused unless force=true, then deleted cleanly
+        let bob_id: i64 = sqlx::query_scalar(
+            "INSERT INTO backend_bagan (event_id, nama_bagan, kode, tipe_tanding, pool, is_bob, round_robin, has_vr)
+             VALUES (?, 'BEST OF THE BEST KUMITE SENIOR PUTRA', 'B01', '2', 1, 1, 0, 0) RETURNING id",
+        )
+        .bind(event_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO backend_detailbagan (bagan_id, round, urutan, vr1, vr2, hantei, selesai, team, kode)
+             VALUES (?, 1, 1, 0, 0, 0, 1, 0, 'B01-1')",
+        )
+        .bind(bob_id)
+        .execute(pool)
+        .await
+        .unwrap();
+
+        let guard_err = t.db.delete_single_bagan(bob_id, false).await.unwrap_err();
+        assert!(guard_err.contains("partai selesai"), "unexpected guard error: {}", guard_err);
+
+        let returned_ev = t.db.delete_single_bagan(bob_id, true).await.unwrap();
+        assert_eq!(returned_ev, Some(event_id));
+        let remaining_bob: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM backend_bagan WHERE id = ?")
+            .bind(bob_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(remaining_bob, 0);
+
+        // 3. Festival bracket deletes cleanly without touching the regular bracket
+        let fest_id: i64 = sqlx::query_scalar(
+            "INSERT INTO backend_bagan (event_id, nama_bagan, kode, tipe_tanding, pool, is_bob, round_robin, has_vr)
+             VALUES (?, 'FESTIVAL KATA USIA DINI PUTRA', 'F99', '1', 1, 0, 0, 0) RETURNING id",
+        )
+        .bind(event_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(t.db.delete_single_bagan(fest_id, false).await.unwrap(), Some(event_id));
+
+        let remaining_regular: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM backend_bagan WHERE id = ?")
+            .bind(regular_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(remaining_regular, 1);
     }
 }

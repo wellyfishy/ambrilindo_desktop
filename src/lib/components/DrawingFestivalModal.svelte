@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onDestroy, onMount } from "svelte";
   import { invoke } from "$lib/api_client";
   import FestivalSmartMixModal from "$lib/components/FestivalSmartMixModal.svelte";
   import FestivalAutoMixModal from "$lib/components/FestivalAutoMixModal.svelte";
+  import { computeDefaultDrawingSelection } from "$lib/bagan_helpers";
   import type { FestivalMixGroupData } from "$lib/festival_mix_helper";
   import type { DrawingCategoryInfo, DrawingSummary } from "$lib/types";
 
@@ -10,16 +11,25 @@
     eventId: number;
     eventName?: string;
     onClose: () => void;
-    onComplete: () => void;
+    onComplete: (opts?: { focusCategoryId?: number }) => void;
+    onShowToast?: (msg: string) => void;
   }
 
-  let { eventId, eventName = "Event", onClose, onComplete }: Props = $props();
+  let { eventId, eventName = "Event", onClose, onComplete, onShowToast }: Props = $props();
 
   let categories = $state<DrawingCategoryInfo[]>([]);
   let isLoading = $state(true);
   let isExecuting = $state(false);
   let executionError = $state<string | null>(null);
   let executionSuccess = $state<DrawingSummary | null>(null);
+  let postDrawTimer: ReturnType<typeof setTimeout> | null = null;
+
+  onDestroy(() => {
+    if (postDrawTimer) {
+      clearTimeout(postDrawTimer);
+      postDrawTimer = null;
+    }
+  });
 
   // Selections
   let selectedCategoryIds = $state<number[]>([]);
@@ -85,21 +95,52 @@
     return null;
   }
 
+  function syncSelectionWithMixGroups(rawIds: number[], groups: FestivalMixGroupData[] = mixGroups): number[] {
+    const selected = new Set(rawIds);
+    for (const g of groups) {
+      if (selected.has(g.primary_category_id)) {
+        for (const sid of g.secondary_category_ids) {
+          const cat = categories.find((c) => c.id === sid);
+          if (cat && !isLocked(cat)) selected.add(sid);
+        }
+      } else {
+        for (const sid of g.secondary_category_ids) {
+          selected.delete(sid);
+        }
+      }
+    }
+    return [...selected];
+  }
+
   async function handleRemoveMixGroup(primaryCatId: number) {
-    mixGroups = mixGroups.filter((g) => g.primary_category_id !== primaryCatId);
+    const previous = mixGroups;
+    const nextGroups = mixGroups.filter((g) => g.primary_category_id !== primaryCatId);
+    mixGroups = nextGroups;
+    executionError = null;
     try {
-      await invoke("save_festival_mix_groups", { eventId, mixGroups });
-    } catch (e) {
-      console.error("Gagal menghapus mix group:", e);
+      await invoke("save_festival_mix_groups", { eventId, mixGroups: nextGroups });
+      onShowToast?.("Gabungan kategori festival dibatalkan.");
+    } catch (e: any) {
+      mixGroups = previous;
+      const msg = typeof e === "string" ? e : e?.message || "Gagal membatalkan mix group.";
+      executionError = msg;
+      onShowToast?.(msg);
     }
   }
 
   async function handleConfirmAutoMix(newMixList: FestivalMixGroupData[]) {
+    const previous = mixGroups;
     mixGroups = newMixList;
+    selectedCategoryIds = syncSelectionWithMixGroups(selectedCategoryIds, newMixList);
+    executionError = null;
     try {
-      await invoke("save_festival_mix_groups", { eventId, mixGroups });
-    } catch (e) {
-      console.error("Gagal menyimpan auto mix:", e);
+      await invoke("save_festival_mix_groups", { eventId, mixGroups: newMixList });
+    } catch (e: any) {
+      mixGroups = previous;
+      selectedCategoryIds = syncSelectionWithMixGroups(selectedCategoryIds, previous);
+      const msg = typeof e === "string" ? e : e?.message || "Gagal menyimpan konfigurasi Auto Mix.";
+      executionError = msg;
+      onShowToast?.(msg);
     }
   }
 
@@ -117,10 +158,8 @@
       ]);
       categories = data || [];
       mixGroups = loadedMix || [];
-      // Auto-select unlocked categories that have athletes
-      selectedCategoryIds = categories
-        .filter((c) => c.athlete_count > 0 && !isLocked(c))
-        .map((c) => c.id);
+      // Default selection: ONLY unlocked categories with athletes that have NOT been drawn yet
+      selectedCategoryIds = syncSelectionWithMixGroups(computeDefaultDrawingSelection(categories), mixGroups);
     } catch (err: any) {
       console.error("Gagal memuat kategori festival:", err);
       // Fallback HTTP if invoke error
@@ -129,7 +168,7 @@
         if (res.ok) {
           const json = await res.json();
           categories = json.data || [];
-          selectedCategoryIds = categories.filter((c) => c.athlete_count > 0 && !isLocked(c)).map((c) => c.id);
+          selectedCategoryIds = syncSelectionWithMixGroups(computeDefaultDrawingSelection(categories), mixGroups);
         } else {
           executionError = String(err?.message || err);
         }
@@ -203,21 +242,41 @@
   }
 
   function toggleCategory(catId: number) {
+    // Merged secondary categories are locked to their primary group's selection
+    if (secondaryCategoryIds.has(catId)) return;
     const cat = categories.find((c) => c.id === catId);
-    if (cat && isLocked(cat) && !selectedCategoryIds.includes(catId)) return;
-    if (selectedCategoryIds.includes(catId)) {
-      selectedCategoryIds = selectedCategoryIds.filter((id) => id !== catId);
-    } else {
-      selectedCategoryIds = [...selectedCategoryIds, catId];
-    }
+    if (!cat) return;
+    if ((isLocked(cat) || cat.athlete_count <= 0) && !selectedCategoryIds.includes(catId)) return;
+    const next = selectedCategoryIds.includes(catId)
+      ? selectedCategoryIds.filter((id) => id !== catId)
+      : [...selectedCategoryIds, catId];
+    selectedCategoryIds = syncSelectionWithMixGroups(next);
   }
 
   function selectAll() {
-    selectedCategoryIds = categories.filter((c) => c.athlete_count > 0 && !isLocked(c)).map((c) => c.id);
+    const ids = categories
+      .filter((c) => c.athlete_count > 0 && !isLocked(c) && !secondaryCategoryIds.has(c.id))
+      .map((c) => c.id);
+    selectedCategoryIds = syncSelectionWithMixGroups(ids);
+  }
+
+  function selectUndrawnOnly() {
+    const ids = computeDefaultDrawingSelection(categories).filter((id) => !secondaryCategoryIds.has(id));
+    selectedCategoryIds = syncSelectionWithMixGroups(ids);
   }
 
   function deselectAll() {
     selectedCategoryIds = [];
+  }
+
+  function handleWindowKeydown(e: KeyboardEvent) {
+    if (e.key !== "Escape") return;
+    if (isExecuting || autoMixModalOpen || smartMixModalOpen) return;
+    if (showSoloWarningModal) {
+      showSoloWarningModal = false;
+      return;
+    }
+    onClose();
   }
 
   function getGroupBreakdown(count: number): { groups: number; sheets: number; label: string } {
@@ -246,6 +305,7 @@
     showSoloWarningModal = false;
 
     try {
+      const firstPrimaryId = selectedCategoryIds.find((id) => !secondaryCategoryIds.has(id)) ?? selectedCategoryIds[0];
       const summary = await invoke<DrawingSummary>("execute_drawing_festival_bagan", {
         eventId,
         categoryIds: selectedCategoryIds,
@@ -253,13 +313,16 @@
       });
 
       executionSuccess = summary;
-      setTimeout(() => {
-        onComplete();
+      if (postDrawTimer) clearTimeout(postDrawTimer);
+      postDrawTimer = setTimeout(() => {
+        postDrawTimer = null;
+        onComplete({ focusCategoryId: firstPrimaryId });
       }, 1500);
     } catch (err: any) {
       console.error("Gagal melakukan drawing festival:", err);
       // Fallback HTTP
       try {
+        const firstPrimaryId = selectedCategoryIds.find((id) => !secondaryCategoryIds.has(id)) ?? selectedCategoryIds[0];
         const res = await fetch(`/api/festival/execute-drawing`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -272,8 +335,10 @@
         if (res.ok) {
           const json = await res.json();
           executionSuccess = json.data;
-          setTimeout(() => {
-            onComplete();
+          if (postDrawTimer) clearTimeout(postDrawTimer);
+          postDrawTimer = setTimeout(() => {
+            postDrawTimer = null;
+            onComplete({ focusCategoryId: firstPrimaryId });
           }, 1500);
         } else {
           const errJson = await res.json().catch(() => ({}));
@@ -288,8 +353,21 @@
   }
 </script>
 
-<div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in">
-  <div class="bg-[#14161b] border border-white/10 rounded-2xl w-full max-w-3xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden font-sans text-zinc-200">
+<svelte:window onkeydown={handleWindowKeydown} />
+
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in"
+  onmousedown={(e) => {
+    if (e.target === e.currentTarget && !isExecuting && !showSoloWarningModal && !autoMixModalOpen && !smartMixModalOpen) onClose();
+  }}
+>
+  <div
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="festival-drawing-title"
+    class="bg-[#14161b] border border-white/10 rounded-2xl w-full max-w-3xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden font-sans text-zinc-200"
+  >
     <!-- Header -->
     <div class="px-6 py-4 border-b border-white/[0.08] flex items-center justify-between bg-[#191c23]">
       <div class="flex items-center space-x-3">
@@ -298,7 +376,7 @@
         </div>
         <div>
           <div class="flex items-center gap-2">
-            <h2 class="text-sm font-black text-white uppercase tracking-wide">
+            <h2 id="festival-drawing-title" class="text-sm font-black text-white uppercase tracking-wide">
               Drawing Bagan Festival
             </h2>
             <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
@@ -306,16 +384,20 @@
             </span>
           </div>
           <p class="text-[11px] text-zinc-400 mt-0.5">
-            {eventName} • Sistem Gugur Mini 4 Atlet Per Grup (Maksimal 4 Grup Per Lembar Cetak A4 Landscape)
+            {eventName} • Sistem Gugur Mini 4 Atlet Per Grup (Maksimal 4 Grup Per Lembar A4 Landscape)
           </p>
         </div>
       </div>
       <button
+        type="button"
         onclick={onClose}
         disabled={isExecuting}
-        class="text-zinc-400 hover:text-white p-1 rounded-lg hover:bg-white/[0.06] transition"
+        aria-label="Tutup"
+        class="w-7 h-7 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.06] flex items-center justify-center transition cursor-pointer disabled:opacity-40"
       >
-        ✕
+        <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+        </svg>
       </button>
     </div>
 
@@ -368,72 +450,64 @@
         </div>
       {/if}
 
-      <!-- Options Row -->
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <!-- Anti-Bentrok Selection -->
-        <div class="p-3.5 rounded-xl bg-white/[0.02] border border-white/[0.06] space-y-2">
-          <span class="text-[11px] font-mono font-bold uppercase text-zinc-400 block tracking-wider">
-            Aturan Pengacakan Anti-Bentrok
-          </span>
-          <div class="space-y-1.5 text-xs">
-            <label class="flex items-center space-x-2 cursor-pointer p-1.5 rounded hover:bg-white/[0.04]">
-              <input
-                type="radio"
-                bind:group={shuffleType}
-                value="both"
-                class="accent-emerald-500"
-              />
-              <span class="text-zinc-200">Pisahkan Kontingen & Perguruan (Default)</span>
-            </label>
-            <label class="flex items-center space-x-2 cursor-pointer p-1.5 rounded hover:bg-white/[0.04]">
-              <input
-                type="radio"
-                bind:group={shuffleType}
-                value="perguruan"
-                class="accent-emerald-500"
-              />
-              <span class="text-zinc-200">Pisahkan Perguruan Saja</span>
-            </label>
-          </div>
-        </div>
-
-        <!-- Format Explanation Summary -->
-        <div class="p-3.5 rounded-xl bg-emerald-950/20 border border-emerald-500/20 text-xs text-zinc-300 space-y-1.5">
-          <div class="font-bold text-emerald-400 flex items-center gap-1">
-            <span>💡</span>
-            <span>Prinsip Lembar Bagan Festival:</span>
-          </div>
-          <ul class="text-[11px] text-zinc-400 list-disc list-inside space-y-1">
-            <li>Setiap grup berisi <strong>4 atlet</strong> (Semi 1, Semi 2, Final Grup).</li>
-            <li><strong>1 Lembar Bagan A4 Landscape</strong> menampung hingga <strong>4 grup</strong> (16 atlet).</li>
-            <li>Dalam 1 bagan penuh terdapat <strong>4 Emas, 4 Perak, 8 Perunggu</strong>.</li>
-            <li>Sangat hemat kertas saat dicetak (semua grup dalam 1 lembar A4).</li>
-          </ul>
+      <!-- Anti-Bentrok Selection (compact row, no repeated explainer card) -->
+      <div class="px-3.5 py-2.5 rounded-xl bg-white/[0.02] border border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
+        <span class="text-[11px] font-mono font-bold uppercase text-zinc-400 tracking-wider">
+          Pemisahan Anti-Bentrok
+        </span>
+        <div class="flex flex-wrap items-center gap-3 text-xs">
+          <label class="flex items-center space-x-2 cursor-pointer px-2 py-1 rounded-lg hover:bg-white/[0.04]">
+            <input
+              type="radio"
+              bind:group={shuffleType}
+              value="both"
+              class="accent-emerald-500"
+            />
+            <span class="text-zinc-200">Kontingen &amp; Perguruan (Default)</span>
+          </label>
+          <label class="flex items-center space-x-2 cursor-pointer px-2 py-1 rounded-lg hover:bg-white/[0.04]">
+            <input
+              type="radio"
+              bind:group={shuffleType}
+              value="perguruan"
+              class="accent-emerald-500"
+            />
+            <span class="text-zinc-200">Perguruan Saja</span>
+          </label>
         </div>
       </div>
 
       <!-- Category Filter & Action Bar -->
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
         <div class="flex items-center space-x-2">
           <input
             type="text"
             bind:value={searchQuery}
             placeholder="Cari kategori festival..."
-            class="bg-black/50 border border-white/[0.08] focus:border-emerald-500/50 rounded-lg px-3 py-1.5 text-xs text-white placeholder-zinc-500 outline-none w-56"
+            class="bg-black/50 border border-white/[0.08] focus:border-emerald-500/50 rounded-lg px-3 py-1.5 text-xs text-white placeholder-zinc-500 outline-none w-56 select-text"
           />
           <span class="text-xs text-zinc-400 font-mono">
             {filteredCategories.length} Kategori
           </span>
         </div>
 
-        <div class="flex items-center space-x-2 text-xs">
+        <div class="flex flex-wrap items-center gap-1.5 text-xs">
+          {#if !hasSoloCategories && mixGroups.length > 0}
+            <button
+              type="button"
+              onclick={() => (autoMixModalOpen = true)}
+              class="px-2.5 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 font-bold transition flex items-center space-x-1 cursor-pointer"
+              title="Kelola penggabungan kategori festival"
+            >
+              <span>⚡ Kelola Mix ({mixGroups.length})</span>
+            </button>
+          {/if}
           <button
             type="button"
-            onclick={() => (autoMixModalOpen = true)}
-            class="px-2.5 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 font-bold transition flex items-center space-x-1 cursor-pointer"
-            title="Auto mix kategori festival solo"
+            onclick={selectUndrawnOnly}
+            class="px-2.5 py-1 rounded bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 font-medium transition cursor-pointer"
           >
-            <span>⚡ Auto Mix</span>
+            Belum Diundi
           </button>
           <button
             type="button"
@@ -445,9 +519,9 @@
           <button
             type="button"
             onclick={deselectAll}
-            class="px-2.5 py-1 rounded bg-white/[0.04] hover:bg-white/[0.08] text-zinc-300 font-medium transition cursor-pointer"
+            class="px-2.5 py-1 rounded bg-white/[0.04] hover:bg-white/[0.08] text-zinc-400 font-medium transition cursor-pointer"
           >
-            Hapus Pilihan
+            Kosongkan
           </button>
         </div>
       </div>
@@ -464,22 +538,27 @@
           </div>
         {:else}
           <div class="max-h-72 overflow-y-auto divide-y divide-white/[0.04]">
-            {#each filteredCategories as cat}
+            {#each filteredCategories as cat (cat.id)}
               {@const mixInfo = getCategoryMixInfo(cat.id)}
+              {@const isSecondary = !!(mixInfo && !mixInfo.isPrimary)}
               {@const isSelected = selectedCategoryIds.includes(cat.id)}
               {@const hasAthletes = cat.athlete_count > 0}
               {@const locked = isLocked(cat)}
               {@const effectiveAthleteCount = (mixInfo?.isPrimary && mixInfo.combinedAthleteCount !== undefined) ? mixInfo.combinedAthleteCount : cat.athlete_count}
               {@const breakdown = getGroupBreakdown(effectiveAthleteCount)}
               <div
-                title={locked ? `Sudah ${cat.finished_matches} partai selesai. Hapus bagannya dulu bila ingin diundi ulang.` : undefined}
-                class="px-3.5 py-2.5 flex items-center justify-between hover:bg-white/[0.02] transition {isSelected ? 'bg-emerald-500/[0.04]' : ''} {!hasAthletes ? 'opacity-40' : locked ? 'opacity-60' : ''}"
+                title={locked
+                  ? `Sudah ${cat.finished_matches} partai selesai. Hapus bagannya dulu bila ingin diundi ulang.`
+                  : isSecondary && mixInfo
+                    ? `Otomatis mengikuti pilihan bagan utama: ${mixInfo.baganName}`
+                    : undefined}
+                class="px-3.5 py-2.5 flex items-center justify-between hover:bg-white/[0.02] transition {isSelected ? 'bg-emerald-500/[0.04]' : ''} {!hasAthletes ? 'opacity-40' : locked || isSecondary ? 'opacity-65' : ''}"
               >
                 <div class="flex items-center space-x-3 min-w-0 flex-1">
                   <input
                     type="checkbox"
                     checked={isSelected}
-                    disabled={!hasAthletes || locked || isExecuting}
+                    disabled={!hasAthletes || locked || isSecondary || isExecuting}
                     onchange={() => toggleCategory(cat.id)}
                     class="accent-emerald-500 w-4 h-4 rounded cursor-pointer disabled:cursor-not-allowed"
                   />
@@ -504,8 +583,8 @@
                         <span>•</span>
                         <span>{breakdown.label}</span>
                       {:else if mixInfo && !mixInfo.isPrimary}
-                        <span class="text-zinc-400 italic">
-                          {cat.athlete_count} Atlet • Dilebur ke Bagan #{mixInfo.primaryId}
+                        <span class="text-zinc-400 italic truncate" title={mixInfo.baganName}>
+                          {cat.athlete_count} Atlet • Dilebur ke {mixInfo.baganName}
                         </span>
                       {:else}
                         <span class="text-emerald-400 font-bold">{cat.athlete_count} Atlet</span>
@@ -533,8 +612,11 @@
                         </button>
                       {/if}
                     {:else}
-                      <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-white/[0.06] text-zinc-400 border border-white/[0.1]">
-                        ⚡ Digabung #{mixInfo.primaryId}
+                      <span
+                        class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-white/[0.06] text-zinc-400 border border-white/[0.1] max-w-[180px] truncate"
+                        title={`Digabung ke ${mixInfo.baganName}`}
+                      >
+                        ⚡ Ikut {mixInfo.baganName}
                       </span>
                     {/if}
                   {:else if cat.athlete_count === 1}
@@ -730,6 +812,7 @@
       existingMixGroups={mixGroups}
       onClose={() => (autoMixModalOpen = false)}
       onConfirmMix={handleConfirmAutoMix}
+      onShowToast={(msg) => onShowToast?.(msg)}
     />
   {/if}
 
@@ -754,6 +837,7 @@
       onMixed={async () => {
         await loadCategories();
       }}
+      onShowToast={(msg) => onShowToast?.(msg)}
     />
   {/if}
 </div>

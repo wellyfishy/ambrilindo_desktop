@@ -10,7 +10,8 @@
   import { onMount } from "svelte";
   import { page } from "$app/state";
   import { connectTatamiSocket, type TatamiSocket } from "$lib/liveSync";
-  import { getHostBaseUrl } from "$lib/api_client";
+  import { venueFetch } from "$lib/api_client";
+  import PortalExitButton from "$lib/components/PortalExitButton.svelte";
 
   type Side = "aka" | "ao";
   /** One side's score: integer part 5..10 plus a tenth, or 0 (DQ / kiken); null = not entered. */
@@ -37,7 +38,6 @@
   // --- seat ---
   let seat = $state<number | null>(null);
   let seatPickerOpen = $state(false);
-  let exitConfirmOpen = $state(false);
 
   function exitToLanding() {
     window.location.href = "/";
@@ -196,7 +196,7 @@
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
     try {
-      const res = await fetch(`${getHostBaseUrl()}/api/tatami/submit-judge-score`, {
+      const res = await venueFetch("/api/tatami/submit-judge-score", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -324,8 +324,7 @@
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 5000);
     try {
-      const url = `${getHostBaseUrl()}/api/tatami/${tatamiNumber}/live-state?_t=${Date.now()}`;
-      const res = await fetch(url, {
+      const res = await venueFetch(`/api/tatami/${tatamiNumber}/live-state?_t=${Date.now()}`, {
         cache: "no-store",
         signal: controller.signal,
         headers: {
@@ -466,9 +465,15 @@
 </script>
 
 <svelte:head>
-  <title>Juri {seat ?? "-"} • Tatami {tatamiNumber}</title>
+  <title>{seat !== null ? `Juri ${seat} • Tatami ${tatamiNumber}` : `Pilih Kursi Juri • Tatami ${tatamiNumber}`}</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 </svelte:head>
+
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key === "Escape" && seatPickerOpen && seat !== null) seatPickerOpen = false;
+  }}
+/>
 
 {#snippet scorePanel(side: Side)}
   {@const isAka = side === "aka"}
@@ -562,17 +567,10 @@
 <div class="fixed inset-0 bg-[#0c0e12] text-zinc-100 flex flex-col select-none font-sans overflow-hidden touch-manipulation">
   <!-- Header -->
   <div class="bg-[#14161b] border-b border-white/10 px-3 py-2 flex items-center gap-2 shrink-0">
-    <button
-      type="button"
-      onclick={() => (exitConfirmOpen = true)}
-      class="h-10 px-3 rounded-xl bg-white/[0.06] hover:bg-rose-500/20 active:bg-rose-500/30 border border-white/10 hover:border-rose-500/40 text-zinc-300 hover:text-rose-200 flex items-center gap-1.5 text-xs font-bold transition active:scale-95 shrink-0"
-      title="Keluar ke Landing Page Website"
-    >
-      <svg class="w-4 h-4 text-zinc-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/>
-      </svg>
-      <span>Keluar</span>
-    </button>
+    <PortalExitButton
+      title="Keluar dari Panel Juri?"
+      warning={hasMatch && ready && !locked ? "Nilai yang diisi belum dikirim ke meja!" : null}
+    />
     <span class="px-2.5 py-1 rounded-lg bg-white/10 border border-white/10 font-mono font-black text-sm shrink-0">TATAMI {tatamiNumber}</span>
     <span
       class="flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-bold font-mono border {connection === 'live'
@@ -772,8 +770,19 @@
 
 <!-- Seat picker: shown on first open of this tatami and from the header -->
 {#if seatPickerOpen}
-  <div class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-5">
-    <div class="w-full max-w-md bg-[#181a20] border border-white/10 rounded-2xl p-5">
+  <div
+    class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-5"
+    role="presentation"
+    onclick={(e) => {
+      if (e.target === e.currentTarget && seat !== null) seatPickerOpen = false;
+    }}
+  >
+    <div
+      class="w-full max-w-md bg-[#181a20] border border-white/10 rounded-2xl p-5"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Pilih kursi juri Tatami ${tatamiNumber}`}
+    >
       <h2 class="text-lg font-black text-white">Tatami {tatamiNumber} — pilih kursi juri</h2>
       <div class="grid {judgeCount === 3 ? 'grid-cols-3' : judgeCount === 7 ? 'grid-cols-4' : 'grid-cols-5'} gap-2 mt-4">
         {#each JUDGE_SEATS as n (n)}
@@ -809,56 +818,8 @@
         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18"/>
         </svg>
-        <span>Keluar ke Beranda Website</span>
+        <span>Keluar ke Portal Arena</span>
       </button>
-    </div>
-  </div>
-{/if}
-
-<!-- Exit confirmation modal -->
-{#if exitConfirmOpen}
-  <div class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-5">
-    <div class="w-full max-w-sm bg-[#181a20] border border-white/10 rounded-2xl p-5 shadow-2xl">
-      <div class="flex items-center gap-3">
-        <div class="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center shrink-0">
-          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/>
-          </svg>
-        </div>
-        <div>
-          <h3 class="text-base font-black text-white">Keluar dari Panel Juri?</h3>
-          <p class="text-xs text-zinc-400 mt-0.5">Kembali ke landing page portal website</p>
-        </div>
-      </div>
-
-      <div class="my-4 p-3 rounded-xl bg-white/[0.03] border border-white/10 text-xs text-zinc-300 space-y-1">
-        <div class="flex justify-between font-mono">
-          <span class="text-zinc-500">Posisi:</span>
-          <span class="font-bold text-white">Tatami {tatamiNumber} — {seat ? `Juri ${seat}` : "Kursi Belum Dipilih"}</span>
-        </div>
-        {#if hasMatch && ready && !locked}
-          <div class="flex items-center gap-1.5 text-amber-400 pt-1 font-semibold">
-            <span>⚠ Nilai yang diisi belum dikirim ke meja!</span>
-          </div>
-        {/if}
-      </div>
-
-      <div class="grid grid-cols-2 gap-2">
-        <button
-          type="button"
-          onclick={() => (exitConfirmOpen = false)}
-          class="h-11 rounded-xl bg-white/[0.08] hover:bg-white/15 border border-white/10 text-zinc-200 font-bold text-sm transition active:scale-95"
-        >
-          Batal
-        </button>
-        <button
-          type="button"
-          onclick={exitToLanding}
-          class="h-11 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-sm shadow-lg shadow-rose-950/40 transition active:scale-95 flex items-center justify-center gap-1.5"
-        >
-          <span>Ya, Keluar</span>
-        </button>
-      </div>
     </div>
   </div>
 {/if}

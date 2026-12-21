@@ -63,15 +63,26 @@
   }
 
   async function cancel(side: VrSide) {
-    const prevPending = pending[side];
+    const hadServerRequest = !!view.requests[side];
     sendError = { ...sendError, [side]: "" };
     pending = { ...pending, [side]: null };
     navigator.vibrate?.(60);
+    // If the control panel never confirmed the tap, releasing locally is enough
+    if (!hadServerRequest) {
+      link?.refresh();
+      return;
+    }
     const ok = await sendVrDecision(tatamiNumber, side, "cancelled", undefined, view.matchId);
     if (!ok) {
-      if (prevPending) pending = { ...pending, [side]: prevPending };
       sendError = { ...sendError, [side]: "Gagal membatalkan VR ke control panel. Periksa koneksi." };
     }
+  }
+
+  async function retryPending(side: VrSide) {
+    const p = pending[side];
+    if (!p) return;
+    pending = { ...pending, [side]: null };
+    await ask(side, p.points);
   }
 
   function canAsk(side: VrSide) {
@@ -125,7 +136,12 @@
   ];
 </script>
 
-<div class="min-h-screen bg-[#0e1014] text-zinc-100 flex flex-col font-sans select-none">
+<svelte:head>
+  <title>Coach Supervisor • Tatami {tatamiNumber}</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+</svelte:head>
+
+<div class="min-h-screen bg-[#0e1014] text-zinc-100 flex flex-col font-sans select-none touch-manipulation">
   <!-- Header -->
   <header class="bg-[#14161c] border-b border-white/10 px-4 py-3 flex items-center justify-between gap-3 sticky top-0 z-30">
     <div class="flex items-center gap-3 min-w-0">
@@ -151,7 +167,7 @@
       <span class="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-mono font-bold border
         {status === 'live' ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' : status === 'offline' ? 'bg-rose-500/15 text-rose-400 border-rose-500/30' : 'bg-amber-500/15 text-amber-300 border-amber-500/30'}">
         <span class="w-2 h-2 rounded-full {status === 'live' ? 'bg-emerald-400' : status === 'offline' ? 'bg-rose-500' : 'bg-amber-400 animate-pulse'}"></span>
-        {status === "live" ? "ONLINE" : status === "offline" ? "OFFLINE" : "MENYAMBUNG ULANG…"}
+        {status === "live" ? "ONLINE" : status === "offline" ? "OFFLINE" : "MENYAMBUNG…"}
       </span>
       <button type="button" onclick={() => link?.refresh()} class="w-8 h-8 rounded-lg border border-white/10 text-zinc-400 hover:text-white flex items-center justify-center" title="Sinkronkan ulang dengan Control Panel" aria-label="Sinkronkan ulang">
         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
@@ -172,7 +188,9 @@
   <main class="flex-1 p-3 sm:p-4 flex flex-col gap-3">
     {#if view.hasData && !view.vrEnabled}
       <div class="rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-300 text-sm font-semibold px-4 py-2 text-center">
-        Kategori pertandingan ini tidak menggunakan Video Review (VR).
+        {view.isKata
+          ? "Partai ini adalah Kata — Video Review (VR) hanya digunakan untuk pertandingan Kumite."
+          : "Kategori pertandingan ini tidak menggunakan Video Review (VR)."}
       </div>
     {/if}
 
@@ -186,19 +204,26 @@
             <!-- Corner header -->
             <div class="flex items-center justify-between gap-2 px-4 py-3 {side === 'aka' ? 'bg-red-600' : 'bg-blue-600'}">
               <span class="font-black tracking-wide">{label}</span>
-              <span class="px-2.5 py-1 rounded-full text-[11px] font-black font-mono
-                {st === 'reviewing' || st === 'sending' ? 'bg-amber-400 text-black animate-pulse'
-                : st === 'used' || st === 'rejected' ? 'bg-black/40 text-rose-200'
-                : st === 'novr' || st === 'nodata' ? 'bg-black/40 text-zinc-300'
-                : 'bg-white text-black'}">
-                {st === "reviewing" || st === "sending" ? "REVIEW BERJALAN" : st === "used" || st === "rejected" ? "KARTU HANGUS" : st === "novr" ? "TANPA VR" : st === "nodata" ? "—" : "KARTU AKTIF"}
-              </span>
+              {#if st !== "novr"}
+                <span class="px-2.5 py-1 rounded-full text-[11px] font-black font-mono
+                  {st === 'reviewing' || st === 'sending' ? 'bg-amber-400 text-black animate-pulse'
+                  : st === 'used' || st === 'rejected' ? 'bg-black/40 text-rose-200'
+                  : st === 'nodata' ? 'bg-black/30 text-white/80'
+                  : 'bg-white text-black'}">
+                  {st === "reviewing" || st === "sending" ? "REVIEW BERJALAN" : st === "used" || st === "rejected" ? "KARTU HANGUS" : st === "nodata" ? "STANDBY" : "KARTU AKTIF"}
+                </span>
+              {/if}
             </div>
 
             <!-- Athlete -->
             <div class="px-4 pt-3 pb-2">
-              <div class="text-2xl font-black uppercase leading-tight truncate">{corner.name}</div>
-              <div class="text-sm text-zinc-400 truncate">{corner.club}</div>
+              {#if view.hasData}
+                <div class="text-2xl font-black uppercase leading-tight truncate">{corner.name}</div>
+                <div class="text-sm text-zinc-400 truncate">{corner.club || "-"}</div>
+              {:else}
+                <div class="text-base font-bold text-zinc-500 truncate">Menunggu partai dibuka…</div>
+                <div class="text-xs text-zinc-600 truncate">Meja Tatami {tatamiNumber}</div>
+              {/if}
             </div>
 
             <!-- One-tap value buttons -->
@@ -233,7 +258,7 @@
                   {:else if st === "nodata"}
                     Menunggu data dari control panel…
                   {:else if st === "novr"}
-                    Kategori ini tanpa Video Review
+                    Video Review nonaktif
                   {:else if st === "sending"}
                     {#if pending[side] && now - pending[side]!.at > 4000}
                       Belum diterima control panel, periksa koneksi…
@@ -256,13 +281,24 @@
                 </div>
               </div>
               {#if st === "reviewing" || st === "sending"}
-                <button
-                  type="button"
-                  onclick={() => cancel(side)}
-                  class="shrink-0 h-10 px-4 rounded-lg bg-amber-500 hover:bg-amber-400 text-black text-xs font-black transition active:scale-95"
-                >
-                  BATAL / REVISI
-                </button>
+                <div class="flex items-center gap-2 shrink-0">
+                  {#if st === "sending" && pending[side] && now - pending[side]!.at > 4000}
+                    <button
+                      type="button"
+                      onclick={() => retryPending(side)}
+                      class="h-10 px-3.5 rounded-lg bg-white hover:bg-zinc-200 text-black text-xs font-black transition active:scale-95"
+                    >
+                      KIRIM ULANG
+                    </button>
+                  {/if}
+                  <button
+                    type="button"
+                    onclick={() => cancel(side)}
+                    class="h-10 px-4 rounded-lg bg-amber-500 hover:bg-amber-400 text-black text-xs font-black transition active:scale-95"
+                  >
+                    BATAL / REVISI
+                  </button>
+                </div>
               {/if}
             </div>
           </section>

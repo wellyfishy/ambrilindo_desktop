@@ -155,13 +155,17 @@
             <span class="rep-stage font-black {blank ? (isDarkMode ? 'text-zinc-500' : 'text-slate-500') : (isDarkMode ? 'text-zinc-100' : 'text-slate-950')}">
               {repLabel}
             </span>
+          {:else if roundNum === 4 && meta.poolCount === 4 && !meta.isFinalBagan}
+            <span class="font-black">MATCH {match.urutan || slotNum}</span>
           {:else if roundNum === 4}
             <span class="final-title {isDarkMode ? 'text-amber-300' : 'text-amber-800'} font-black flex items-center gap-1">
               <svg class="w-2.5 h-2.5 fill-current shrink-0" viewBox="0 0 24 24">
                 <path d="M19 5h-2V3H7v2H5c-1.1 0-2 .9-2 2v1c0 2.55 1.92 4.63 4.39 4.94A5.01 5.01 0 0011 15.9V19H7v2h10v-2h-4v-3.1a5.01 5.01 0 003.61-2.96C19.08 12.63 21 10.55 21 8V7c0-1.1-.9-2-2-2zM5 8V7h2v3.82C5.84 10.4 5 9.3 5 8zm14 0c0 1.3-.84 2.4-2 2.82V7h2v1z"/>
               </svg>
-              <span>{roundNum === 4 && meta.poolCount === 2 && !meta.isFinalBagan ? "SEMI FINAL" : "PARTAI FINAL"}</span>
+              <span>{meta.poolCount === 2 && !meta.isFinalBagan ? "SEMI FINAL" : "PARTAI FINAL"}</span>
             </span>
+          {:else if roundNum === 3 && (meta.poolCount === 2 || meta.poolCount === 4) && !meta.isFinalBagan}
+            <span class="font-black">MATCH {match.urutan || slotNum}</span>
           {:else if roundNum === 3}
             <span class="font-black">SEMI {match.urutan || slotNum}</span>
           {:else}
@@ -255,7 +259,7 @@
                 <span class="player-name-text truncate block text-[8.5px] leading-[10px] {match.atlet1_nama ? (isDarkMode ? (match.pemenang === '1' ? 'font-black text-amber-300' : 'font-black text-white') : 'font-black text-black') : (isDarkMode ? 'italic text-zinc-400 font-bold' : 'italic text-slate-600 font-bold')}">
                   {blank ? '\u00A0' : match.atlet1_nama || (match.atlet1_id ? `Atlet #${match.atlet1_id}` : akaWaiting ? 'Pemenang partai sebelumnya' : 'BYE')}
                 </span>
-                {#if match.vr1}
+                {#if match.vr1 && !blank && (match.atlet1_id || match.atlet1_nama)}
                   <span class="text-[7px] font-mono font-black px-0.5 bg-red-600 text-white rounded shrink-0">VR</span>
                 {/if}
               </div>
@@ -351,7 +355,7 @@
                 <span class="player-name-text truncate block text-[8.5px] leading-[10px] {match.atlet2_nama ? (isDarkMode ? (match.pemenang === '2' ? 'font-black text-amber-300' : 'font-black text-white') : 'font-black text-black') : (isDarkMode ? 'italic text-zinc-400 font-bold' : 'italic text-slate-600 font-bold')}">
                   {blank ? '\u00A0' : match.atlet2_nama || (match.atlet2_id ? `Atlet #${match.atlet2_id}` : 'BYE')}
                 </span>
-                {#if match.vr2}
+                {#if match.vr2 && !blank && (match.atlet2_id || match.atlet2_nama)}
                   <span class="text-[7px] font-mono font-black px-0.5 bg-blue-600 text-white rounded shrink-0">VR</span>
                 {/if}
               </div>

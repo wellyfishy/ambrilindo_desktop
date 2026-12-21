@@ -27,6 +27,9 @@
   let totalCategories = $state(0);
   let totalContingents = $state(0);
   let totalPerguruans = $state(0);
+  let totalTatamis = $state(0);
+  let totalWasits = $state(0);
+  let totalTimetableDays = $state(0);
 
   // Modal Confirmations
   let showDeleteFestivalBagansModal = $state(false);
@@ -106,12 +109,15 @@
     errorMessage = null;
     try {
       // No per-call fallbacks: a failed query must show an error, not a silent 0.
-      const [baganList, athleteList, categoryList, contingentList, perguruanList] = await Promise.all([
+      const [baganList, athleteList, categoryList, contingentList, perguruanList, tatamiList, wasitList, timetableData] = await Promise.all([
         invoke<BaganItem[]>("get_bagans", { eventId: forEvent }),
         invoke<any[]>("get_athletes", { eventId: forEvent }),
         invoke<any[]>("get_categories", { eventId: forEvent }),
         invoke<any[]>("get_contingents", { eventId: forEvent }),
         invoke<any[]>("get_perguruans", { eventId: forEvent }),
+        invoke<any[]>("get_tatamis", { eventId: forEvent }),
+        invoke<any[]>("get_wasits", { eventId: forEvent }),
+        invoke<{ days?: any[] }>("get_timetable_editor_data", { eventId: forEvent }),
       ]);
       if (seq !== statsLoadSeq) return;
       statsFailed = false;
@@ -129,13 +135,17 @@
       totalCategories = categoryList.length;
       totalContingents = contingentList.length;
       totalPerguruans = (perguruanList || []).length;
+      totalTatamis = (tatamiList || []).length;
+      totalWasits = (wasitList || []).length;
+      totalTimetableDays = (timetableData?.days || []).length;
     } catch (err: any) {
       if (seq !== statsLoadSeq) return;
       statsFailed = true;
       totalBagans = totalFestivalBagans = totalTournamentBagans = 0;
       totalAthletes = totalCategories = totalContingents = totalPerguruans = 0;
+      totalTatamis = totalWasits = totalTimetableDays = 0;
       const msg = typeof err === "string" ? err : err?.message || "";
-      errorMessage = `Gagal memuat ringkasan data master. Tombol hapus dinonaktifkan sampai data berhasil dimuat.${msg ? " (" + msg + ")" : ""}`;
+      errorMessage = `Gagal memuat ringkasan data event. Tombol hapus dinonaktifkan sampai data berhasil dimuat.${msg ? " (" + msg + ")" : ""}`;
     } finally {
       if (seq === statsLoadSeq) isLoading = false;
     }
@@ -269,8 +279,19 @@
       const summary = await invoke<ResetTournamentSummary>("reset_total_tournament", { eventId });
       showResetAllModal = false;
       confirmResetAllChecked = false;
+      const parts: string[] = [];
+      if (summary.deleted_bagans > 0) parts.push(`${summary.deleted_bagans} bagan`);
+      if (summary.deleted_athletes > 0) parts.push(`${summary.deleted_athletes} atlet`);
+      if (summary.deleted_categories > 0) parts.push(`${summary.deleted_categories} kategori`);
+      if (summary.deleted_contingents > 0) parts.push(`${summary.deleted_contingents} kontingen`);
+      if (summary.deleted_perguruans > 0) parts.push(`${summary.deleted_perguruans} perguruan`);
+      if (summary.deleted_tatamis > 0) parts.push(`${summary.deleted_tatamis} tatami`);
+      if (summary.deleted_wasits > 0) parts.push(`${summary.deleted_wasits} wasit`);
+      if (summary.deleted_timetable_days > 0) parts.push(`${summary.deleted_timetable_days} hari jadwal`);
       onShowToast(
-        `Reset total selesai: Seluruh bagan, ${summary.deleted_athletes} atlet, ${summary.deleted_categories} kategori, ${summary.deleted_contingents} kontingen, dan ${summary.deleted_perguruans} perguruan berhasil dibersihkan!`
+        parts.length > 0
+          ? `Reset total selesai: ${parts.join(", ")} berhasil dibersihkan!`
+          : "Reset total selesai: seluruh data event berhasil dibersihkan!"
       );
       await loadStatistics();
       onRefreshEvent();
@@ -362,10 +383,12 @@
     errorMessage = null;
     const deletedId = eventId;
     const deletedName = eventName;
+    let backupSucceeded = false;
     try {
       if (deleteEventBackupFirst) {
         const path = await invoke<string>("backup_database");
         lastBackupPath = path;
+        backupSucceeded = true;
       }
       await invoke("delete_event", { eventId: deletedId });
       showDeleteEventModal = false;
@@ -373,7 +396,7 @@
       onEventDeleted?.(deletedId);
     } catch (err: any) {
       const msg = typeof err === "string" ? err : err?.message || "Gagal menghapus event.";
-      errorMessage = deleteEventBackupFirst && !lastBackupPath
+      errorMessage = deleteEventBackupFirst && !backupSucceeded
         ? `Cadangan gagal dibuat, event TIDAK dihapus. ${msg}`
         : msg;
     } finally {
@@ -394,12 +417,12 @@
     {
       label: "Atlet",
       count: totalAthletes,
-      channel: { type: "roster", id: "athletes", name: "Atlet", subtitle: "" },
+      channel: { type: "roster", id: "athletes", name: "Atlet", subtitle: "Daftar atlet dan roster peserta" },
     },
     {
       label: "Nomor tanding",
       count: totalCategories,
-      channel: { type: "nomor_tanding", id: "categories", name: "Nomor tanding", subtitle: "" },
+      channel: { type: "nomor_tanding", id: "categories", name: "Nomor tanding", subtitle: "Kategori dan nomor pertandingan" },
     },
     {
       label: "Bagan",
@@ -409,12 +432,12 @@
     {
       label: "Kontingen",
       count: totalContingents,
-      channel: { type: "contingent", id: "contingents", name: "Kontingen", subtitle: "" },
+      channel: { type: "contingent", id: "contingents", name: "Kontingen", subtitle: "Data kontingen dan logo" },
     },
     {
       label: "Perguruan",
       count: totalPerguruans,
-      channel: { type: "perguruan", id: "perguruans", name: "Perguruan", subtitle: "" },
+      channel: { type: "perguruan", id: "perguruans", name: "Perguruan", subtitle: "Data perguruan" },
     },
   ]);
 
@@ -497,7 +520,14 @@
   ]);
 
   let nothingToReset = $derived(
-    totalBagans === 0 && totalAthletes === 0 && totalCategories === 0 && totalContingents === 0 && totalPerguruans === 0
+    totalBagans === 0 &&
+      totalAthletes === 0 &&
+      totalCategories === 0 &&
+      totalContingents === 0 &&
+      totalPerguruans === 0 &&
+      totalTatamis === 0 &&
+      totalWasits === 0 &&
+      totalTimetableDays === 0
   );
 </script>
 
@@ -513,7 +543,7 @@
   <!-- Header -->
   <div class="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-white/[0.08] gap-4">
     <div class="min-w-0">
-      <h2 class="text-xl font-black text-white tracking-tight uppercase">Data master</h2>
+      <h2 class="text-xl font-black text-white tracking-tight uppercase">Cadangan &amp; Reset</h2>
       <p class="text-xs text-zinc-400 mt-1 truncate select-text">{eventName}</p>
     </div>
     <button
@@ -716,7 +746,7 @@
         <button
           type="button"
           onclick={openDeleteEventModal}
-          disabled={isLoading || hostOnly}
+          disabled={isLoading || statsFailed || hostOnly}
           class="shrink-0 h-9 px-4 rounded-xl bg-transparent hover:bg-red-600 text-red-300 hover:text-white border border-red-500/50 text-xs font-bold transition-colors flex items-center gap-1.5 disabled:opacity-35 disabled:pointer-events-none cursor-pointer self-start md:self-auto"
         >
           {@render trashIcon("w-3.5 h-3.5")}
@@ -761,7 +791,7 @@
         <ul class="list-disc pl-5 space-y-0.5 font-mono text-[11px] text-red-100/90">
           <li><span class="tabular-nums">{totalAthletes}</span> atlet, <span class="tabular-nums">{totalCategories}</span> nomor tanding, <span class="tabular-nums">{totalBagans}</span> bagan</li>
           <li><span class="tabular-nums">{totalContingents}</span> kontingen, <span class="tabular-nums">{totalPerguruans}</span> perguruan</li>
-          <li>Tatami, jadwal, wasit, kop surat, berkas festival & pemetaan sinkron web</li>
+          <li><span class="tabular-nums">{totalTatamis}</span> tatami, <span class="tabular-nums">{totalWasits}</span> wasit, <span class="tabular-nums">{totalTimetableDays}</span> hari jadwal, kop surat, berkas festival &amp; pemetaan sinkron web</li>
           <li>Event itu sendiri dari daftar event</li>
         </ul>
       </div>
@@ -1235,7 +1265,7 @@
           <li><strong>{totalCategories} Nomor Tanding / Kategori</strong> kelas pertandingan</li>
           <li><strong>{totalContingents} Kontingen / Utusan</strong></li>
           <li><strong>{totalPerguruans} Perguruan Karate</strong></li>
-          <li>Seluruh jadwal tatami, penugasan wasit/juri, kop surat & berkas festival</li>
+          <li><strong>{totalTatamis} Tatami</strong>, <strong>{totalWasits} Wasit/Juri</strong>, <strong>{totalTimetableDays} Hari Jadwal</strong>, kop surat &amp; berkas festival</li>
         </ul>
         <p class="text-[11px] text-zinc-400 pt-1 border-t border-red-500/20">
           Event ini akan kembali bersih ke kondisi awal tanpa perlu membuat event baru. Tindakan ini tidak dapat dibatalkan.

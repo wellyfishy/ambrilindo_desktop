@@ -51,6 +51,7 @@
   let hostInputUrl = $state(initialSession?.mode === "client" ? displayHost(initialSession.hostUrl) : "");
   let isConnectingHost = $state(false);
   let hostError = $state<string | null>(null);
+  let serverError = $state<string | null>(null);
 
   let ipAvailabilities = $state<IpAvailabilityInfo[]>([]);
   let isCheckingIps = $state(false);
@@ -58,9 +59,11 @@
   let selectedHostIp = $state<string>("0.0.0.0");
   let networkOpen = $state(false);
 
-  let isOurServerRunning = $derived(
-    ipAvailabilities.some((item) => item.status === "current_host" || item.is_current_host)
+  let currentHostInfo = $derived(
+    ipAvailabilities.find((item) => item.status === "current_host" || item.is_current_host) || null
   );
+
+  let isOurServerRunning = $derived(currentHostInfo !== null);
 
   let detectedActiveEvent = $derived(
     ipAvailabilities.find((item) => item.status === "active_event" && !item.is_current_host && item.event_name) ||
@@ -68,6 +71,7 @@
   );
 
   let selectedIpInfo = $derived(ipAvailabilities.find((item) => item.ip === selectedHostIp) || null);
+  let isStartHostBlocked = $derived(!isOurServerRunning && selectedIpInfo?.status === "occupied");
 
   /** The network needs attention: open the advanced section on its own. */
   let networkProblem = $derived(
@@ -128,11 +132,12 @@
 
   async function handleStopServer() {
     isStoppingServer = true;
+    serverError = null;
     try {
       await invoke("stop_arena_server");
       await refreshIpAvailability();
     } catch (e: any) {
-      hostError = "Gagal menghentikan server: " + (e?.message || e);
+      serverError = "Gagal menghentikan server: " + (e?.message || e);
     } finally {
       isStoppingServer = false;
     }
@@ -173,6 +178,13 @@
   }
 
   function handleStartHost(ip: string = selectedHostIp) {
+    const info = ipAvailabilities.find((item) => item.ip === ip);
+    if (!isOurServerRunning && info?.status === "occupied") {
+      serverError = "Port 8000 sedang dipakai aplikasi lain pada alamat jaringan ini. Pilih alamat lain atau hentikan aplikasi tersebut terlebih dahulu.";
+      networkOpen = true;
+      return;
+    }
+    serverError = null;
     saveLastSession({ mode: "host", ip });
     onSelectMode("host", undefined, ip);
   }
@@ -235,7 +247,7 @@
           onclick={onPickDatabase}
           class="h-7 px-2.5 rounded-lg text-xs font-semibold text-zinc-200 hover:text-white bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.1] transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
         >
-          Ganti
+          {dbName ? "Ganti" : "Pilih"}
         </button>
       </div>
 
@@ -323,7 +335,7 @@
             <span class="text-zinc-400">Memeriksa jaringan…</span>
           {:else if isOurServerRunning}
             <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" aria-hidden="true"></span>
-            <span class="text-emerald-300">Server sedang aktif di laptop ini{selectedIpInfo?.event_name ? ` · ${selectedIpInfo.event_name}` : ""}</span>
+            <span class="text-emerald-300">Server sedang aktif di laptop ini{currentHostInfo?.event_name ? ` · ${currentHostInfo.event_name}` : ""}</span>
           {:else if selectedIpInfo?.status === "occupied"}
             <svg class="w-4 h-4 text-rose-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z" /></svg>
             <span class="text-rose-300">Port 8000 dipakai aplikasi lain</span>
@@ -336,16 +348,27 @@
           {/if}
         </div>
 
-        {#if selectedIpInfo?.status === "active_event"}
+        {#if !isOurServerRunning && selectedIpInfo?.status === "occupied"}
+          <p class="text-sm text-zinc-400 -mt-1">
+            Pilih alamat jaringan lain di bawah atau tutup aplikasi yang memakai port 8000.
+          </p>
+        {:else if !isOurServerRunning && selectedIpInfo?.status === "active_event"}
           <p class="text-sm text-zinc-400 -mt-1">
             Untuk ikut turnamen itu, pilih <span class="text-white font-semibold">Operator tambahan</span>.
+          </p>
+        {/if}
+
+        {#if serverError}
+          <p role="alert" class="text-sm text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-xl px-3 py-2">
+            {serverError}
           </p>
         {/if}
 
         <button
           type="button"
           onclick={() => handleStartHost()}
-          class="h-11 w-full bg-white text-black hover:bg-zinc-200 font-bold text-sm rounded-xl shadow-md transition active:scale-[0.99] cursor-pointer flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:ring-offset-2 focus-visible:ring-offset-[#181a20]"
+          disabled={isStartHostBlocked}
+          class="h-11 w-full bg-white text-black hover:bg-zinc-200 font-bold text-sm rounded-xl shadow-md transition active:scale-[0.99] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:ring-offset-2 focus-visible:ring-offset-[#181a20]"
         >
           {isOurServerRunning ? "Lanjutkan mengelola turnamen" : "Mulai sebagai komputer utama"}
           <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6" /></svg>
@@ -403,7 +426,10 @@
                     type="button"
                     role="radio"
                     aria-checked={selected}
-                    onclick={() => (selectedHostIp = item.ip)}
+                    onclick={() => {
+                      selectedHostIp = item.ip;
+                      serverError = null;
+                    }}
                     class="w-full text-left px-3 py-2.5 rounded-xl border transition flex items-center justify-between gap-2 text-sm cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 {selected
                       ? 'bg-white/[0.08] border-white/40'
                       : 'bg-[#14161b] hover:bg-white/[0.04] border-white/[0.06]'}"
@@ -438,14 +464,26 @@
 
       <!-- ============ Operator tambahan ============ -->
       <section aria-labelledby="role-client" class="rounded-2xl bg-[#181a20] border border-white/[0.1] p-5 flex flex-col gap-4 shadow-lg">
-        <div class="flex items-start gap-3">
-          <div class="w-11 h-11 rounded-xl bg-white/[0.06] border border-white/[0.1] flex items-center justify-center shrink-0" aria-hidden="true">
-            <svg class="w-6 h-6 text-zinc-200" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><rect x="4" y="5" width="16" height="11" rx="2" /><path stroke-linecap="round" d="M2 20h20" /></svg>
+        <div class="flex items-start justify-between gap-3">
+          <div class="flex items-start gap-3 min-w-0">
+            <div class="w-11 h-11 rounded-xl bg-white/[0.06] border border-white/[0.1] flex items-center justify-center shrink-0" aria-hidden="true">
+              <svg class="w-6 h-6 text-zinc-200" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><rect x="4" y="5" width="16" height="11" rx="2" /><path stroke-linecap="round" d="M2 20h20" /></svg>
+            </div>
+            <div class="min-w-0">
+              <h3 id="role-client" class="text-base font-bold text-white">Operator tambahan</h3>
+              <p class="text-sm text-zinc-400 mt-0.5">Gabung ke komputer utama</p>
+            </div>
           </div>
-          <div>
-            <h3 id="role-client" class="text-base font-bold text-white">Operator tambahan</h3>
-            <p class="text-sm text-zinc-400 mt-0.5">Gabung ke komputer utama</p>
-          </div>
+          <button
+            type="button"
+            onclick={refreshIpAvailability}
+            disabled={isCheckingIps}
+            class="h-8 px-2.5 rounded-lg text-xs font-semibold text-zinc-300 hover:text-white bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.1] transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+            title="Pindai ulang server aktif di jaringan lokal"
+          >
+            <svg class="w-3.5 h-3.5 {isCheckingIps ? 'animate-spin' : ''}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
+            <span>{isCheckingIps ? "Memindai…" : "Pindai ulang"}</span>
+          </button>
         </div>
 
         {#if detectedActiveEvent}

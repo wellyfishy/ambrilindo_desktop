@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
   import { invoke } from "$lib/api_client";
+  import { subscribeBracketUpdates } from "$lib/liveSync";
   import type { EnrichedAtletItem, UtusanItem, PerguruanItem, NomorTandingItem, PullResult } from "$lib/types";
   import FuzzySelect, { type SelectOption } from "./FuzzySelect.svelte";
 
@@ -9,12 +10,13 @@
     eventId: number;
     hostAddress: string;
     onShowToast?: (msg: string) => void;
-    /** Opens the roster already filtered to one contingent / perguruan. */
+    /** Opens the roster already filtered to one contingent / perguruan / category. */
     initialUtusanId?: number;
     initialPerguruanId?: number;
+    initialCategoryId?: number;
   }
 
-  let { viewType = 'roster', eventId, hostAddress, onShowToast, initialUtusanId, initialPerguruanId }: Props = $props();
+  let { viewType = 'roster', eventId, hostAddress, onShowToast, initialUtusanId, initialPerguruanId, initialCategoryId }: Props = $props();
 
   // Data State
   let athletes = $state<EnrichedAtletItem[]>([]);
@@ -32,16 +34,17 @@
   let selectedCategoryFilter = $state<string>("all");
   let selectedContingentFilter = $state<string>("all");
   let selectedPerguruanFilter = $state<string>("all");
-  let selectedStatusFilter = $state<'all' | 'tournament' | 'festival' | 'seed' | 'tanpa_nik'>('all');
+  let selectedStatusFilter = $state<'all' | 'tournament' | 'festival' | 'bob' | 'seed' | 'tanpa_nik'>('all');
 
   // Pagination State
   let currentPage = $state(1);
   let pageSize = $state(50);
 
-  // Apply a filter handed over by the channel (e.g. "N atlet ›" in Kontingen).
+  // Apply a filter handed over by the channel (e.g. "N atlet ›" in Kontingen / Perguruan / Nomor Tanding).
   $effect.pre(() => {
     selectedContingentFilter = initialUtusanId != null ? String(initialUtusanId) : "all";
     selectedPerguruanFilter = initialPerguruanId != null ? String(initialPerguruanId) : "all";
+    selectedCategoryFilter = initialCategoryId != null ? String(initialCategoryId) : "all";
     currentPage = 1;
   });
 
@@ -81,7 +84,10 @@
   let toastTimer: any = null;
 
   function showToast(msg: string) {
-    if (onShowToast) onShowToast(msg);
+    if (onShowToast) {
+      onShowToast(msg);
+      return;
+    }
     toastMsg = msg;
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
@@ -221,6 +227,7 @@
   let totalCount = $derived(athletes.length);
   let tournamentCount = $derived(athletes.filter((a) => !isFestival(a) && !a.is_bob).length);
   let festivalCount = $derived(athletes.filter((a) => isFestival(a)).length);
+  let bobCount = $derived(athletes.filter((a) => !!a.is_bob).length);
   let seedCount = $derived(athletes.filter((a) => a.is_priority).length);
   let missingNikCount = $derived(athletes.filter((a) => !a.nik || a.nik.trim() === "").length);
   // Events have no "uses NIK" setting, so infer it: if nobody has a NIK the event
@@ -228,11 +235,12 @@
   let eventUsesNik = $derived(missingNikCount < athletes.length);
 
   // Stat cards double as the status filter (one control instead of cards + pills).
-  type StatusKey = 'all' | 'tournament' | 'festival' | 'seed' | 'tanpa_nik';
+  type StatusKey = 'all' | 'tournament' | 'festival' | 'bob' | 'seed' | 'tanpa_nik';
   let statusTabs = $derived<{ key: StatusKey; label: string; count: number; warn?: boolean; star?: boolean }[]>([
     { key: 'all', label: 'Semua', count: totalCount },
     { key: 'tournament', label: 'Prestasi', count: tournamentCount },
     { key: 'festival', label: 'Festival', count: festivalCount },
+    ...(bobCount > 0 ? [{ key: 'bob' as const, label: 'BOB', count: bobCount }] : []),
     { key: 'seed', label: 'Seed', count: seedCount, star: true },
     ...(eventUsesNik
       ? [{ key: 'tanpa_nik' as const, label: 'Tanpa NIK', count: missingNikCount, warn: missingNikCount > 0 }]
@@ -242,6 +250,7 @@
   // Don't leave the list stuck on a filter whose card just disappeared.
   $effect(() => {
     if (!eventUsesNik && selectedStatusFilter === 'tanpa_nik') selectedStatusFilter = 'all';
+    if (bobCount === 0 && selectedStatusFilter === 'bob') selectedStatusFilter = 'all';
   });
 
   let hasActiveFilters = $derived(
@@ -260,8 +269,12 @@
     selectedStatusFilter = "all";
   }
 
-  function isKataAtlet(a: EnrichedAtletItem): boolean {
-    return (a.nomor_tanding_nama || "").toLowerCase().includes("kata");
+  function disciplineOfAtlet(a: EnrichedAtletItem): "Kata" | "Kumite" | null {
+    const lower = (a.nomor_tanding_nama || "").toLowerCase();
+    if (!lower) return null;
+    if (lower.includes("kata")) return "Kata";
+    if (lower.includes("kumite")) return "Kumite";
+    return null;
   }
 
   // --- Filtering ---
@@ -302,6 +315,8 @@
         if (isFestival(a) || a.is_bob) return false;
       } else if (selectedStatusFilter === 'festival') {
         if (!isFestival(a)) return false;
+      } else if (selectedStatusFilter === 'bob') {
+        if (!a.is_bob) return false;
       } else if (selectedStatusFilter === 'seed') {
         if (!a.is_priority) return false;
       } else if (selectedStatusFilter === 'tanpa_nik') {
@@ -313,33 +328,45 @@
   });
 
   // --- Pagination ---
-  let totalPages = $derived(Math.max(1, Math.ceil(filteredAthletes.length / pageSize)));
+  let totalPages = $derived(pageSize === -1 ? 1 : Math.max(1, Math.ceil(filteredAthletes.length / pageSize)));
   let paginatedAthletes = $derived.by(() => {
     if (pageSize === -1) return filteredAthletes;
-    const start = (currentPage - 1) * pageSize;
+    const safePage = Math.min(currentPage, totalPages);
+    const start = (safePage - 1) * pageSize;
     return filteredAthletes.slice(start, start + pageSize);
   });
 
   $effect(() => {
-    // Reset to page 1 whenever filters change
-    if (searchKeyword || selectedCategoryFilter || selectedContingentFilter || selectedPerguruanFilter || selectedStatusFilter) {
-      currentPage = 1;
-    }
+    // Track all filter dependencies unconditionally (avoid JS || short-circuit)
+    void searchKeyword;
+    void selectedCategoryFilter;
+    void selectedContingentFilter;
+    void selectedPerguruanFilter;
+    void selectedStatusFilter;
+    currentPage = 1;
+  });
+
+  $effect(() => {
+    if (currentPage > totalPages) currentPage = totalPages;
   });
 
   // --- CRUD Operations ---
   function openCreateModal() {
     isEditMode = false;
     formError = null;
+    // Respect currently active filter if user is working inside a filtered view; never default silently to index 0
+    const activeCatId = selectedCategoryFilter !== "all" ? Number(selectedCategoryFilter) || null : null;
+    const activeContId = selectedContingentFilter !== "all" ? Number(selectedContingentFilter) || null : null;
+    const activePergId = selectedPerguruanFilter !== "all" ? Number(selectedPerguruanFilter) || null : null;
     formInput = {
       nama_atlet: "",
       nik: "",
       kode_atlet: "",
       additional_code: "",
       is_priority: false,
-      perguruan_id: perguruans[0]?.id || null,
-      utusan_id: contingents[0]?.id || null,
-      nomor_tanding_id: categories[0]?.id || null,
+      perguruan_id: activePergId,
+      utusan_id: activeContId,
+      nomor_tanding_id: activeCatId,
     };
     athleteModalOpen = true;
   }
@@ -431,6 +458,8 @@
     }
   }
 
+  let unlistenTauri: (() => void) | null = null;
+
   $effect(() => {
     if (eventId) {
       loadData();
@@ -438,13 +467,40 @@
   });
 
   onMount(() => {
-    loadData();
+    const unsubBracket = subscribeBracketUpdates(() => {
+      loadData();
+    });
+    if (typeof window !== "undefined" && (window as any).__TAURI_INTERNALS__) {
+      import("@tauri-apps/api/event").then(({ listen }) => {
+        listen("master_data_updated", () => {
+          loadData();
+        }).then((unlisten) => {
+          unlistenTauri = unlisten;
+        });
+      });
+    }
+    return () => {
+      unsubBracket();
+      if (unlistenTauri) unlistenTauri();
+    };
   });
 
   onDestroy(() => {
     if (toastTimer) clearTimeout(toastTimer);
   });
 </script>
+
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key !== "Escape") return;
+    if (deleteModalOpen && !isDeleting) {
+      deleteModalOpen = false;
+      athleteToDelete = null;
+    } else if (athleteModalOpen && !isSaving) {
+      athleteModalOpen = false;
+    }
+  }}
+/>
 
 <div class="h-full flex flex-col p-6 select-none bg-[#14161b] text-zinc-200 overflow-hidden font-sans relative">
   <!-- Toast Alert Notification -->
@@ -490,7 +546,7 @@
   </div>
 
   <!-- Status: stat cards that are also the filter -->
-  <div class="grid grid-cols-2 sm:grid-cols-3 {statusTabs.length === 5 ? 'md:grid-cols-5' : 'md:grid-cols-4'} gap-2 my-4 shrink-0" role="radiogroup" aria-label="Filter status atlet">
+  <div class="grid grid-cols-2 sm:grid-cols-3 {statusTabs.length >= 6 ? 'md:grid-cols-6' : statusTabs.length === 5 ? 'md:grid-cols-5' : 'md:grid-cols-4'} gap-2 my-4 shrink-0" role="radiogroup" aria-label="Filter status atlet">
     {#each statusTabs as tab (tab.key)}
       {@const selected = selectedStatusFilter === tab.key}
       <button
@@ -629,7 +685,7 @@
                   <p class="mt-0.5 text-xs flex flex-wrap items-center gap-x-2">
                     {#if atlet.nik}
                       <span class="font-mono text-zinc-500 tabular-nums">NIK {atlet.nik}</span>
-                    {:else}
+                    {:else if eventUsesNik}
                       <span class="inline-flex items-center gap-1 text-amber-300">
                         <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z" /></svg>
                         NIK belum ada
@@ -647,7 +703,7 @@
                       <img src={logoMap[atlet.utusan_logo]} alt="" class="w-5 h-5 object-contain shrink-0 rounded bg-white/[0.04]" />
                     {/if}
                     <span class="text-zinc-100 truncate max-w-[220px]" title={atlet.utusan_nama}>
-                      {atlet.utusan_nama || "Kontingen #" + (atlet.utusan_id || "-")}
+                      {atlet.utusan_nama || (atlet.utusan_id ? `Kontingen #${atlet.utusan_id}` : "Tanpa kontingen")}
                     </span>
                   </div>
                   <p class="mt-0.5 text-xs text-zinc-500 truncate max-w-[240px]" title={atlet.perguruan_nama || ""}>
@@ -657,18 +713,25 @@
 
                 <!-- Nomor tanding -->
                 <td class="px-4 py-2.5 align-top">
-                  <p class="text-zinc-100 leading-snug">{atlet.nomor_tanding_nama || "Kategori #" + (atlet.nomor_tanding_id || "-")}</p>
-                  <p class="mt-0.5 text-xs text-zinc-500 flex items-center gap-1.5">
-                    <span>{isKataAtlet(atlet) ? "Kata" : "Kumite"}</span>
-                    <span aria-hidden="true">·</span>
-                    {#if isFestival(atlet)}
-                      <span class="text-amber-300/90">Festival</span>
-                    {:else if atlet.is_bob}
-                      <span class="px-1.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-semibold">BOB</span>
-                    {:else}
-                      <span>Prestasi</span>
-                    {/if}
-                  </p>
+                  {#if atlet.nomor_tanding_nama || atlet.nomor_tanding_id}
+                    {@const disc = disciplineOfAtlet(atlet)}
+                    <p class="text-zinc-100 leading-snug">{atlet.nomor_tanding_nama || `Kategori #${atlet.nomor_tanding_id}`}</p>
+                    <p class="mt-0.5 text-xs text-zinc-500 flex items-center gap-1.5">
+                      {#if disc}
+                        <span>{disc}</span>
+                        <span aria-hidden="true">·</span>
+                      {/if}
+                      {#if isFestival(atlet)}
+                        <span class="text-amber-300/90">Festival</span>
+                      {:else if atlet.is_bob}
+                        <span class="px-1.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-semibold">BOB</span>
+                      {:else}
+                        <span>Prestasi</span>
+                      {/if}
+                    </p>
+                  {:else}
+                    <p class="text-amber-300/90 text-xs font-medium leading-snug">Belum pilih kelas</p>
+                  {/if}
                 </td>
 
                 <!-- Seed toggle -->
@@ -765,8 +828,19 @@
 
 <!-- Modal: Tambah / Edit Data Atlet -->
 {#if athleteModalOpen}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 select-none">
-    <div class="bg-[#181a20] border border-white/10 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden flex flex-col animate-in zoom-in-95 duration-150">
+  <div
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 select-none"
+    role="presentation"
+    onclick={(e) => {
+      if (e.target === e.currentTarget && !isSaving) athleteModalOpen = false;
+    }}
+  >
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={isEditMode ? "Edit Data Atlet" : "Tambah Atlet Baru"}
+      class="bg-[#181a20] border border-white/10 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden flex flex-col animate-in zoom-in-95 duration-150"
+    >
       <!-- Modal Header -->
       <div class="px-6 py-4 bg-[#111215] border-b border-white/[0.08] flex items-center justify-between">
         <h3 class="text-sm font-bold text-white tracking-tight">
@@ -800,7 +874,7 @@
             type="text"
             bind:value={formInput.nama_atlet}
             placeholder="Contoh: AHMAD FADILLAH"
-            class="w-full bg-[#111215] text-xs font-semibold text-white uppercase px-3 py-2 rounded-xl border border-white/[0.1] focus:border-white outline-none transition-colors"
+            class="w-full bg-[#111215] text-xs font-semibold text-white uppercase px-3 py-2 rounded-xl border border-white/[0.1] focus:border-white outline-none transition-colors select-text"
           />
         </div>
 
@@ -813,7 +887,7 @@
               type="text"
               bind:value={formInput.nik}
               placeholder="3507..."
-              class="w-full bg-[#111215] text-xs font-mono text-zinc-200 px-3 py-2 rounded-xl border border-white/[0.1] focus:border-white outline-none transition-colors tabular-nums"
+              class="w-full bg-[#111215] text-xs font-mono text-zinc-200 px-3 py-2 rounded-xl border border-white/[0.1] focus:border-white outline-none transition-colors tabular-nums select-text"
             />
           </div>
           <div>
@@ -823,7 +897,7 @@
               type="text"
               bind:value={formInput.additional_code}
               placeholder="KTA-..."
-              class="w-full bg-[#111215] text-xs font-mono text-zinc-200 px-3 py-2 rounded-xl border border-white/[0.1] focus:border-white outline-none transition-colors"
+              class="w-full bg-[#111215] text-xs font-mono text-zinc-200 px-3 py-2 rounded-xl border border-white/[0.1] focus:border-white outline-none transition-colors select-text"
             />
           </div>
         </div>
@@ -906,8 +980,22 @@
 
 <!-- Modal: Konfirmasi Hapus Atlet Tunggal -->
 {#if deleteModalOpen && athleteToDelete}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 select-none">
-    <div class="bg-[#181a20] border border-white/10 rounded-2xl w-full max-w-sm shadow-2xl p-6 animate-in zoom-in-95 duration-150">
+  <div
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 select-none"
+    role="presentation"
+    onclick={(e) => {
+      if (e.target === e.currentTarget && !isDeleting) {
+        deleteModalOpen = false;
+        athleteToDelete = null;
+      }
+    }}
+  >
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Hapus Data Atlet"
+      class="bg-[#181a20] border border-white/10 rounded-2xl w-full max-w-sm shadow-2xl p-6 animate-in zoom-in-95 duration-150"
+    >
       <div class="flex items-center space-x-3">
         <div class="w-9 h-9 rounded-xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center text-rose-400 shrink-0">
           <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">

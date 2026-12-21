@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { onMount, onDestroy } from "svelte";
-  import { invoke, getConnectionConfig } from "$lib/api_client";
+  import { onMount, onDestroy, tick } from "svelte";
+  import { invoke, getConnectionConfig, withVenuePin } from "$lib/api_client";
   import type { EnrichedUtusanItem, ActiveChannel } from "$lib/types";
   import ContingentLogoBulkModal from "./ContingentLogoBulkModal.svelte";
   import PerguruanLogoPickerModal from "./PerguruanLogoPickerModal.svelte";
@@ -41,6 +41,7 @@
   let isEditMode = $state(false);
   let isSaving = $state(false);
   let formError = $state<string | null>(null);
+  let nameInputEl = $state<HTMLInputElement | null>(null);
 
   let formInput = $state<{
     id?: number | null;
@@ -62,7 +63,10 @@
   let toastTimer: any = null;
 
   function showToast(msg: string) {
-    if (onShowToast) onShowToast(msg);
+    if (onShowToast) {
+      onShowToast(msg);
+      return;
+    }
     toastMsg = msg;
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
@@ -93,18 +97,24 @@
     });
   });
 
-  let totalPages = $derived(Math.max(1, Math.ceil(filteredContingents.length / pageSize)));
+  let totalPages = $derived(pageSize === -1 ? 1 : Math.max(1, Math.ceil(filteredContingents.length / pageSize)));
   let paginatedContingents = $derived.by(() => {
     if (pageSize === -1) return filteredContingents;
-    const start = (currentPage - 1) * pageSize;
+    const safePage = Math.min(currentPage, totalPages);
+    const start = (safePage - 1) * pageSize;
     return filteredContingents.slice(start, start + pageSize);
   });
 
   $effect(() => {
-    // Reset to page 1 whenever filters change
-    if (searchKeyword || filterType || sortBy) {
-      currentPage = 1;
-    }
+    // Track all filter dependencies unconditionally (avoid JS || short-circuit)
+    void searchKeyword;
+    void filterType;
+    void sortBy;
+    currentPage = 1;
+  });
+
+  $effect(() => {
+    if (currentPage > totalPages) currentPage = totalPages;
   });
 
   let totalContingents = $derived(contingents.length);
@@ -162,7 +172,7 @@
   }
 
   // Add / Edit Modal
-  function openAddModal() {
+  async function openAddModal() {
     isEditMode = false;
     formError = null;
     formInput = {
@@ -173,6 +183,8 @@
       new_logo_name: null,
     };
     modalOpen = true;
+    await tick();
+    nameInputEl?.focus();
   }
 
   function openEditModal(item: EnrichedUtusanItem) {
@@ -218,7 +230,7 @@
     logoPickerOpen = false;
   }
 
-  async function handleSave() {
+  async function handleSave(keepOpen = false) {
     formError = null;
     const name = formInput.nama_utusan.trim().toUpperCase();
     if (!name) {
@@ -261,8 +273,20 @@
         showToast(`Kontingen "${name}" berhasil ditambahkan.`);
       }
 
-      modalOpen = false;
       await loadData();
+      if (keepOpen && !isEditMode) {
+        formInput = {
+          id: null,
+          nama_utusan: "",
+          logo: null,
+          new_logo_data: null,
+          new_logo_name: null,
+        };
+        await tick();
+        nameInputEl?.focus();
+      } else {
+        modalOpen = false;
+      }
     } catch (err: any) {
       console.error("Gagal menyimpan kontingen:", err);
       formError = typeof err === "string" ? err : err?.message || JSON.stringify(err);
@@ -306,8 +330,6 @@
   let wsClient: WebSocket | null = null;
 
   onMount(() => {
-    loadData();
-
     // Listen to Tauri events (Host/Solo mode)
     if (typeof window !== "undefined" && (window as any).__TAURI_INTERNALS__) {
       import("@tauri-apps/api/event").then(({ listen }) => {
@@ -324,8 +346,9 @@
     // Connect to LAN WebSocket for real-time sync across multi-laptop LAN
     try {
       const config = getConnectionConfig();
-      const host = config.hostUrl.replace(/^http:\/\//, "").replace(/^https:\/\//, "");
-      const wsUrl = `ws://${host}/ws/master-data/0`;
+      const proto = config.hostUrl.startsWith("https://") ? "wss://" : "ws://";
+      const host = config.hostUrl.replace(/^https?:\/\//, "").replace(/\/$/, "");
+      const wsUrl = withVenuePin(`${proto}${host}/ws/master-data/0`);
       wsClient = new WebSocket(wsUrl);
       wsClient.onmessage = (ev) => {
         try {
@@ -359,6 +382,19 @@
     { key: "no_logo", label: "Tanpa logo", count: noLogoCount, warn: noLogoCount > 0 },
   ]);
 </script>
+
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key !== "Escape") return;
+    if (logoPickerOpen) logoPickerOpen = false;
+    else if (deleteModalOpen && !isDeleting) {
+      deleteModalOpen = false;
+      itemToDelete = null;
+    } else if (modalOpen && !isSaving) {
+      modalOpen = false;
+    }
+  }}
+/>
 
 <div class="h-full flex flex-col p-6 select-none bg-[#14161b] text-zinc-200 overflow-hidden font-sans relative">
   <!-- Toast Notification -->
@@ -671,8 +707,26 @@
 {/if}
 
 {#if modalOpen}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 select-none">
-    <div class="bg-[#181a20] border border-white/10 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden flex flex-col animate-in zoom-in-95 duration-150">
+  <div
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 select-none"
+    role="presentation"
+    onclick={(e) => {
+      if (e.target === e.currentTarget && !isSaving) modalOpen = false;
+    }}
+  >
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={isEditMode ? "Edit Kontingen / Utusan" : "Tambah Kontingen Baru"}
+      class="bg-[#181a20] border border-white/10 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden flex flex-col animate-in zoom-in-95 duration-150"
+    >
+    <form
+      onsubmit={(e) => {
+        e.preventDefault();
+        handleSave(false);
+      }}
+      class="flex flex-col"
+    >
       <!-- Header -->
       <div class="px-6 py-4 bg-[#111215] border-b border-white/[0.08] flex items-center justify-between">
         <h3 class="text-sm font-bold text-white tracking-tight flex items-center space-x-2">
@@ -702,11 +756,12 @@
             Nama Kontingen / Utusan <span class="text-rose-400">*</span>
           </label>
           <input
+            bind:this={nameInputEl}
             id="nama_kontingen_input"
             type="text"
             bind:value={formInput.nama_utusan}
             placeholder="Contoh: KONTINGEN KOTA SURABAYA / DOJO SAMURAI"
-            class="w-full bg-[#111215] text-xs font-semibold text-white uppercase px-3 py-2.5 rounded-xl border border-white/[0.1] focus:border-white outline-none transition-colors"
+            class="w-full bg-[#111215] text-xs font-semibold text-white uppercase px-3 py-2.5 rounded-xl border border-white/[0.1] focus:border-white outline-none transition-colors select-text"
           />
         </div>
 
@@ -777,30 +832,56 @@
       </div>
 
       <!-- Footer -->
-      <div class="px-6 py-3.5 bg-[#111215] border-t border-white/[0.08] flex items-center justify-end space-x-2">
+      <div class="px-6 py-3.5 bg-[#111215] border-t border-white/[0.08] flex flex-wrap items-center justify-end gap-2">
         <button
+          type="button"
           onclick={() => (modalOpen = false)}
           disabled={isSaving}
           class="h-9 px-3.5 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl hover:bg-white/[0.08] hover:text-white transition-colors cursor-pointer"
         >
           Batal
         </button>
+        {#if !isEditMode}
+          <button
+            type="button"
+            onclick={() => handleSave(true)}
+            disabled={isSaving}
+            class="h-9 px-3.5 bg-white/[0.08] text-white border border-white/15 font-semibold text-xs rounded-xl hover:bg-white/[0.14] transition-colors disabled:opacity-50 cursor-pointer"
+          >
+            Simpan &amp; tambah lagi
+          </button>
+        {/if}
         <button
-          onclick={handleSave}
+          type="submit"
           disabled={isSaving}
           class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl transition-colors shadow-md active:scale-95 disabled:opacity-50 cursor-pointer"
         >
           {isSaving ? "Menyimpan..." : isEditMode ? "Simpan Perubahan" : "Simpan Kontingen"}
         </button>
       </div>
+    </form>
     </div>
   </div>
 {/if}
 
 <!-- Modal: Konfirmasi Hapus Kontingen -->
 {#if deleteModalOpen && itemToDelete}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 select-none">
-    <div class="bg-[#181a20] border border-white/10 rounded-2xl w-full max-w-sm shadow-2xl p-6 animate-in zoom-in-95 duration-150">
+  <div
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 select-none"
+    role="presentation"
+    onclick={(e) => {
+      if (e.target === e.currentTarget && !isDeleting) {
+        deleteModalOpen = false;
+        itemToDelete = null;
+      }
+    }}
+  >
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Hapus Kontingen"
+      class="bg-[#181a20] border border-white/10 rounded-2xl w-full max-w-sm shadow-2xl p-6 animate-in zoom-in-95 duration-150"
+    >
       <div class="flex items-center space-x-3">
         <div class="w-9 h-9 rounded-xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center text-rose-400 shrink-0">
           <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">

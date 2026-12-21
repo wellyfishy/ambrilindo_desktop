@@ -30,9 +30,11 @@
   let isFormOpen = $state(false);
   let editing = $state<WasitItem | null>(null);
   let form = $state({ nama: "", perguruanId: null as number | null, kabKota: "", lisensi: "", noLisensi: "", keterangan: "", isActive: true });
+  let pendingPhotoDataUrl = $state<string | null>(null);
   let formError = $state("");
   let isSaving = $state(false);
   let isPhotoSaving = $state(false);
+  let togglingActiveId = $state<number | null>(null);
 
   // Delete confirmation
   let toDelete = $state<WasitItem | null>(null);
@@ -112,7 +114,6 @@
   let inactiveCount = $derived(uniqueWasits.length - activeCount);
   let photoCount = $derived(uniqueWasits.filter((w) => w.foto).length);
   let noPhotoCount = $derived(uniqueWasits.length - photoCount);
-  let perguruanCount = $derived(new Set(uniqueWasits.map((w) => w.perguruan_id).filter(Boolean)).size);
 
   let perguruanFilterOptions = $derived<SelectOption[]>([
     { value: "all", label: "Semua perguruan" },
@@ -152,6 +153,7 @@
   function openCreate() {
     editing = null;
     form = { nama: "", perguruanId: null, kabKota: "", lisensi: "", noLisensi: "", keterangan: "", isActive: true };
+    pendingPhotoDataUrl = null;
     formError = "";
     isFormOpen = true;
   }
@@ -167,6 +169,7 @@
       keterangan: w.keterangan || "",
       isActive: w.is_active,
     };
+    pendingPhotoDataUrl = null;
     formError = "";
     isFormOpen = true;
   }
@@ -181,16 +184,25 @@
       event_id: eventId,
       nama_wasit: form.nama.trim().toUpperCase(),
       perguruan_id: form.perguruanId,
-      kab_kota: form.kabKota.trim() || null,
+      kab_kota: form.kabKota.trim() ? form.kabKota.trim().toUpperCase() : null,
       lisensi: form.lisensi.trim() || null,
       no_lisensi: form.noLisensi.trim() || null,
       is_active: form.isActive,
-      keterangan: form.keterangan.trim() || null,
+      keterangan: form.keterangan.trim() ? form.keterangan.trim().toUpperCase() : null,
     };
     isSaving = true;
+    formError = "";
     try {
-      await apiCall("save_wasit", { input: payload });
+      const savedId = await apiCall<number>("save_wasit", { input: payload });
+      if (!editing && pendingPhotoDataUrl && savedId > 0) {
+        try {
+          await apiCall<string>("save_wasit_photo", { wasitId: savedId, base64Data: pendingPhotoDataUrl });
+        } catch (photoErr: any) {
+          onShowToast?.("Wasit tersimpan, namun foto gagal diunggah: " + (photoErr?.message || photoErr));
+        }
+      }
       isFormOpen = false;
+      pendingPhotoDataUrl = null;
       onShowToast?.(editing ? "Data wasit diperbarui." : "Wasit baru ditambahkan.");
       await loadWasits();
     } catch (e: any) {
@@ -200,17 +212,49 @@
     }
   }
 
+  async function toggleWasitActive(w: WasitItem) {
+    if (togglingActiveId !== null) return;
+    togglingActiveId = w.id;
+    const nextActive = !w.is_active;
+    try {
+      await apiCall("save_wasit", {
+        input: {
+          id: w.id,
+          event_id: eventId,
+          nama_wasit: w.nama_wasit,
+          perguruan_id: w.perguruan_id,
+          kab_kota: w.kab_kota || null,
+          lisensi: w.lisensi || null,
+          no_lisensi: w.no_lisensi || null,
+          is_active: nextActive,
+          keterangan: w.keterangan || null,
+        } satisfies SaveWasitPayload,
+      });
+      wasits = wasits.map((item) => (item.id === w.id ? { ...item, is_active: nextActive } : item));
+      onShowToast?.(`${w.nama_wasit}: ${nextActive ? "Aktif" : "Non-aktif"}`);
+    } catch (e: any) {
+      onShowToast?.("Gagal mengubah status wasit: " + (e?.message || e));
+    } finally {
+      togglingActiveId = null;
+    }
+  }
+
   async function handlePhotoPick(file: File | undefined) {
-    if (!file || !editing) return;
+    if (!file) return;
     isPhotoSaving = true;
+    formError = "";
     try {
       const { dataUrl } = await photoToWebp(file);
-      const path = await apiCall<string>("save_wasit_photo", { wasitId: editing.id, base64Data: dataUrl });
-      editing = { ...editing, foto: path };
-      onShowToast?.("Foto wasit tersimpan.");
-      await loadWasits();
+      if (editing) {
+        const path = await apiCall<string>("save_wasit_photo", { wasitId: editing.id, base64Data: dataUrl });
+        editing = { ...editing, foto: path };
+        onShowToast?.("Foto wasit tersimpan.");
+        await loadWasits();
+      } else {
+        pendingPhotoDataUrl = dataUrl;
+      }
     } catch (e: any) {
-      formError = "Gagal menyimpan foto: " + (e?.message || e);
+      formError = "Gagal memproses foto: " + (e?.message || e);
     } finally {
       isPhotoSaving = false;
     }
@@ -231,9 +275,7 @@
     }
   }
 
-  const pill = (active: boolean, on: string) =>
-    `px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors border cursor-pointer ${active ? on + " shadow-xs font-bold" : "bg-[#181a20] text-zinc-400 border-white/[0.08] hover:border-white/20 hover:text-white"}`;
-  const inputCls = "w-full bg-[#111215] text-xs text-zinc-200 px-3 py-2 rounded-xl border border-white/[0.1] focus:border-white outline-none transition-colors placeholder-zinc-500";
+  const inputCls = "w-full bg-[#111215] text-xs text-zinc-200 px-3 py-2 rounded-xl border border-white/[0.1] focus:border-white outline-none transition-colors placeholder-zinc-500 select-text";
 
   // Stat cards double as the filter (replaces the separate metric cards + pills).
   let statusTabs = $derived<{ key: typeof statusFilter; label: string; count: number; warn?: boolean }[]>([
@@ -243,6 +285,14 @@
     { key: "tanpa_foto", label: "Tanpa foto", count: noPhotoCount, warn: noPhotoCount > 0 },
   ]);
 </script>
+
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key !== "Escape") return;
+    if (toDelete && !isDeleting) toDelete = null;
+    else if (isFormOpen && !isSaving) isFormOpen = false;
+  }}
+/>
 
 <div class="h-full flex flex-col p-6 select-none bg-[#14161b] text-zinc-200 overflow-hidden font-sans relative">
   <!-- Header -->
@@ -457,19 +507,26 @@
                   {/if}
                 </td>
 
-                <!-- Status (icon + text) -->
+                <!-- Status (1-click toggle Aktif / Non-aktif) -->
                 <td class="px-4 py-2">
-                  {#if w.is_active}
-                    <span class="inline-flex items-center gap-1.5 text-zinc-200">
+                  <button
+                    type="button"
+                    onclick={() => toggleWasitActive(w)}
+                    disabled={togglingActiveId === w.id}
+                    aria-pressed={w.is_active}
+                    title={w.is_active ? "Klik untuk menonaktifkan wasit ini" : "Klik untuk mengaktifkan wasit ini"}
+                    class="h-8 px-2.5 -ml-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 {w.is_active
+                      ? 'text-zinc-200 hover:bg-white/[0.07]'
+                      : 'text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.06]'}"
+                  >
+                    {#if w.is_active}
                       <svg class="w-4 h-4 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
-                      Aktif
-                    </span>
-                  {:else}
-                    <span class="inline-flex items-center gap-1.5 text-zinc-500">
+                      <span>Aktif</span>
+                    {:else}
                       <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="8" /><path stroke-linecap="round" d="M8 12h8" /></svg>
-                      Non-aktif
-                    </span>
-                  {/if}
+                      <span>Non-aktif</span>
+                    {/if}
+                  </button>
                 </td>
 
                 <!-- Actions -->
@@ -510,8 +567,19 @@
 
 <!-- Modal: Tambah / Edit Wasit -->
 {#if isFormOpen}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 select-none" role="dialog" aria-modal="true">
-    <div class="bg-[#181a20] border border-white/10 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden flex flex-col animate-in zoom-in-95 duration-150">
+  <div
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 select-none"
+    role="presentation"
+    onclick={(e) => {
+      if (e.target === e.currentTarget && !isSaving) isFormOpen = false;
+    }}
+  >
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={editing ? "Edit Data Wasit" : "Tambah Wasit Baru"}
+      class="bg-[#181a20] border border-white/10 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden flex flex-col animate-in zoom-in-95 duration-150"
+    >
       <div class="px-6 py-4 bg-[#111215] border-b border-white/[0.08] flex items-center justify-between">
         <h3 class="text-sm font-bold text-white tracking-tight">{editing ? "Edit Data Wasit" : "Tambah Wasit Baru"}</h3>
         <button type="button" onclick={() => (isFormOpen = false)} class="text-zinc-500 hover:text-white transition-colors cursor-pointer" aria-label="Tutup">✕</button>
@@ -522,15 +590,40 @@
           <div class="bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs px-3 py-2 rounded-xl">{formError}</div>
         {/if}
 
-        {#if editing}
-          <div class="flex items-center gap-3">
+        <div class="flex items-center gap-3">
+          {#if editing}
             <RefereeAvatar foto={editing.foto} nama={editing.nama_wasit} size={72} rounded="rounded-xl" />
+          {:else if pendingPhotoDataUrl}
+            <img src={pendingPhotoDataUrl} alt="Preview foto wasit" class="w-[72px] h-[72px] rounded-xl object-cover border border-white/10 shrink-0" />
+          {:else}
+            <RefereeAvatar foto={null} nama={form.nama || "W"} size={72} rounded="rounded-xl" />
+          {/if}
+          <div class="flex flex-wrap items-center gap-2">
             <label class="h-9 px-3.5 inline-flex items-center bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl cursor-pointer transition-colors">
-              {isPhotoSaving ? "Menyimpan…" : editing.foto ? "Ganti Foto" : "Unggah Foto"}
-              <input type="file" accept="image/*" class="hidden" disabled={isPhotoSaving} onchange={(e) => handlePhotoPick(e.currentTarget.files?.[0])} />
+              {isPhotoSaving ? "Memproses…" : editing?.foto || pendingPhotoDataUrl ? "Ganti Foto" : "Unggah Foto"}
+              <input
+                type="file"
+                accept="image/*"
+                class="hidden"
+                disabled={isPhotoSaving}
+                onchange={(e) => {
+                  const f = e.currentTarget.files?.[0];
+                  e.currentTarget.value = "";
+                  handlePhotoPick(f);
+                }}
+              />
             </label>
+            {#if !editing && pendingPhotoDataUrl}
+              <button
+                type="button"
+                onclick={() => (pendingPhotoDataUrl = null)}
+                class="h-9 px-3 text-xs font-semibold text-rose-400 hover:text-rose-300 cursor-pointer"
+              >
+                Hapus
+              </button>
+            {/if}
           </div>
-        {/if}
+        </div>
 
         <div>
           <label for="wasit-nama" class="block text-xs font-semibold text-zinc-300 mb-1.5">Nama Lengkap <span class="text-rose-400">*</span></label>
@@ -611,8 +704,19 @@
 
 <!-- Modal: Konfirmasi Hapus -->
 {#if toDelete}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 select-none" role="dialog" aria-modal="true">
-    <div class="bg-[#181a20] border border-white/10 rounded-2xl w-full max-w-sm shadow-2xl p-6 animate-in zoom-in-95 duration-150">
+  <div
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 select-none"
+    role="presentation"
+    onclick={(e) => {
+      if (e.target === e.currentTarget && !isDeleting) toDelete = null;
+    }}
+  >
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Hapus Data Wasit"
+      class="bg-[#181a20] border border-white/10 rounded-2xl w-full max-w-sm shadow-2xl p-6 animate-in zoom-in-95 duration-150"
+    >
       <div class="flex items-center space-x-3">
         <div class="w-9 h-9 rounded-xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center text-rose-400 shrink-0">
           <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">

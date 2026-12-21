@@ -2,8 +2,11 @@
   import { onMount } from "svelte";
   import { invoke } from "$lib/api_client";
   import type { DrawingCategoryInfo, DrawingSummary } from "$lib/types";
-  import BobDrawingModal from "$lib/components/BobDrawingModal.svelte";
   import LiveDrawingView from "$lib/components/LiveDrawingView.svelte";
+  import {
+    computeDefaultDrawingSelection,
+    filterActiveVrCategoryIds,
+  } from "$lib/bagan_helpers";
   import {
     sortForDrawing,
     drawingGroup,
@@ -18,18 +21,16 @@
     eventId: number;
     eventName?: string;
     onClose: () => void;
-    onComplete: () => void;
+    onComplete: (opts?: { focusCategoryId?: number; silentToast?: boolean }) => void;
+    onShowToast?: (msg: string) => void;
   }
 
-  let { eventId, eventName = "Event", onClose, onComplete }: Props = $props();
+  let { eventId, eventName = "Event", onClose, onComplete, onShowToast }: Props = $props();
 
   let categories = $state<DrawingCategoryInfo[]>([]);
   let isLoading = $state(true);
   let isExecuting = $state(false);
   let executionError = $state<string | null>(null);
-
-  // BOB Modal State
-  let showBobModal = $state(false);
 
   // Selections
   let selectedCategoryIds = $state<number[]>([]);
@@ -37,14 +38,16 @@
   let shuffleType = $state<"both" | "kontingen" | "perguruan">("both");
   let searchQuery = $state("");
 
-  // Delete all modal state
+  // Overwrite & delete confirmation modal state
+  let showOverwriteConfirm = $state(false);
   let showDeleteConfirm = $state(false);
   let confirmDeleteChecked = $state(false);
   let isDeleting = $state(false);
   let isCreatingRoundRobin = $state<number | null>(null);
 
-  // Result dialog
+  // Result dialog & focus target when user clicks "Tutup & Lihat Bagan"
   let summaryResult = $state<DrawingSummary | null>(null);
+  let lastDrawnCategoryId = $state<number | null>(null);
 
   // Drawing live: one category at a time with a visible shuffle, for coaches to watch.
   // Settings are remembered on this device.
@@ -113,8 +116,9 @@
       await invoke("delete_category_bagans", { eventId, categoryId: cat.id, force });
       deleteTarget = null;
       deleteResultsConfirmed = false;
-      await loadCategories();
-      onComplete();
+      await loadCategories(true);
+      onComplete({ silentToast: true });
+      onShowToast?.(`Bagan ${cat.nama_nomor_tanding} berhasil dihapus.`);
     } catch (err: any) {
       executionError = typeof err === "string" ? err : err.message || "Gagal menghapus bagan.";
     } finally {
@@ -128,10 +132,13 @@
     isCreatingRoundRobin = catId;
     executionError = null;
     try {
+      const cat = categories.find((c) => c.id === catId);
       await invoke("create_round_robin_bagan", { eventId, nomorTandingId: catId });
-      await loadCategories();
-      alert("Bagan Round-Robin berhasil dibuat!");
-      onComplete();
+      // Deselect this newly drawn Round-Robin category so it won't get overwritten if user runs batch draw next
+      selectedCategoryIds = selectedCategoryIds.filter((id) => id !== catId);
+      await loadCategories(true);
+      onComplete({ silentToast: true });
+      onShowToast?.(`Bagan Round-Robin${cat ? ` (${cat.nama_nomor_tanding})` : ""} berhasil dibuat!`);
     } catch (err: any) {
       executionError = typeof err === "string" ? err : err.message || "Gagal membuat bagan round-robin.";
     } finally {
@@ -139,18 +146,28 @@
     }
   }
 
-  async function loadCategories() {
+  async function loadCategories(preserveSelection = false) {
     isLoading = true;
     executionError = null;
     try {
       const data = await invoke<DrawingCategoryInfo[]>("get_drawing_eligible_categories", { eventId });
       categories = data;
 
-      // Default selection: select all unlocked categories that have athletes
-      selectedCategoryIds = data.filter((c) => c.athlete_count > 0 && !isLocked(c)).map((c) => c.id);
+      if (preserveSelection) {
+        // Keep only previously checked categories that are still eligible (have athletes, not locked)
+        const eligibleSet = new Set(
+          data.filter((c) => c.athlete_count > 0 && !isLocked(c)).map((c) => c.id)
+        );
+        selectedCategoryIds = selectedCategoryIds.filter((id) => eligibleSet.has(id));
+      } else {
+        // Default selection: ONLY unlocked categories that have athletes and have NOT been drawn yet
+        selectedCategoryIds = computeDefaultDrawingSelection(data);
+      }
 
       // Default VR: preserve existing has_vr state for Kumite
-      vrCategoryIds = data.filter((c) => c.is_kumite && c.has_vr).map((c) => c.id);
+      if (!preserveSelection) {
+        vrCategoryIds = data.filter((c) => c.is_kumite && c.has_vr).map((c) => c.id);
+      }
     } catch (err: any) {
       executionError = typeof err === "string" ? err : err.message || "Gagal memuat kategori drawing.";
     } finally {
@@ -170,14 +187,29 @@
     return categories.filter((c) => c.is_kumite && selectedCategoryIds.includes(c.id));
   });
 
+  // VR categories strictly scoped to the currently selected Kumite categories
+  let activeVrCategoryIds = $derived(
+    filterActiveVrCategoryIds(vrCategoryIds, selectedCategoryIds, categories)
+  );
+
+  // Selected categories that already have brackets (will be overwritten if drawn again)
+  let drawnSelectedCategories = $derived(
+    categories.filter((c) => selectedCategoryIds.includes(c.id) && c.bagan_count > 0 && !isLocked(c))
+  );
+
   /** A category that already played bouts is locked: redrawing would erase its results. */
   function isLocked(c: { finished_matches?: number }) {
     return (c.finished_matches ?? 0) > 0;
   }
 
+  function isUnselectable(c: DrawingCategoryInfo): boolean {
+    return isLocked(c) || c.athlete_count <= 0;
+  }
+
   function toggleCategory(id: number) {
     const cat = categories.find((c) => c.id === id);
-    if (cat && isLocked(cat) && !selectedCategoryIds.includes(id)) return;
+    if (!cat) return;
+    if (isUnselectable(cat) && !selectedCategoryIds.includes(id)) return;
     if (selectedCategoryIds.includes(id)) {
       selectedCategoryIds = selectedCategoryIds.filter((x) => x !== id);
     } else {
@@ -190,7 +222,7 @@
   }
 
   function selectUndrawnOnly() {
-    selectedCategoryIds = categories.filter((c) => c.athlete_count > 0 && c.bagan_count === 0 && !isLocked(c)).map((c) => c.id);
+    selectedCategoryIds = computeDefaultDrawingSelection(categories);
   }
 
   function clearCategorySelection() {
@@ -206,32 +238,43 @@
   }
 
   function selectAllKumiteVr() {
-    vrCategoryIds = kumiteSelected.map((c) => c.id);
+    const selectedKumiteIds = kumiteSelected.map((c) => c.id);
+    const merged = new Set([...vrCategoryIds, ...selectedKumiteIds]);
+    vrCategoryIds = [...merged];
   }
 
   function selectOfficialKumiteVr() {
     // Official classes: Kadet, Cadet, Junior, U-21, Under 21, Senior
-    vrCategoryIds = kumiteSelected
+    const selectedKumiteIds = new Set(kumiteSelected.map((c) => c.id));
+    const officialIds = kumiteSelected
       .filter((c) => /kadet|cadet|junior|u-?21|under|senior/i.test(c.nama_nomor_tanding))
       .map((c) => c.id);
+    vrCategoryIds = [...vrCategoryIds.filter((id) => !selectedKumiteIds.has(id)), ...officialIds];
   }
 
   function clearVr() {
-    vrCategoryIds = [];
+    const selectedKumiteIds = new Set(kumiteSelected.map((c) => c.id));
+    vrCategoryIds = vrCategoryIds.filter((id) => !selectedKumiteIds.has(id));
   }
 
-  async function handleExecuteDrawing() {
+  async function handleExecuteDrawing(bypassOverwriteConfirm = false) {
     const eligibleIds = selectedCategoryIds.filter((id) => {
       const cat = categories.find((c) => c.id === id);
-      return cat && !isLocked(cat);
+      return cat && cat.athlete_count > 0 && !isLocked(cat);
     });
     if (eligibleIds.length !== selectedCategoryIds.length) {
       selectedCategoryIds = eligibleIds;
     }
     if (eligibleIds.length === 0) {
-      executionError = "Pilih minimal satu nomor tanding yang belum terkunci untuk diundi.";
+      executionError = "Pilih minimal satu nomor tanding yang memiliki atlet dan belum terkunci untuk diundi.";
       return;
     }
+
+    if (!bypassOverwriteConfirm && drawnSelectedCategories.length > 0) {
+      showOverwriteConfirm = true;
+      return;
+    }
+    showOverwriteConfirm = false;
 
     if (live.enabled) {
       startLive(orderedSelection, 0);
@@ -242,12 +285,14 @@
     executionError = null;
 
     try {
+      const scopedVrIds = filterActiveVrCategoryIds(vrCategoryIds, eligibleIds, categories);
       const summary = await invoke<DrawingSummary>("execute_drawing_bagan", {
         eventId,
-        categoryIds: selectedCategoryIds,
+        categoryIds: eligibleIds,
         shuffleType,
-        vrCategoryIds,
+        vrCategoryIds: scopedVrIds,
       });
+      lastDrawnCategoryId = eligibleIds[0] ?? null;
       summaryResult = summary;
     } catch (err: any) {
       executionError = typeof err === "string" ? err : err.message || "Gagal melakukan drawing bagan.";
@@ -265,12 +310,32 @@
       showDeleteConfirm = false;
       confirmDeleteChecked = false;
       await loadCategories();
-      onComplete();
+      onComplete({ silentToast: true });
+      onShowToast?.("Seluruh bagan pertandingan berhasil dihapus.");
     } catch (err: any) {
       executionError = typeof err === "string" ? err : err.message || "Gagal menghapus seluruh bagan.";
     } finally {
       isDeleting = false;
     }
+  }
+
+  function handleWindowKeydown(e: KeyboardEvent) {
+    if (e.key !== "Escape") return;
+    if (showLive || isExecuting || isDeleting || isDeletingOne) return;
+    if (showOverwriteConfirm) {
+      showOverwriteConfirm = false;
+      return;
+    }
+    if (deleteTarget) {
+      deleteTarget = null;
+      return;
+    }
+    if (showDeleteConfirm) {
+      showDeleteConfirm = false;
+      confirmDeleteChecked = false;
+      return;
+    }
+    onClose();
   }
 
   onMount(() => {
@@ -279,15 +344,28 @@
   });
 </script>
 
-<div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm select-none font-sans">
-  <div class="bg-[#14161b] border border-white/[0.08] w-full max-w-4xl max-h-[92vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden text-zinc-200">
+<svelte:window onkeydown={handleWindowKeydown} />
+
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm select-none font-sans"
+  onmousedown={(e) => {
+    if (e.target === e.currentTarget && !isExecuting && !isDeleting && !showLive) onClose();
+  }}
+>
+  <div
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="drawing-modal-title"
+    class="bg-[#14161b] border border-white/[0.08] w-full max-w-4xl max-h-[92vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden text-zinc-200"
+  >
     
     <!-- Modal Header -->
     <div class="px-6 py-4 border-b border-white/[0.08] flex items-center justify-between shrink-0 bg-[#181a20]">
       <div>
         <div class="flex items-center space-x-2.5">
           <span class="w-2 h-2 rounded-full bg-amber-400"></span>
-          <h2 class="text-sm font-black tracking-wider uppercase text-white font-mono">
+          <h2 id="drawing-modal-title" class="text-sm font-black tracking-wider uppercase text-white font-mono">
             DRAWING BAGAN OTOMATIS
           </h2>
         </div>
@@ -367,13 +445,14 @@
         <div class="pt-4 flex items-center space-x-3">
           <button
             onclick={() => {
+              const focusCategoryId = lastDrawnCategoryId ?? undefined;
               summaryResult = null;
-              onComplete();
+              onComplete({ focusCategoryId });
               onClose();
             }}
-            class="px-6 py-2 bg-white text-black font-semibold text-xs rounded-xl hover:bg-zinc-200 transition font-mono"
+            class="px-6 py-2 bg-white text-black font-semibold text-xs rounded-xl hover:bg-zinc-200 transition font-mono cursor-pointer"
           >
-            TUTUP & LIHAT BAGAN
+            TUTUP &amp; LIHAT BAGAN
           </button>
         </div>
       </div>
@@ -436,22 +515,27 @@
             {:else if filteredCategories.length === 0}
               <div class="py-8 text-center text-xs text-zinc-500">Tidak ada nomor tanding ditemukan.</div>
             {:else}
-              {#each filteredCategories as cat}
+              {#each filteredCategories as cat (cat.id)}
                 {@const isSelected = selectedCategoryIds.includes(cat.id)}
+                {@const disabledRow = isUnselectable(cat)}
                 <div
                   role="button"
-                  tabindex="0"
+                  tabindex={disabledRow ? -1 : 0}
                   onclick={() => toggleCategory(cat.id)}
                   onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleCategory(cat.id); } }}
-                  aria-disabled={isLocked(cat)}
-                  title={isLocked(cat) ? `Sudah ${cat.finished_matches} partai selesai. Hapus bagannya dulu bila memang ingin diundi ulang.` : undefined}
-                  class="w-full flex items-center justify-between p-2.5 rounded-xl border transition text-left {isLocked(cat) ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'} {isSelected ? 'bg-white/[0.04] border-white/20' : 'bg-[#181a20]/40 border-white/[0.04] hover:border-white/[0.08]'}"
+                  aria-disabled={disabledRow}
+                  title={isLocked(cat)
+                    ? `Sudah ${cat.finished_matches} partai selesai. Hapus bagannya dulu bila memang ingin diundi ulang.`
+                    : cat.athlete_count <= 0
+                      ? "Belum ada atlet terdaftar pada nomor tanding ini."
+                      : undefined}
+                  class="w-full flex items-center justify-between p-2.5 rounded-xl border transition text-left {disabledRow ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'} {isSelected ? 'bg-white/[0.04] border-white/20' : 'bg-[#181a20]/40 border-white/[0.04] hover:border-white/[0.08]'}"
                 >
                   <div class="flex items-center space-x-3 truncate">
                     <input
                       type="checkbox"
                       checked={isSelected}
-                      disabled={isLocked(cat)}
+                      disabled={disabledRow}
                       class="w-4 h-4 rounded bg-[#181a20] border-white/20 text-blue-500 focus:ring-0 cursor-pointer pointer-events-none disabled:opacity-50"
                     />
                     <div class="truncate">
@@ -549,7 +633,7 @@
                   2. VIDEO REVIEW (VR) KUMITE
                 </span>
                 <span class="text-[10px] text-zinc-500 font-mono">
-                  ({vrCategoryIds.length} Aktif)
+                  ({activeVrCategoryIds.length} Aktif)
                 </span>
               </div>
               <p class="text-[11px] text-zinc-400 mt-0.5 font-normal">
@@ -628,7 +712,7 @@
               <div>
                 <div class="flex items-center gap-1.5 flex-wrap">
                   <span class="text-xs font-bold text-white block">Kontingen &amp; Perguruan</span>
-                  <span class="px-1.5 py-0.2 rounded text-[9px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                  <span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
                     REKOMENDASI
                   </span>
                 </div>
@@ -772,23 +856,11 @@
           <!-- Delete All Brackets Button -->
           <button
             type="button"
-            onclick={() => showDeleteConfirm = true}
+            onclick={() => (showDeleteConfirm = true)}
             disabled={isExecuting || isDeleting}
-            class="px-3.5 py-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 rounded-xl text-xs font-medium font-mono transition disabled:opacity-50"
+            class="px-3.5 py-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 rounded-xl text-xs font-medium font-mono transition disabled:opacity-50 cursor-pointer"
           >
             HAPUS SEMUA BAGAN
-          </button>
-
-          <!-- Create BOB Bracket Button -->
-          <button
-            type="button"
-            onclick={() => (showBobModal = true)}
-            disabled={isExecuting || isDeleting}
-            class="px-3.5 py-1.5 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 rounded-xl text-xs font-bold font-mono transition flex items-center space-x-1.5 active:scale-95"
-            title="Himpun para juara 1 (peraih emas) ke dalam bagan Best of the Best (BOB)"
-          >
-            <span>🏆</span>
-            <span>BAGAN BOB</span>
           </button>
         </div>
 
@@ -797,16 +869,16 @@
             type="button"
             onclick={onClose}
             disabled={isExecuting || isDeleting}
-            class="px-4 py-2 bg-white/[0.04] hover:bg-white/[0.08] text-xs font-medium text-zinc-300 border border-white/[0.08] rounded-xl transition disabled:opacity-50 font-mono"
+            class="px-4 py-2 bg-white/[0.04] hover:bg-white/[0.08] text-xs font-medium text-zinc-300 border border-white/[0.08] rounded-xl transition disabled:opacity-50 font-mono cursor-pointer"
           >
             Batal
           </button>
 
           <button
             type="button"
-            onclick={handleExecuteDrawing}
+            onclick={() => handleExecuteDrawing(false)}
             disabled={isExecuting || isDeleting || selectedCategoryIds.length === 0}
-            class="px-5 py-2 bg-amber-500 hover:bg-amber-400 text-black font-bold text-xs rounded-xl transition disabled:opacity-40 flex items-center space-x-2 font-mono shadow-md"
+            class="px-5 py-2 bg-amber-500 hover:bg-amber-400 text-black font-bold text-xs rounded-xl transition disabled:opacity-40 flex items-center space-x-2 font-mono shadow-md cursor-pointer"
           >
             {#if isExecuting}
               <svg class="animate-spin h-3.5 w-3.5 text-black" fill="none" viewBox="0 0 24 24">
@@ -924,6 +996,53 @@
   </div>
 {/if}
 
+{#if showOverwriteConfirm}
+  <div class="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs font-sans">
+    <div
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="overwrite-confirm-title"
+      class="bg-[#181a20] border border-amber-500/35 rounded-2xl p-6 shadow-2xl w-full max-w-md text-zinc-200 space-y-4"
+    >
+      <div class="flex items-center space-x-3 text-amber-400">
+        <svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+        </svg>
+        <h3 id="overwrite-confirm-title" class="text-sm font-black uppercase tracking-wider font-mono text-white">
+          Timpa {drawnSelectedCategories.length} Bagan Lama?
+        </h3>
+      </div>
+
+      <p class="text-xs text-zinc-300 leading-relaxed">
+        Sebanyak <strong class="text-white">{drawnSelectedCategories.length} nomor tanding</strong> yang dipilih sudah memiliki bagan. Mengundi ulang akan mengganti susunan bagan lamanya:
+      </p>
+
+      <ul class="max-h-36 overflow-y-auto rounded-xl bg-[#111216] border border-white/[0.08] p-2.5 space-y-1 text-[11px] font-mono text-amber-200 scrollbar-thin">
+        {#each drawnSelectedCategories as cat (cat.id)}
+          <li class="truncate">• {cat.nama_nomor_tanding}</li>
+        {/each}
+      </ul>
+
+      <div class="flex items-center justify-end gap-2 pt-1">
+        <button
+          type="button"
+          onclick={() => (showOverwriteConfirm = false)}
+          class="h-9 px-3.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl transition cursor-pointer"
+        >
+          Batal
+        </button>
+        <button
+          type="button"
+          onclick={() => handleExecuteDrawing(true)}
+          class="h-9 px-4 bg-amber-500 hover:bg-amber-400 text-black font-bold text-xs rounded-xl shadow-md transition cursor-pointer"
+        >
+          Ya, Undi Ulang &amp; Timpa
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
 {#if showLive}
   <LiveDrawingView
     {eventId}
@@ -931,28 +1050,23 @@
     categories={liveCategories}
     startIndex={liveStartIndex}
     {shuffleType}
-    {vrCategoryIds}
+    vrCategoryIds={activeVrCategoryIds}
     shuffleMs={Number(live.shuffleMs) || 20}
     durationMs={Number.isFinite(Number(live.durationSec)) ? Number(live.durationSec) * 1000 : 5000}
     autoNext={!!live.autoNext}
-    onFinish={(summary) => {
+    onFinish={(summary, opts) => {
       showLive = false;
       savedProgress = loadLiveProgress(eventId);
-      if (summary.categories_processed > 0) summaryResult = summary;
-      loadCategories();
+      if (opts?.openBagan && opts?.lastCategoryId) {
+        onComplete({ focusCategoryId: opts.lastCategoryId });
+        onClose();
+        return;
+      }
+      if (summary.categories_processed > 0) {
+        lastDrawnCategoryId = opts?.lastCategoryId ?? liveCategories[0]?.id ?? null;
+        summaryResult = summary;
+      }
+      loadCategories(true);
     }}
   />
 {/if}
-
-<!-- Best of Best (BOB) Drawing Modal -->
-<BobDrawingModal
-  {eventId}
-  isOpen={showBobModal}
-  onClose={() => (showBobModal = false)}
-  onSuccess={(result) => {
-    showBobModal = false;
-    alert(`Bagan Best of the Best (BOB) '${result.nama_bob}' berhasil dibuat dengan ${result.athlete_count} juara!`);
-    onComplete();
-    onClose();
-  }}
-/>

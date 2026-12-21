@@ -5,8 +5,8 @@ export interface ActiveChannel {
   id: number | string;
   name: string;
   subtitle?: string;
-  /** Pre-applied filter when opening the Atlet channel from Kontingen/Perguruan. */
-  filter?: { utusanId?: number; perguruanId?: number };
+  /** Pre-applied filter when opening the Atlet channel from Kontingen/Perguruan/Nomor Tanding. */
+  filter?: { utusanId?: number; perguruanId?: number; categoryId?: number };
 }
 
 export interface NetworkInterfaceInfo {

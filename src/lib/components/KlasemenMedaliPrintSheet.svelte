@@ -225,6 +225,15 @@
     </table>
   </div>
 
+  <!-- Screen-only page break cue: Kontingen and Perguruan print on 2 separate A4 pages -->
+  <div class="no-print my-6 flex items-center gap-3 text-[10px] font-mono font-bold uppercase tracking-wider text-slate-400 select-none">
+    <span class="flex-1 border-t-2 border-dashed border-slate-300"></span>
+    <span class="px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-300 text-slate-500">
+      Batas Halaman Cetak · Halaman Berikutnya (A4 Portrait)
+    </span>
+    <span class="flex-1 border-t-2 border-dashed border-slate-300"></span>
+  </div>
+
   <!-- ================= LEMBAR 2: KLASEMEN PERGURUAN ================= -->
   <div class="print-page-sheet">
     <table class="w-full table-fixed border-collapse border-none">

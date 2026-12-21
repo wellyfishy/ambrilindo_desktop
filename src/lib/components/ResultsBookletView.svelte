@@ -1,10 +1,10 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { apiCall, getConnectionConfig } from "$lib/api_client";
   import type { BaganDaysResult } from "$lib/types";
   import type {
     BracketGroup,
     ResultsBookletData,
-    ResultsBookletSignatory,
     TatamiBookletCategory,
     DetailBaganItem,
     TimetableEditorData,
@@ -19,6 +19,13 @@
   import BracketPaperPage from "$lib/components/BracketPaperPage.svelte";
   import { computePodium, deriveBracketMeta, isFestivalName, winnersToPodium } from "$lib/bracket_layout";
   import { formatTanggalIndonesia, loadCoverSettings, resolveCoverText, signatureOf, type CoverSettings } from "$lib/cover_settings";
+  import {
+    buildBookletJumpItems,
+    computeBookletPreviewScale,
+    widestVisibleSheetPx,
+    type BookletJumpItem,
+    type BookletZoomMode,
+  } from "$lib/bookletPreview";
 
   interface Props {
     eventId: number;
@@ -130,21 +137,40 @@
   // Print Mode & In-App View Filter state
   let printMode = $state<"combined" | "portrait" | "landscape">("combined");
   let viewFilter = $state<"all" | "portrait" | "landscape">("all");
-  let zoomLevel = $state<"100" | "85" | "fit">("100");
+  let zoomLevel = $state<BookletZoomMode>("fit");
+  let canvasEl = $state<HTMLDivElement | null>(null);
+  let canvasWidth = $state<number>(0);
   let isJumpMenuOpen = $state(false);
   let isExportingPdf = $state(false);
   let exportSuccessMessage = $state<string | null>(null);
   let exportErrorMessage = $state<string | null>(null);
 
-  // Editable local overrides for sign-off & header
+  // Roster Bagan has no portrait recap pages: always keep viewFilter on "all" in that mode.
+  $effect(() => {
+    if (mode === "roster_bagan" && viewFilter !== "all") {
+      viewFilter = "all";
+    }
+  });
+
+  // Measure the preview scroll canvas so "Fit" scales physical mm sheets cleanly without clipping.
+  $effect(() => {
+    const el = canvasEl;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const measure = () => {
+      canvasWidth = el.clientWidth;
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
+
+  // Event metadata overrides for header & covers
   let editableOrganisasi = $state("FEDERASI OLAHRAGA KARATE-DO INDONESIA KALIMANTAN TIMUR");
   let editableEventName = $state("");
   let editableTempat = $state("");
   let editableTanggal = $state("");
   let editableKota = $state("");
-  let editableNomorSurat = $state("");
-  let editableCatatanSanksi = $state("");
-  let editableSignatories = $state<ResultsBookletSignatory[]>([]);
 
   // Cover: settings come from the #cetak channel when embedded there; otherwise the
   // ones saved for this event (or the defaults) are used.
@@ -235,9 +261,6 @@ $effect(() => {
       editableTempat = res.event_info.tempat;
       editableTanggal = res.event_info.tanggal;
       editableKota = res.event_info.kota;
-      editableNomorSurat = res.berita_acara.nomor_surat;
-      editableCatatanSanksi = res.berita_acara.catatan_sanksi;
-      editableSignatories = JSON.parse(JSON.stringify(res.signatories));
 
       // Resolve event logo, contingent logos, perguruan logos, category winners logos, and bracket match logos
       const allLogos: string[] = [];
@@ -547,8 +570,9 @@ ${inlinedCss}
       margin: 0 !important;
       padding: 0 !important;
     }
-    /* Nothing follows the last bracket page: a forced break there spills a blank sheet. */
-    .booklet-section-landscape > .booklet-page-landscape:last-of-type {
+    /* Nothing follows the last page of the active section: a forced break there spills a blank sheet. */
+    .booklet-section-landscape > .booklet-page-landscape:last-of-type,
+    .is-printing-portrait .booklet-section-portrait > .booklet-page:last-of-type {
       break-after: auto !important;
       page-break-after: auto !important;
     }
@@ -639,16 +663,63 @@ ${inlinedCss}
     }
   }
 
-  function scrollToSection(id: string) {
-    const el = document.getElementById(id);
-    if (el) {
-      el.scrollIntoView({ behavior: "smooth" });
+  async function scrollToTarget(target: BookletJumpItem) {
+    isJumpMenuOpen = false;
+    if (mode === "hasil" && viewFilter !== "all" && viewFilter !== target.section) {
+      viewFilter = "all";
+      await tick();
+    }
+    const el = document.getElementById(target.id);
+    if (!el) return;
+    if (canvasEl) {
+      const canvasRect = canvasEl.getBoundingClientRect();
+      const targetRect = el.getBoundingClientRect();
+      const nextTop = Math.max(0, canvasEl.scrollTop + (targetRect.top - canvasRect.top) - 16);
+      canvasEl.scrollTo({ top: nextTop, behavior: "smooth" });
+    } else {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
     }
   }
 
   // Filtered brackets that actually have matches
   let activeBrackets = $derived(
     lampiranItems.filter((i) => i.kind === "bracket").map((i) => (i as { b: TatamiBookletCategory }).b)
+  );
+
+  let widestSheetPx = $derived(
+    widestVisibleSheetPx({
+      mode,
+      viewFilter,
+      coverEnabled: cover.enabled,
+      penutupEnabled: mode === "hasil" && cover.penutupEnabled,
+    })
+  );
+
+  let previewScale = $derived(
+    computeBookletPreviewScale({
+      canvasWidthPx: canvasWidth,
+      zoomMode: zoomLevel,
+      widestSheetPx,
+      horizontalPaddingPx: 52,
+    })
+  );
+
+  let jumpItems = $derived(
+    buildBookletJumpItems({
+      mode,
+      coverEnabled: cover.enabled,
+      penutupEnabled: cover.penutupEnabled,
+      hasRoster: !!(timetable && rosterHasDays),
+      lampiran: lampiranItems.map((item) =>
+        item.kind === "cover"
+          ? { kind: "cover", key: item.key, title: groupTitle(item.group) }
+          : {
+              kind: "bracket",
+              id: `page-bagan-${item.b.bagan_id ?? item.b.category_id}`,
+              label: `${item.b.bagan_kode ? `(${item.b.bagan_kode}) ` : ""}${item.b.bagan_nama || item.b.category_name}`,
+            }
+      ),
+    })
   );
 </script>
 
@@ -695,19 +766,19 @@ ${inlinedCss}
     <!-- Left: Identity, Title & Jump Menu -->
     <div class="flex items-center space-x-3 min-w-0">
       <div class="w-8 h-8 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-400 font-black font-mono text-xs flex items-center justify-center shrink-0">
-        BA
+        {mode === "roster_bagan" ? "RB" : "BH"}
       </div>
       <div class="min-w-0">
         <div class="flex items-center space-x-2">
           <span class="text-xs font-black text-white tracking-tight uppercase truncate">
-            {mode === "roster_bagan" ? `Roster Bagan${selectedGroup ? ` • ${groupTitle(selectedGroup)}` : ""}` : "Buku Hasil & Berita Acara Resmi"}
+            {mode === "roster_bagan" ? `Roster Bagan${selectedGroup ? ` • ${groupTitle(selectedGroup)}` : ""}` : "Buku Hasil Turnamen"}
           </span>
           <span class="text-[10px] font-mono px-1.5 py-0.2 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20">
             OFFICIAL
           </span>
         </div>
         <p class="text-[11px] text-zinc-400 truncate">
-          {editableEventName || 'Memuat event...'} • {editableKota}
+          {[editableEventName || "Memuat event...", editableKota?.trim()].filter(Boolean).join(" • ")}
         </p>
       </div>
 
@@ -724,53 +795,43 @@ ${inlinedCss}
         </button>
 
         {#if isJumpMenuOpen}
+          <button
+            type="button"
+            class="fixed inset-0 z-40 cursor-default bg-transparent"
+            onclick={() => (isJumpMenuOpen = false)}
+            aria-label="Tutup menu lompat halaman"
+            tabindex="-1"
+          ></button>
           <div
-            class="absolute left-0 mt-1 w-64 bg-[#181a22] border border-white/[0.12] rounded-xl shadow-2xl py-1 z-50 text-xs text-zinc-200 divide-y divide-white/[0.06]"
+            class="absolute left-0 mt-1.5 w-80 max-w-[calc(100vw-24px)] max-h-[380px] overflow-y-auto bg-[#181a22] border border-white/[0.14] rounded-xl shadow-2xl py-1.5 z-50 text-xs text-zinc-200 divide-y divide-white/[0.06]"
           >
             <div class="py-1">
-              <button
-                type="button"
-                onclick={() => { scrollToSection('page-cover'); isJumpMenuOpen = false; }}
-                class="w-full text-left px-3 py-1.5 hover:bg-white/[0.08] flex items-center justify-between cursor-pointer"
-              >
-                <span>Halaman 1: Sampul Depan Resmi</span>
-                <span class="text-[9px] font-mono text-amber-400/80">PORTRAIT</span>
-              </button>
-              <button
-                type="button"
-                onclick={() => { scrollToSection('page-klasemen'); isJumpMenuOpen = false; }}
-                class="w-full text-left px-3 py-1.5 hover:bg-white/[0.08] flex items-center justify-between cursor-pointer"
-              >
-                <span>Halaman 2: Rekapitulasi Medali</span>
-                <span class="text-[9px] font-mono text-amber-400/80">PORTRAIT</span>
-              </button>
-              <button
-                type="button"
-                onclick={() => { scrollToSection('page-daftar-juara'); isJumpMenuOpen = false; }}
-                class="w-full text-left px-3 py-1.5 hover:bg-white/[0.08] flex items-center justify-between cursor-pointer"
-              >
-                <span>Halaman 3: Rekapan Podium Juara</span>
-                <span class="text-[9px] font-mono text-amber-400/80">PORTRAIT</span>
-              </button>
-              <button
-                type="button"
-                onclick={() => { scrollToSection('page-back-cover'); isJumpMenuOpen = false; }}
-                class="w-full text-left px-3 py-1.5 hover:bg-white/[0.08] flex items-center justify-between cursor-pointer"
-              >
-                <span>Halaman 4: Sampul Penutup</span>
-                <span class="text-[9px] font-mono text-amber-400/80">16:9</span>
-              </button>
-            </div>
-            {#if activeBrackets.length > 0}
-              <div class="py-1">
+              {#each jumpItems.filter((i) => !i.isBracket) as item (item.id)}
                 <button
                   type="button"
-                  onclick={() => { scrollToSection('page-bagan-' + activeBrackets[0].category_id); isJumpMenuOpen = false; }}
-                  class="w-full text-left px-3 py-1.5 hover:bg-white/[0.08] flex items-center justify-between cursor-pointer text-sky-300 font-semibold"
+                  onclick={() => scrollToTarget(item)}
+                  class="w-full text-left px-3 py-1.5 hover:bg-white/[0.08] flex items-center justify-between gap-2 cursor-pointer"
                 >
-                  <span>Lampiran Bagan ({activeBrackets.length} Kategori)</span>
-                  <span class="text-[9px] font-mono text-sky-400">LANDSCAPE</span>
+                  <span class="truncate">{item.label}</span>
+                  <span class="text-[9px] font-mono shrink-0 {item.badge === 'LANDSCAPE' ? 'text-sky-400' : 'text-amber-400/90'}">{item.badge}</span>
                 </button>
+              {/each}
+            </div>
+            {#if jumpItems.some((i) => i.isBracket)}
+              <div class="py-1">
+                <div class="px-3 py-1 text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500">
+                  Lampiran Bagan ({activeBrackets.length} Kategori)
+                </div>
+                {#each jumpItems.filter((i) => i.isBracket) as item (item.id)}
+                  <button
+                    type="button"
+                    onclick={() => scrollToTarget(item)}
+                    class="w-full text-left px-3 py-1.5 hover:bg-white/[0.08] flex items-center justify-between gap-2 cursor-pointer {item.id.startsWith('page-g-') ? 'text-sky-300 font-bold' : 'text-zinc-300'}"
+                  >
+                    <span class="truncate">{item.label}</span>
+                    <span class="text-[9px] font-mono text-sky-400/80 shrink-0">{item.badge}</span>
+                  </button>
+                {/each}
               </div>
             {/if}
           </div>
@@ -780,61 +841,69 @@ ${inlinedCss}
 
     <!-- Center: View Filter Tabs & Zoom Controls -->
     <div class="flex items-center space-x-2">
-      <!-- Section Filters -->
-      <div class="flex items-center bg-[#181a22] p-1 rounded-xl border border-white/[0.08] text-xs">
-        <button
-          type="button"
-          onclick={() => (viewFilter = "all")}
-          class="px-3 py-1 rounded-lg font-bold transition cursor-pointer {viewFilter === 'all' ? 'bg-white text-slate-950 shadow-sm' : 'text-zinc-400 hover:text-white hover:bg-white/[0.06]'}"
-          title="Tampilkan seluruh lembar gabungan (Portrait + Landscape berurutan)"
-        >
-          📖 Semua Lembar (Gabungan)
-        </button>
-        <button
-          type="button"
-          onclick={() => (viewFilter = "portrait")}
-          class="px-2.5 py-1 rounded-lg font-bold transition flex items-center space-x-1.5 cursor-pointer {viewFilter === 'portrait' ? 'bg-amber-500 text-slate-950 shadow-sm' : 'text-zinc-400 hover:text-amber-300 hover:bg-white/[0.06]'}"
-          title="Tampilkan hanya lembar dokumen berita acara resmi (A4 Portrait)"
-        >
-          <span>📄</span>
-          <span>Dokumen (Portrait)</span>
-        </button>
-        <button
-          type="button"
-          onclick={() => (viewFilter = "landscape")}
-          class="px-2.5 py-1 rounded-lg font-bold transition flex items-center space-x-1.5 cursor-pointer {viewFilter === 'landscape' ? 'bg-sky-500 text-white shadow-sm' : 'text-zinc-400 hover:text-sky-300 hover:bg-white/[0.06]'}"
-          title="Tampilkan hanya lembar lampiran bagan pertandingan (A4 Landscape)"
-        >
-          <span>🌿</span>
-          <span>Bagan (Landscape)</span>
-        </button>
-      </div>
+      <!-- Section Filters (only relevant for Buku Hasil which mixes Portrait and Landscape) -->
+      {#if mode === "hasil"}
+        <div class="flex items-center bg-[#181a22] p-1 rounded-xl border border-white/[0.08] text-xs">
+          <button
+            type="button"
+            onclick={() => (viewFilter = "all")}
+            class="px-2.5 py-1 rounded-lg font-bold transition cursor-pointer {viewFilter === 'all' ? 'bg-white text-slate-950 shadow-sm' : 'text-zinc-400 hover:text-white hover:bg-white/[0.06]'}"
+            title="Tampilkan seluruh lembar gabungan (Portrait + Landscape berurutan)"
+          >
+            Semua
+          </button>
+          <button
+            type="button"
+            onclick={() => (viewFilter = "portrait")}
+            class="px-2.5 py-1 rounded-lg font-bold transition cursor-pointer {viewFilter === 'portrait' ? 'bg-amber-500 text-slate-950 shadow-sm' : 'text-zinc-400 hover:text-amber-300 hover:bg-white/[0.06]'}"
+            title="Tampilkan hanya lembar dokumen hasil (A4 Portrait & Sampul)"
+          >
+            Portrait
+          </button>
+          <button
+            type="button"
+            onclick={() => (viewFilter = "landscape")}
+            class="px-2.5 py-1 rounded-lg font-bold transition cursor-pointer {viewFilter === 'landscape' ? 'bg-sky-500 text-white shadow-sm' : 'text-zinc-400 hover:text-sky-300 hover:bg-white/[0.06]'}"
+            title="Tampilkan hanya lembar lampiran bagan pertandingan (A4 Landscape)"
+          >
+            Landscape
+          </button>
+        </div>
+      {/if}
 
       <!-- Zoom Level Selector -->
       <div class="flex items-center bg-[#181a22] p-1 rounded-xl border border-white/[0.08] text-[11px] font-mono text-zinc-400">
         <button
           type="button"
-          onclick={() => (zoomLevel = "100")}
-          class="px-2 py-0.5 rounded font-bold transition cursor-pointer {zoomLevel === '100' ? 'bg-white/[0.15] text-white' : 'hover:text-white'}"
-          title="Ukuran Asli 100%"
+          onclick={() => (zoomLevel = "fit")}
+          class="px-2 py-0.5 rounded font-bold transition cursor-pointer {zoomLevel === 'fit' ? 'bg-white/[0.15] text-white' : 'hover:text-white'}"
+          title="Sesuaikan otomatis ke lebar layar preview tanpa terpotong"
         >
-          100%
+          {zoomLevel === "fit" && previewScale < 0.995 ? `Fit (${Math.round(previewScale * 100)}%)` : "Fit"}
+        </button>
+        <button
+          type="button"
+          onclick={() => (zoomLevel = "75")}
+          class="px-2 py-0.5 rounded font-bold transition cursor-pointer {zoomLevel === '75' ? 'bg-white/[0.15] text-white' : 'hover:text-white'}"
+          title="Skala 75%"
+        >
+          75%
         </button>
         <button
           type="button"
           onclick={() => (zoomLevel = "85")}
           class="px-2 py-0.5 rounded font-bold transition cursor-pointer {zoomLevel === '85' ? 'bg-white/[0.15] text-white' : 'hover:text-white'}"
-          title="Skala Nyaman 85%"
+          title="Skala 85%"
         >
           85%
         </button>
         <button
           type="button"
-          onclick={() => (zoomLevel = "fit")}
-          class="px-2 py-0.5 rounded font-bold transition cursor-pointer {zoomLevel === 'fit' ? 'bg-white/[0.15] text-white' : 'hover:text-white'}"
-          title="Sesuaikan Lebar Layar (Fit Width)"
+          onclick={() => (zoomLevel = "100")}
+          class="px-2 py-0.5 rounded font-bold transition cursor-pointer {zoomLevel === '100' ? 'bg-white/[0.15] text-white' : 'hover:text-white'}"
+          title="Ukuran Asli 100% (1:1 mm cetak)"
         >
-          Fit
+          100%
         </button>
       </div>
     </div>
@@ -898,14 +967,19 @@ ${inlinedCss}
 
 
   <!-- ================= IN-APP DOCUMENT WORKSPACE CANVAS ================= -->
-  <div class="flex-1 overflow-y-auto p-4 sm:p-8 bg-[#0b0d13] print:bg-white print:p-0 select-text">
+  <div
+    bind:this={canvasEl}
+    class="flex-1 overflow-auto p-4 sm:p-6 bg-[#0b0d13] print:bg-white print:p-0 select-text"
+  >
     {#if isLoading}
       <div class="min-h-[500px] flex flex-col items-center justify-center text-zinc-400">
         <svg class="w-10 h-10 text-amber-500 animate-spin mb-3" fill="none" viewBox="0 0 24 24">
           <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
           <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
         </svg>
-        <p class="text-xs font-mono tracking-wider uppercase text-zinc-300">Memuat Dokumen Buku Hasil & Berita Acara...</p>
+        <p class="text-xs font-mono tracking-wider uppercase text-zinc-300">
+          {mode === "roster_bagan" ? "Memuat Dokumen Roster Bagan..." : "Memuat Dokumen Buku Hasil Turnamen..."}
+        </p>
       </div>
     {:else if errorMessage}
       <div class="max-w-md mx-auto my-12 bg-red-950/40 border border-red-500/30 p-6 rounded-2xl text-center">
@@ -920,11 +994,14 @@ ${inlinedCss}
         </button>
       </div>
     {:else if bookletData}
-      <div class="booklet-zoom-wrapper transition-transform duration-200 {zoomLevel === 'fit' ? 'w-full' : ''}" style="{zoomLevel === '85' ? 'transform: scale(0.85); transform-origin: top center;' : ''}">
+      <div
+        class="booklet-zoom-wrapper mx-auto"
+        style="width: {widestSheetPx}px; zoom: {previewScale};"
+      >
       <main class="booklet-workspace-container mx-auto">
 
         <!-- ========================================================================= -->
-        <!-- SEKSI 1: DOKUMEN RESMI BERITA ACARA (A4 PORTRAIT SHEET SIMULATION) -->
+        <!-- SEKSI 1: DOKUMEN BUKU HASIL (SAMPUL, MEDALI, DAFTAR JUARA, SAMPUL PENUTUP) -->
         <!-- ========================================================================= -->
         {#if viewFilter === "all" || viewFilter === "portrait"}
           <div class="booklet-section-portrait">
@@ -973,7 +1050,7 @@ ${inlinedCss}
                   totalBronze={bookletData.total_bronze}
                   grandTotal={bookletData.grand_total}
                   eventName={editableEventName}
-                  subTitle="{editableTempat} • {editableTanggal}"
+                  subTitle={[editableTempat?.trim(), editableTanggal?.trim()].filter(Boolean).join(" • ")}
                   pageLabelKontingen="Halaman 2 • Rekapitulasi Medali Kontingen"
                   pageLabelPerguruan="Halaman 2B • Rekapitulasi Medali Perguruan"
                   {logoMap}
@@ -1002,6 +1079,31 @@ ${inlinedCss}
                 />
               </div>
             </section>
+
+            <!-- ================= HALAMAN 4: SAMPUL PENUTUP (sebelum Lampiran Resmi) ================= -->
+            {#if cover.penutupEnabled}
+              <section id="page-back-cover" class="booklet-page booklet-page-cover">
+                <div class="no-print max-w-[297mm] mx-auto mb-2 flex items-center justify-between px-1 text-[11px] font-mono text-zinc-400">
+                  <span class="inline-flex items-center px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20 font-bold">
+                    SAMPUL 16:9 (297 × 167 mm)
+                  </span>
+                  <span class="text-zinc-500">Halaman 4 • Sampul Penutup</span>
+                </div>
+                <div class="paper-sheet paper-sheet-cover">
+                  <ResultCoverSheet
+                    federasi={coverText.federasi}
+                    badge={coverText.badge}
+                    judul={coverText.penutupJudul}
+                    namaEvent={coverText.namaEvent}
+                    tempat={coverText.penutupPesan}
+                    tanggal={coverText.tanggal}
+                    showSupportedBy={cover.showSupportedBy}
+                    logoUrl={coverLogoUrl}
+                    backgroundUrl={cover.customBackground}
+                  />
+                </div>
+              </section>
+            {/if}
             {/if}
 
           </div>
@@ -1092,7 +1194,7 @@ ${inlinedCss}
                 {@const bIdx = activeBrackets.indexOf(bCat)}
                 {@const bName = bCat.bagan_nama || bCat.category_name}
                 {@const bMeta = deriveBracketMeta(bName, bCat.bagan_pool)}
-                <section id="page-bagan-{bCat.category_id}" class="booklet-page booklet-page-landscape">
+                <section id="page-bagan-{bCat.bagan_id ?? bCat.category_id}" class="booklet-page booklet-page-landscape">
                   <div class="no-print max-w-[297mm] mx-auto mb-2 flex items-center justify-between px-1 text-[11px] font-mono text-zinc-400">
                     <span class="inline-flex items-center space-x-1.5 px-2 py-0.5 rounded bg-sky-500/10 text-sky-300 border border-sky-500/20 font-bold">
                       <span>🌿</span> <span>A4 LANDSCAPE (297 × 210 mm)</span>
@@ -1123,31 +1225,6 @@ ${inlinedCss}
               {/each}
             {/if}
           </div>
-        {/if}
-
-        <!-- ================= SAMPUL PENUTUP (at the very end of the booklet) ================= -->
-        {#if cover.penutupEnabled && mode === "hasil" && (viewFilter === "all" || viewFilter === "portrait")}
-          <section id="page-back-cover" class="booklet-page booklet-page-cover" style="break-after: auto; page-break-after: auto;">
-            <div class="no-print max-w-[297mm] mx-auto mb-2 flex items-center justify-between px-1 text-[11px] font-mono text-zinc-400">
-              <span class="inline-flex items-center px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20 font-bold">
-                SAMPUL 16:9 (297 × 167 mm)
-              </span>
-              <span class="text-zinc-500">Sampul penutup</span>
-            </div>
-            <div class="paper-sheet paper-sheet-cover">
-              <ResultCoverSheet
-                federasi={coverText.federasi}
-                badge={coverText.badge}
-                judul={coverText.penutupJudul}
-                namaEvent={coverText.namaEvent}
-                tempat={coverText.penutupPesan}
-                tanggal={coverText.tanggal}
-                showSupportedBy={cover.showSupportedBy}
-                logoUrl={coverLogoUrl}
-                backgroundUrl={cover.customBackground}
-              />
-            </div>
-          </section>
         {/if}
 
       </main>
@@ -1217,33 +1294,6 @@ ${inlinedCss}
   .paper-sheet-portrait {
     width: 210mm;
     min-height: 297mm;
-    max-width: 100%;
-    margin-left: auto;
-    margin-right: auto;
-    margin-bottom: 2.5rem;
-    background-color: #ffffff;
-    color: #0f172a;
-    padding: 10mm;
-    border-radius: 2px;
-    box-shadow: 0 12px 30px -4px rgba(0, 0, 0, 0.45);
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-  }
-
-  .paper-sheet-cover {
-    width: 297mm;
-    max-width: 100%;
-    margin-left: auto;
-    margin-right: auto;
-    margin-bottom: 2.5rem;
-    box-shadow: 0 12px 30px -4px rgba(0, 0, 0, 0.45);
-  }
-
-  .paper-sheet-landscape {
-    width: 297mm;
-    min-height: 210mm;
-    max-width: 100%;
     margin-left: auto;
     margin-right: auto;
     margin-bottom: 2.5rem;
@@ -1255,6 +1305,31 @@ ${inlinedCss}
     display: flex;
     flex-direction: column;
     justify-content: space-between;
+  }
+
+  .paper-sheet-cover {
+    width: 297mm;
+    margin-left: auto;
+    margin-right: auto;
+    margin-bottom: 2.5rem;
+    box-shadow: 0 12px 30px -4px rgba(0, 0, 0, 0.45);
+  }
+
+  .paper-sheet-landscape {
+    width: 297mm;
+    min-height: 210mm;
+    margin-left: auto;
+    margin-right: auto;
+    margin-bottom: 2.5rem;
+    background-color: #ffffff;
+    color: #0f172a;
+    padding: 8mm;
+    border-radius: 2px;
+    box-shadow: 0 12px 30px -4px rgba(0, 0, 0, 0.45);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
   }
 
   /* ==========================================================================
@@ -1282,7 +1357,9 @@ ${inlinedCss}
     }
 
     .booklet-zoom-wrapper {
+      zoom: 1 !important;
       transform: none !important;
+      width: auto !important;
     }
 
     .booklet-workspace-container {
@@ -1372,8 +1449,9 @@ ${inlinedCss}
       page-break-after: auto !important;
     }
 
-    /* Nothing follows the last bracket page: a forced break there spills a blank sheet. */
-    .booklet-section-landscape > .booklet-page-landscape:last-of-type {
+    /* Nothing follows the last page of the active section: a forced break there spills a blank sheet. */
+    .booklet-section-landscape > .booklet-page-landscape:last-of-type,
+    .is-printing-portrait .booklet-section-portrait > .booklet-page:last-of-type {
       break-after: auto !important;
       page-break-after: auto !important;
     }

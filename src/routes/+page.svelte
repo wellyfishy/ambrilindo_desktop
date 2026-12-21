@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { invoke, isHostReachable, setConnectionConfig, withHostParam } from "$lib/api_client";
+  import { invoke, isHostReachable, setConnectionConfig, venueFetch, withHostParam } from "$lib/api_client";
   import { venueFromAlamat } from "$lib/venue";
+  import { formatTanggalIndonesia, loadCoverSettings } from "$lib/cover_settings";
   import { initLiveSync, subscribeBracketUpdates, subscribeLiveSync } from "$lib/liveSync";
 
   import type {
@@ -43,6 +44,7 @@
   import DrawingBaganModal from "$lib/components/DrawingBaganModal.svelte";
   import ManualDrawingModal from "$lib/components/ManualDrawingModal.svelte";
   import DrawingFestivalModal from "$lib/components/DrawingFestivalModal.svelte";
+  import BobDrawingModal from "$lib/components/BobDrawingModal.svelte";
   import VenueWebPortal from "$lib/components/VenueWebPortal.svelte";
   import LicensePanel from "$lib/components/LicensePanel.svelte";
   import { hasModule, loadLicense, watchLicense, lockedMessage, openLicensePanel } from "$lib/license.svelte";
@@ -151,12 +153,37 @@
   let drawingModal = $state(false);
   let manualDrawingModal = $state(false);
   let drawingFestivalModal = $state(false);
+  let bobDrawingModal = $state(false);
 
-  async function handleDrawingFestivalComplete() {
+  function openBaganById(targetId: number, fallbackName?: string) {
+    const found = bagans.find((b) => b.id === targetId);
+    const code = found?.kode || String(targetId).padStart(3, "0");
+    handleSelectChannel({
+      type: "bagan",
+      id: targetId,
+      name: found?.nama_bagan || fallbackName || `bagan-${targetId}`,
+      subtitle: `Bagan [${code}]`,
+    });
+  }
+
+  function focusDrawnBagan(opts?: { focusCategoryId?: number; focusBaganId?: number }) {
+    if (opts?.focusBaganId) {
+      openBaganById(opts.focusBaganId);
+      return;
+    }
+    if (opts?.focusCategoryId) {
+      const ofCategory = bagans.filter((b) => b.nomor_tanding_id === opts.focusCategoryId);
+      const target = ofCategory.find((b) => b.pool === 0) ?? ofCategory[0];
+      if (target) openBaganById(target.id, target.nama_bagan || undefined);
+    }
+  }
+
+  async function handleDrawingFestivalComplete(opts?: { focusCategoryId?: number }) {
     drawingFestivalModal = false;
     if (selectedEventId) {
       await selectEvent(selectedEventId);
     }
+    focusDrawnBagan(opts);
     showToast("Drawing bagan festival berhasil disimpan!");
   }
 
@@ -178,7 +205,7 @@
   }
 
   /** Drawing is a licensed module: open the license panel instead when it is locked. */
-  async function openDrawing(kind: "bagan" | "festival") {
+  async function openDrawing(kind: "bagan" | "festival" | "bob") {
     if (!hasModule("drawing")) await loadLicense();
     if (!hasModule("drawing")) {
       showToast(lockedMessage("drawing"));
@@ -186,32 +213,26 @@
       return;
     }
     if (kind === "bagan") drawingModal = true;
-    else drawingFestivalModal = true;
+    else if (kind === "festival") drawingFestivalModal = true;
+    else bobDrawingModal = true;
   }
 
   /** Manual drawing saved: reload the event and open the new bagan. */
   async function handleManualDrawingSaved(summary: DrawingSummary, category: DrawingCategoryInfo) {
     manualDrawingModal = false;
     if (selectedEventId) await selectEvent(selectedEventId);
-    // Drawn in pools: open the Final (pool 0), else the category's only bagan.
-    const ofCategory = bagans.filter((b) => b.nomor_tanding_id === category.id);
-    const bagan = ofCategory.find((b) => b.pool === 0) ?? ofCategory[0];
-    if (bagan) {
-      handleSelectChannel({
-        type: "bagan",
-        id: bagan.id,
-        name: bagan.nama_bagan || `bagan-${bagan.id}`,
-        subtitle: `Bagan [${bagan.kode || String(bagan.id).padStart(3, "0")}]`,
-      });
-    }
+    focusDrawnBagan({ focusCategoryId: category.id });
     showToast(`Bagan ${category.nama_nomor_tanding} disimpan (${summary.total_matches} partai).`);
   }
 
-  async function handleDrawingComplete() {
+  async function handleDrawingComplete(opts?: { focusCategoryId?: number; focusBaganId?: number; silentToast?: boolean }) {
     if (selectedEventId) {
       await selectEvent(selectedEventId);
     }
-    showToast("Drawing bagan turnamen berhasil disimpan!");
+    focusDrawnBagan(opts);
+    if (!opts?.silentToast) {
+      showToast("Drawing bagan turnamen berhasil disimpan!");
+    }
   }
 
   // --- Data Loading & Mode Handlers ---
@@ -285,8 +306,8 @@
   async function loadEventDetailsRemote(remoteUrl: string, eventId: number) {
     try {
       const [tRes, bRes] = await Promise.all([
-        fetch(`${remoteUrl}/api/tatamis/${eventId}`),
-        fetch(`${remoteUrl}/api/bagans/${eventId}`),
+        venueFetch(`${remoteUrl}/api/tatamis/${eventId}`),
+        venueFetch(`${remoteUrl}/api/bagans/${eventId}`),
       ]);
       if (tRes.ok) {
         const tJson = await tRes.json();
@@ -442,19 +463,20 @@
   async function handleCreateEvent(
     nama: string,
     kode?: string,
-    options?: { isDemo: boolean; preset: DemoEventPreset }
-  ) {
+    options?: { isDemo: boolean; preset: DemoEventPreset; initialTatamis?: number }
+  ): Promise<string | void> {
     isCreatingEvent = true;
     try {
       let newEv: EventItem;
       let toastMessage: string;
+      const normalizedKode = kode ? kode.trim().toUpperCase() : null;
 
       if (options?.isDemo) {
         const res = await invoke<CreateDemoEventResult>("create_demo_event", {
           namaEvent: nama,
           nama_event: nama,
-          kodeEvent: kode || null,
-          kode_event: kode || null,
+          kodeEvent: normalizedKode,
+          kode_event: normalizedKode,
           preset: options.preset,
         });
         newEv = res.event;
@@ -463,9 +485,20 @@
       } else {
         newEv = await invoke<EventItem>("create_event", {
           namaEvent: nama,
-          kodeEvent: kode || null,
+          kodeEvent: normalizedKode,
         });
-        toastMessage = `Event "${newEv.nama_event}" berhasil dibuat!`;
+        const requestedTatamis = Math.max(0, Math.min(12, Math.floor(options?.initialTatamis ?? 0)));
+        let createdTatamis = 0;
+        for (let t = 1; t <= requestedTatamis; t++) {
+          try {
+            await invoke("create_tatami", { eventId: newEv.id, tatamiNumber: t });
+            createdTatamis++;
+          } catch (tErr) {
+            console.warn(`Gagal membuat Tatami ${t} awal:`, tErr);
+          }
+        }
+        const tatamiPart = createdTatamis > 0 ? ` (${createdTatamis} tatami)` : "";
+        toastMessage = `Event "${newEv.nama_event}" berhasil dibuat${tatamiPart}!`;
       }
 
       if (databaseSummary) {
@@ -478,7 +511,8 @@
       addEventModal = false;
       showToast(toastMessage);
     } catch (err: any) {
-      showToast("Gagal menambahkan event: " + err);
+      const msg = typeof err === "string" ? err : err?.message || "Gagal menambahkan event.";
+      return msg;
     } finally {
       isCreatingEvent = false;
     }
@@ -497,7 +531,7 @@
     summary_juara: "Juara umum",
     cetak: "Cetak",
     sync: "Sinkronisasi web",
-    master: "Data master",
+    master: "Cadangan & Reset",
     festival: "Roster festival",
   };
 
@@ -568,8 +602,15 @@
 
   onMount(async () => {
     isBrowserClient = typeof window !== "undefined" && !(window as any).__TAURI_INTERNALS__;
+    // Browser devices opening the root URL only use VenueWebPortal; skip desktop host startup,
+    // DB auto-mount, and desktop session toast notifications.
+    if (isBrowserClient) {
+      isSessionLoaded = true;
+      return;
+    }
+
     initLiveSync(hostUrl);
-    if (!isBrowserClient) void watchLicense();
+    void watchLicense();
     try {
       networkInfo = await invoke<NetworkInfo>("get_network_info");
     } catch (_) {}
@@ -721,9 +762,10 @@
     };
   });
 
-  // Venue printed on brackets: the Kop Surat "Alamat venue" (set in the Cetak channel).
-  // Reloaded whenever a bagan is opened, so an edit in Cetak shows up right away.
+  // Venue & date printed on brackets: the Kop Surat "Alamat venue" + Jadwal dates / Cetak cover override.
+  // Reloaded whenever a bagan is opened, so an edit in Cetak or Jadwal shows up right away.
   let eventVenue = $state("");
+  let eventDate = $state("");
   $effect(() => {
     const eventId = selectedEventId;
     if (!eventId || activeChannel.type !== "bagan") return;
@@ -732,6 +774,27 @@
         if (eventId === selectedEventId) eventVenue = venueFromAlamat(kop?.alamat);
       })
       .catch(() => {});
+
+    const coverOverride = loadCoverSettings(eventId).tanggal?.trim();
+    if (coverOverride) {
+      eventDate = coverOverride;
+    } else {
+      invoke<{ days?: { tanggal?: string | null }[] }>("get_timetable_editor_data", { eventId })
+        .then((tt) => {
+          if (eventId !== selectedEventId) return;
+          const dates = (tt?.days || [])
+            .map((d) => (d.tanggal || "").trim())
+            .filter(Boolean);
+          if (dates.length === 0) {
+            eventDate = "";
+          } else if (dates.length === 1 || dates[0] === dates[dates.length - 1]) {
+            eventDate = formatTanggalIndonesia(dates[0]);
+          } else {
+            eventDate = formatTanggalIndonesia(`${dates[0]} s.d ${dates[dates.length - 1]}`);
+          }
+        })
+        .catch(() => {});
+    }
   });
 
   // Brackets drawn, deleted or edited on another laptop: refresh this event's bracket list.
@@ -821,6 +884,7 @@
       onOpenQrModal={() => (qrModal = true)}
       onOpenDrawingModal={() => openDrawing("bagan")}
       onOpenManualDrawing={() => (manualDrawingModal = true)}
+      onOpenBobModal={() => openDrawing("bob")}
       onOpenDrawingFestivalModal={() => openDrawing("festival")}
       onFestivalFormatChanged={async (format) => {
         if (format === "bagan" && activeChannel.type === "festival") activeChannel = { ...DEFAULT_CHANNEL };
@@ -861,12 +925,16 @@
             baganId={typeof activeChannel.id === "number" ? activeChannel.id : (bagans[0]?.id || 1)}
             baganName={activeChannel.name}
             baganInfo={bagans.find((b) => b.id === (typeof activeChannel.id === "number" ? activeChannel.id : (bagans[0]?.id || 1)))}
+            allBagans={bagans}
             eventName={activeEvent?.nama_event || ""}
             {eventVenue}
+            {eventDate}
             hostUrl={hostUrl}
             {tatamis}
             {activeRole}
             onBaganUpdated={() => selectedEventId && selectEvent(selectedEventId)}
+            onSelectBagan={(id, name) => openBaganById(id, name)}
+            onShowToast={showToast}
           />
         {:else if activeChannel.type === "sync"}
           <!-- Web Sync Monitor View -->
@@ -902,6 +970,7 @@
             onShowToast={showToast}
             initialUtusanId={activeChannel.filter?.utusanId}
             initialPerguruanId={activeChannel.filter?.perguruanId}
+            initialCategoryId={activeChannel.filter?.categoryId}
           />
         {:else if activeChannel.type === "master"}
           <!-- Tournament Data Master & Reset Control View -->
@@ -926,6 +995,7 @@
             eventId={selectedEventId || 1}
             eventName={activeEvent?.nama_event || ""}
             hostAddress={hostUrl}
+            onOpenBobModal={() => openDrawing("bob")}
           />
         {:else if activeChannel.type === "nomor_tanding"}
           <!-- Nomor Tanding (Competition Categories & Division Management) -->
@@ -935,6 +1005,7 @@
             hostAddress={hostUrl}
             onNavigate={(channel) => handleSelectChannel(channel)}
             onOpenDrawingModal={() => openDrawing("bagan")}
+            onOpenDrawingFestivalModal={() => openDrawing("festival")}
             onShowToast={showToast}
           />
         {:else if activeChannel.type === "timetable"}
@@ -1018,6 +1089,7 @@
       eventName={activeEvent?.nama_event || 'Event'}
       onClose={() => (drawingModal = false)}
       onComplete={handleDrawingComplete}
+      onShowToast={showToast}
     />
   {/if}
 
@@ -1027,6 +1099,20 @@
       eventName={activeEvent?.nama_event || 'Event'}
       onClose={() => (drawingFestivalModal = false)}
       onComplete={handleDrawingFestivalComplete}
+      onShowToast={showToast}
+    />
+  {/if}
+
+  {#if selectedEventId}
+    <BobDrawingModal
+      eventId={selectedEventId}
+      isOpen={bobDrawingModal}
+      onClose={() => (bobDrawingModal = false)}
+      onSuccess={async (result) => {
+        bobDrawingModal = false;
+        await handleDrawingComplete({ focusBaganId: result.bagan_id, silentToast: true });
+        showToast(`Bagan BOB "${result.nama_bob}" berhasil dibuat (${result.athlete_count} juara)!`);
+      }}
     />
   {/if}
 

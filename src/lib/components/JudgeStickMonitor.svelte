@@ -16,6 +16,7 @@
     history = [],
     onToggleCheck,
     onResetCheck,
+    onOpenHistory,
     readOnly = false,
     historyAlwaysOpen = false,
   }: {
@@ -31,13 +32,15 @@
     history?: StickHistoryRow[];
     onToggleCheck?: () => void;
     onResetCheck?: () => void;
+    /** Optional external history drawer/dropdown opener; replaces inline toggle when provided */
+    onOpenHistory?: () => void;
     /** watching from another device (Admin Control): no stick-test controls */
     readOnly?: boolean;
     historyAlwaysOpen?: boolean;
   } = $props();
 
   let showHistoryToggle = $state(false);
-  let showHistory = $derived(historyAlwaysOpen || showHistoryToggle);
+  let showHistory = $derived(historyAlwaysOpen || (!onOpenHistory && showHistoryToggle));
 
   function voteLabel(v: StickState["votes"][number], isHanteiVote = hantei): string {
     if (!v) return "-";
@@ -99,7 +102,7 @@
       {#if !historyAlwaysOpen}
         <button
           type="button"
-          onclick={() => (showHistoryToggle = !showHistoryToggle)}
+          onclick={() => (onOpenHistory ? onOpenHistory() : (showHistoryToggle = !showHistoryToggle))}
           class="h-7 px-2 rounded-md border font-bold transition flex items-center gap-1 {showHistory ? 'bg-white/[0.08] border-white/20 text-white' : 'bg-[#1e2029] border-white/10 text-zinc-300 hover:text-white'}"
           title="Riwayat semua input stick juri (tersimpan otomatis, termasuk 1 juri & uji stick)"
         >

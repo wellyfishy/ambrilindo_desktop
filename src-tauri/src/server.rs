@@ -2575,6 +2575,22 @@ async fn dispatch_command_api(
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
             }
         },
+        "delete_single_bagan" => {
+            let bagan_id = match required_id(&payload, &["baganId", "bagan_id"]) { Ok(v) => v, Err(r) => return r };
+            let force = payload.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+            match db.delete_single_bagan(bagan_id, force).await {
+                Ok(ev_id_opt) => {
+                    let (pool_opt, db_path_opt) = (db.get_pool_cloned(), db.get_active_db_path_cloned());
+                    drop(db);
+                    if let (Some(pool), Some(ev_id)) = (&pool_opt, ev_id_opt) {
+                        crate::sync::SyncService::queue_prune_deleted_bagans(pool, db_path_opt.as_ref(), ev_id).await;
+                    }
+                    perform_match_save_effects(&state, pool_opt, db_path_opt).await;
+                    (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response()
+                },
+                Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
+            }
+        },
         "delete_all_athletes" => {
             let ev_id = match required_event_id(&payload) { Ok(v) => v, Err(r) => return r };
             match db.delete_all_athletes(ev_id).await {

@@ -37,7 +37,10 @@ export function isHostUi(): boolean {
 
 /** Base URL of the Axum host this window should talk to over HTTP/WS. */
 export function getHostBaseUrl(): string {
-  return connectionState.hostUrl.replace(/\/$/, "");
+  const raw = connectionState.hostUrl?.trim();
+  if (raw) return raw.replace(/\/$/, "");
+  if (servedByHost()) return window.location.origin.replace(/\/$/, "");
+  return "";
 }
 
 /**
@@ -132,6 +135,30 @@ export function setVenuePin(pin: string | null) {
   } else {
     window.sessionStorage.removeItem("ambrilindo_venue_pin");
   }
+}
+
+/** Appends `?pin=` or `&pin=` to a URL/path when a Venue PIN is active (or provided). */
+export function withVenuePin(url: string, pinOverride?: string | null): string {
+  const pin = (pinOverride !== undefined ? pinOverride : getVenuePin())?.trim() || "";
+  if (!pin || /[?&]pin=/.test(url)) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}pin=${encodeURIComponent(pin)}`;
+}
+
+/**
+ * Fetch wrapper for arena host REST endpoints (`/api/...`).
+ * Resolves relative paths against `getHostBaseUrl()` and attaches `X-Venue-Pin`
+ * automatically whenever a Venue PIN is active in URL query or sessionStorage.
+ */
+export async function venueFetch(pathOrUrl: string, init: RequestInit = {}): Promise<Response> {
+  const url = /^https?:\/\//i.test(pathOrUrl)
+    ? pathOrUrl
+    : `${getHostBaseUrl()}${pathOrUrl.startsWith("/") ? "" : "/"}${pathOrUrl}`;
+  const headers = new Headers(init.headers);
+  const pin = getVenuePin();
+  if (pin && !headers.has("X-Venue-Pin")) {
+    headers.set("X-Venue-Pin", pin);
+  }
+  return fetch(url, { ...init, headers });
 }
 
 /** Calls the host's universal RPC dispatcher over HTTP with a 15-second timeout. */

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
   import { invoke } from "$lib/api_client";
+  import { subscribeBracketUpdates } from "$lib/liveSync";
   import type { ActiveChannel, EnrichedNomorTanding, EnrichedAtletItem } from "$lib/types";
 
   interface Props {
@@ -9,6 +10,7 @@
     hostAddress?: string;
     onNavigate?: (channel: ActiveChannel) => void;
     onOpenDrawingModal?: () => void;
+    onOpenDrawingFestivalModal?: () => void;
     onShowToast?: (msg: string) => void;
   }
 
@@ -18,6 +20,7 @@
     hostAddress,
     onNavigate,
     onOpenDrawingModal,
+    onOpenDrawingFestivalModal,
     onShowToast,
   }: Props = $props();
 
@@ -27,8 +30,13 @@
 
   // Filter & Search State
   let searchKeyword = $state("");
-  let selectedStatusFilter = $state<"all" | "kata" | "kumite" | "festival" | "drawn" | "undrawn" | "vr">("all");
+  let selectedStatusFilter = $state<"all" | "undrawn" | "drawn" | "vr">("all");
+  let selectedDisciplineFilter = $state<"all" | "kata" | "kumite" | "festival" | "prestasi" | "bob">("all");
   let selectedGenderFilter = $state<"all" | "putra" | "putri" | "campuran">("all");
+
+  function isKataName(name: string | null | undefined): boolean {
+    return (name || "").toUpperCase().includes("KATA");
+  }
 
   // Pagination State
   let currentPage = $state(1);
@@ -51,6 +59,13 @@
     has_vr: false,
   });
 
+  let formIsKata = $derived(isKataName(formInput.nama_nomor_tanding));
+  $effect(() => {
+    if (formIsKata && formInput.has_vr) {
+      formInput.has_vr = false;
+    }
+  });
+
   let deleteModalOpen = $state(false);
   let categoryToDelete = $state<EnrichedNomorTanding | null>(null);
   let isDeleting = $state(false);
@@ -66,7 +81,10 @@
   let toastTimer: any = null;
 
   function showToast(msg: string) {
-    if (onShowToast) onShowToast(msg);
+    if (onShowToast) {
+      onShowToast(msg);
+      return;
+    }
     toastMsg = msg;
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
@@ -102,7 +120,7 @@
   );
   let totalDrawn = $derived(categories.filter((c) => (c.bagan_count || 0) > 0).length);
   let totalUndrawn = $derived(categories.filter((c) => (c.bagan_count || 0) === 0).length);
-  let totalVrActive = $derived(categories.filter((c) => c.has_vr).length);
+  let totalVrActive = $derived(categories.filter((c) => c.has_vr && !isKataName(c.nama_nomor_tanding)).length);
 
   // Filtered categories
   let filteredCategories = $derived.by(() => {
@@ -110,14 +128,19 @@
 
     return categories.filter((c) => {
       const name = (c.nama_nomor_tanding || "").toUpperCase();
+      const kata = name.includes("KATA");
 
-      // Status Pill Filter
-      if (selectedStatusFilter === "kata" && !name.includes("KATA")) return false;
-      if (selectedStatusFilter === "kumite" && !name.includes("KUMITE")) return false;
-      if (selectedStatusFilter === "festival" && !name.includes("FESTIVAL")) return false;
+      // Primary Status Card Filter
       if (selectedStatusFilter === "drawn" && (c.bagan_count || 0) === 0) return false;
       if (selectedStatusFilter === "undrawn" && (c.bagan_count || 0) > 0) return false;
-      if (selectedStatusFilter === "vr" && !c.has_vr) return false;
+      if (selectedStatusFilter === "vr" && (!c.has_vr || kata)) return false;
+
+      // Discipline / Kind Filter
+      if (selectedDisciplineFilter === "kata" && !kata) return false;
+      if (selectedDisciplineFilter === "kumite" && !name.includes("KUMITE")) return false;
+      if (selectedDisciplineFilter === "festival" && !name.includes("FESTIVAL")) return false;
+      if (selectedDisciplineFilter === "prestasi" && (name.includes("FESTIVAL") || c.is_bob)) return false;
+      if (selectedDisciplineFilter === "bob" && !c.is_bob) return false;
 
       // Gender Filter
       if (selectedGenderFilter === "putra" && (!name.includes("PUTRA") || name.includes("PUTRI"))) return false;
@@ -136,21 +159,30 @@
   });
 
   // Pagination derived
-  let totalPages = $derived(pageSize === -1 ? 1 : Math.ceil(filteredCategories.length / pageSize));
+  let totalPages = $derived(pageSize === -1 ? 1 : Math.max(1, Math.ceil(filteredCategories.length / pageSize)));
   let paginatedCategories = $derived.by(() => {
     if (pageSize === -1) return filteredCategories;
-    const start = (currentPage - 1) * pageSize;
+    const safePage = Math.min(currentPage, totalPages);
+    const start = (safePage - 1) * pageSize;
     return filteredCategories.slice(start, start + pageSize);
   });
 
   $effect(() => {
-    if (searchKeyword || selectedStatusFilter || selectedGenderFilter) {
-      currentPage = 1;
-    }
+    // Track all filter dependencies unconditionally (avoid JS || short-circuit)
+    void searchKeyword;
+    void selectedStatusFilter;
+    void selectedDisciplineFilter;
+    void selectedGenderFilter;
+    currentPage = 1;
   });
 
-  // Single VR Toggle
+  $effect(() => {
+    if (currentPage > totalPages) currentPage = totalPages;
+  });
+
+  // Single VR Toggle (Kumite only)
   async function handleToggleVr(c: EnrichedNomorTanding) {
+    if (isKataName(c.nama_nomor_tanding)) return;
     const nextVal = !c.has_vr;
     try {
       await invoke("toggle_category_vr", { categoryId: c.id, hasVr: nextVal });
@@ -180,7 +212,7 @@
       id: c.id,
       nama_nomor_tanding: c.nama_nomor_tanding || "",
       is_bob: c.is_bob || false,
-      has_vr: c.has_vr || false,
+      has_vr: isKataName(c.nama_nomor_tanding) ? false : (c.has_vr || false),
     };
     formError = null;
     categoryModalOpen = true;
@@ -193,6 +225,7 @@
       return;
     }
 
+    const effectiveVr = isKataName(cleanName) ? false : formInput.has_vr;
     isSaving = true;
     formError = null;
 
@@ -204,7 +237,7 @@
             event_id: eventId,
             nama_nomor_tanding: cleanName,
             is_bob: formInput.is_bob,
-            has_vr: formInput.has_vr,
+            has_vr: effectiveVr,
           },
         });
         categories = categories.map((c) => (c.id === updated.id ? updated : c));
@@ -216,7 +249,7 @@
             event_id: eventId,
             nama_nomor_tanding: cleanName,
             is_bob: formInput.is_bob,
-            has_vr: formInput.has_vr,
+            has_vr: effectiveVr,
           },
         });
         categories = [created, ...categories];
@@ -287,12 +320,15 @@
     if (onNavigate) {
       onNavigate({
         type: "roster",
-        id: "roster",
-        name: "data-atlet",
-        subtitle: `Filter Kategori #${c.id}`,
+        id: "athletes",
+        name: "Atlet",
+        subtitle: `Daftar atlet ${c.nama_nomor_tanding || `Kategori #${c.id}`}`,
+        filter: { categoryId: c.id },
       });
     }
   }
+
+  let unlistenTauri: (() => void) | null = null;
 
   $effect(() => {
     if (eventId) {
@@ -301,33 +337,64 @@
   });
 
   onMount(() => {
-    loadData();
+    const unsubBracket = subscribeBracketUpdates(() => {
+      loadData();
+    });
+    if (typeof window !== "undefined" && (window as any).__TAURI_INTERNALS__) {
+      import("@tauri-apps/api/event").then(({ listen }) => {
+        listen("master_data_updated", () => {
+          loadData();
+        }).then((unlisten) => {
+          unlistenTauri = unlisten;
+        });
+      });
+    }
+    return () => {
+      unsubBracket();
+      if (unlistenTauri) unlistenTauri();
+    };
   });
 
   onDestroy(() => {
     if (toastTimer) clearTimeout(toastTimer);
   });
 
-  // Stat cards double as the filter (replaces the separate metric cards + pills).
+  // 4 primary status cards (clean 4-col grid; discipline/kind & gender live in the toolbar)
   type StatusKey = typeof selectedStatusFilter;
-  let statusTabs = $derived<{ key: StatusKey; label: string; count: number }[]>([
-    { key: "all", label: "Semua", count: totalCount },
-    { key: "kata", label: "Kata", count: totalKata },
-    { key: "kumite", label: "Kumite", count: totalKumite },
-    { key: "festival", label: "Festival", count: festivalCount },
-    { key: "undrawn", label: "Belum drawing", count: totalUndrawn },
+  let statusTabs = $derived<{ key: StatusKey; label: string; count: number; warn?: boolean }[]>([
+    { key: "all", label: "Semua kelas", count: totalCount },
+    { key: "undrawn", label: "Belum drawing", count: totalUndrawn, warn: totalUndrawn > 0 },
     { key: "drawn", label: "Sudah drawing", count: totalDrawn },
     { key: "vr", label: "Video review", count: totalVrActive },
   ]);
 
-  let hasActiveFilters = $derived(!!searchKeyword.trim() || selectedStatusFilter !== "all" || selectedGenderFilter !== "all");
+  let hasActiveFilters = $derived(
+    !!searchKeyword.trim() ||
+      selectedStatusFilter !== "all" ||
+      selectedDisciplineFilter !== "all" ||
+      selectedGenderFilter !== "all"
+  );
 
   function resetFilters() {
     searchKeyword = "";
     selectedStatusFilter = "all";
+    selectedDisciplineFilter = "all";
     selectedGenderFilter = "all";
   }
 </script>
+
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key !== "Escape") return;
+    if (athletesModalOpen) athletesModalOpen = false;
+    else if (deleteModalOpen && !isDeleting) {
+      deleteModalOpen = false;
+      categoryToDelete = null;
+    } else if (categoryModalOpen && !isSaving) {
+      categoryModalOpen = false;
+    }
+  }}
+/>
 
 <div class="h-full flex flex-col p-6 select-none bg-[#14161b] text-zinc-200 overflow-hidden font-sans relative">
   <!-- Toast Alert Notification -->
@@ -370,8 +437,8 @@
     </div>
   </div>
 
-  <!-- Status: stat cards that are also the filter -->
-  <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 my-4 shrink-0" role="radiogroup" aria-label="Filter nomor tanding">
+  <!-- Status: 4 primary stat cards that are also the filter -->
+  <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 my-4 shrink-0" role="radiogroup" aria-label="Filter status nomor tanding">
     {#each statusTabs as tab (tab.key)}
       {@const selected = selectedStatusFilter === tab.key}
       <button
@@ -381,15 +448,17 @@
         onclick={() => (selectedStatusFilter = tab.key)}
         class="text-left rounded-xl px-3 py-2.5 border transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 {selected
           ? 'bg-white/[0.08] border-white/50'
-          : 'bg-[#181a20] border-white/[0.08] hover:border-white/20'}"
+          : tab.warn
+            ? 'bg-[#181a20] border-amber-500/30 hover:border-amber-500/50'
+            : 'bg-[#181a20] border-white/[0.08] hover:border-white/20'}"
       >
-        <span class="block text-xs font-semibold text-zinc-400 truncate">{tab.label}</span>
-        <span class="block mt-1 text-2xl font-black font-mono tabular-nums text-white">{tab.count}</span>
+        <span class="block text-xs font-semibold truncate {tab.warn ? 'text-amber-300' : 'text-zinc-400'}">{tab.label}</span>
+        <span class="block mt-1 text-2xl font-black font-mono tabular-nums {tab.warn ? 'text-amber-300' : 'text-white'}">{tab.count}</span>
       </button>
     {/each}
   </div>
 
-  <!-- Toolbar: search first, then gender -->
+  <!-- Toolbar: search, discipline/kind, gender -->
   <div class="flex flex-wrap items-center gap-2 mb-3 shrink-0">
     <div class="relative flex-1 min-w-[220px]">
       <svg class="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
@@ -411,6 +480,21 @@
         </button>
       {/if}
     </div>
+
+    <label class="flex items-center gap-2 text-xs text-zinc-400">
+      <span>Jenis</span>
+      <select
+        bind:value={selectedDisciplineFilter}
+        class="h-9 bg-[#181a20] border border-white/[0.1] text-sm text-zinc-200 rounded-xl px-2.5 outline-none focus:border-white transition-colors cursor-pointer"
+      >
+        <option value="all">Semua ({totalCount})</option>
+        <option value="kata">Kata ({totalKata})</option>
+        <option value="kumite">Kumite ({totalKumite})</option>
+        <option value="prestasi">Prestasi</option>
+        <option value="festival">Festival ({festivalCount})</option>
+        <option value="bob">BOB</option>
+      </select>
+    </label>
 
     <label class="flex items-center gap-2 text-xs text-zinc-400">
       <span>Gender</span>
@@ -540,12 +624,12 @@
                   {:else}
                     <div class="flex items-center gap-1">
                       <span class="text-zinc-500">Belum drawing</span>
-                      {#if onOpenDrawingModal && cat.athlete_count > 0}
+                      {#if cat.athlete_count > 0 && ((isFestival && (onOpenDrawingFestivalModal || onOpenDrawingModal)) || (!isFestival && onOpenDrawingModal))}
                         <button
                           type="button"
-                          onclick={onOpenDrawingModal}
+                          onclick={() => (isFestival ? (onOpenDrawingFestivalModal ?? onOpenDrawingModal)?.() : onOpenDrawingModal?.())}
                           class="h-8 px-2 rounded-lg text-xs font-semibold text-amber-300 hover:text-amber-200 hover:bg-amber-500/10 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/50"
-                          title="Drawing bagan"
+                          title={isFestival ? "Drawing bagan festival" : "Drawing bagan prestasi"}
                         >
                           Drawing
                         </button>
@@ -554,21 +638,30 @@
                   {/if}
                 </td>
 
-                <!-- VR toggle -->
+                <!-- VR toggle (Kumite only; Kata never uses VR) -->
                 <td class="px-2 py-2.5 text-center align-top">
-                  <button
-                    type="button"
-                    onclick={() => handleToggleVr(cat)}
-                    aria-pressed={!!cat.has_vr}
-                    aria-label={cat.has_vr ? `Matikan video review ${cat.nama_nomor_tanding}` : `Aktifkan video review ${cat.nama_nomor_tanding}`}
-                    title={cat.has_vr ? "Video review aktif (klik untuk matikan)" : "Aktifkan video review"}
-                    class="h-8 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-300/50 {cat.has_vr
-                      ? 'bg-purple-500/15 text-purple-200 border border-purple-500/30 hover:bg-purple-500/25'
-                      : 'text-zinc-500 border border-white/[0.08] hover:text-zinc-200 hover:bg-white/[0.05]'}"
-                  >
-                    <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M15 10l4.6-2.3A1 1 0 0121 8.6v6.8a1 1 0 01-1.4.9L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" /></svg>
-                    {cat.has_vr ? "Aktif" : "Mati"}
-                  </button>
+                  {#if isKata}
+                    <span
+                      class="inline-flex items-center justify-center h-8 px-2.5 rounded-lg text-xs font-mono text-zinc-600 border border-white/[0.05] cursor-not-allowed"
+                      title="Video Review hanya digunakan pada pertandingan Kumite"
+                    >
+                      —
+                    </span>
+                  {:else}
+                    <button
+                      type="button"
+                      onclick={() => handleToggleVr(cat)}
+                      aria-pressed={!!cat.has_vr}
+                      aria-label={cat.has_vr ? `Matikan video review ${cat.nama_nomor_tanding}` : `Aktifkan video review ${cat.nama_nomor_tanding}`}
+                      title={cat.has_vr ? "Video review aktif (klik untuk matikan)" : "Aktifkan video review"}
+                      class="h-8 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-300/50 {cat.has_vr
+                        ? 'bg-purple-500/15 text-purple-200 border border-purple-500/30 hover:bg-purple-500/25'
+                        : 'text-zinc-500 border border-white/[0.08] hover:text-zinc-200 hover:bg-white/[0.05]'}"
+                    >
+                      <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M15 10l4.6-2.3A1 1 0 0121 8.6v6.8a1 1 0 01-1.4.9L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" /></svg>
+                      {cat.has_vr ? "Aktif" : "Mati"}
+                    </button>
+                  {/if}
                 </td>
 
                 <!-- Actions -->
@@ -649,8 +742,19 @@
 
 <!-- Modal: Tambah / Edit Kategori -->
 {#if categoryModalOpen}
-  <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs select-none">
-    <div class="bg-[#181a20] border border-white/10 rounded-2xl max-w-lg w-full p-6 shadow-2xl relative animate-in zoom-in-95 duration-150">
+  <div
+    class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs select-none"
+    role="presentation"
+    onclick={(e) => {
+      if (e.target === e.currentTarget && !isSaving) categoryModalOpen = false;
+    }}
+  >
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={isEditMode ? "Edit Nomor Tanding" : "Tambah Nomor Tanding Baru"}
+      class="bg-[#181a20] border border-white/10 rounded-2xl max-w-lg w-full p-6 shadow-2xl relative animate-in zoom-in-95 duration-150"
+    >
       <div class="flex items-center justify-between pb-3.5 border-b border-white/[0.08] mb-4">
         <h3 class="text-sm font-bold text-white tracking-tight">
           {isEditMode ? "Edit Nomor Tanding" : "Tambah Nomor Tanding Baru"}
@@ -681,7 +785,7 @@
             type="text"
             bind:value={formInput.nama_nomor_tanding}
             placeholder="Contoh: TOURNAMENT CADET - KATA PERORANGAN PUTRA"
-            class="w-full bg-[#111215] text-xs font-semibold text-white uppercase px-3 py-2 rounded-xl border border-white/[0.1] focus:border-white outline-none transition-colors"
+            class="w-full bg-[#111215] text-xs font-semibold text-white uppercase px-3 py-2 rounded-xl border border-white/[0.1] focus:border-white outline-none transition-colors select-text"
           />
         </div>
 
@@ -711,13 +815,24 @@
 
         <!-- Options Checkboxes -->
         <div class="pt-2 border-t border-white/[0.08] grid grid-cols-2 gap-3">
-          <label class="flex items-center space-x-2.5 p-3 rounded-xl bg-[#111215] border border-white/[0.08] cursor-pointer hover:border-white/20 transition-colors">
+          <label
+            class="flex items-center space-x-2.5 p-3 rounded-xl bg-[#111215] border border-white/[0.08] transition-colors {formIsKata
+              ? 'opacity-45 cursor-not-allowed'
+              : 'cursor-pointer hover:border-white/20'}"
+            title={formIsKata ? "Video Review hanya digunakan pada pertandingan Kumite" : "Aktifkan Video Review untuk kelas Kumite ini"}
+          >
             <input
               type="checkbox"
               bind:checked={formInput.has_vr}
-              class="rounded border-white/20 bg-black/40 text-white focus:ring-0 w-4 h-4 cursor-pointer"
+              disabled={formIsKata}
+              class="rounded border-white/20 bg-black/40 text-white focus:ring-0 w-4 h-4 {formIsKata ? 'cursor-not-allowed' : 'cursor-pointer'}"
             />
-            <span class="font-bold text-white text-xs">Video Review (VR)</span>
+            <span class="min-w-0">
+              <span class="block font-bold text-white text-xs">Video Review (VR)</span>
+              {#if formIsKata}
+                <span class="block text-[10px] text-zinc-400">Khusus Kumite</span>
+              {/if}
+            </span>
           </label>
 
           <label class="flex items-center space-x-2.5 p-3 rounded-xl bg-[#111215] border border-white/[0.08] cursor-pointer hover:border-white/20 transition-colors">
@@ -753,8 +868,22 @@
 
 <!-- Modal: Konfirmasi Hapus Single -->
 {#if deleteModalOpen && categoryToDelete}
-  <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs select-none">
-    <div class="bg-[#181a20] border border-white/10 rounded-2xl max-w-sm w-full p-6 shadow-2xl animate-in zoom-in-95 duration-150">
+  <div
+    class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs select-none"
+    role="presentation"
+    onclick={(e) => {
+      if (e.target === e.currentTarget && !isDeleting) {
+        deleteModalOpen = false;
+        categoryToDelete = null;
+      }
+    }}
+  >
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Hapus Nomor Tanding"
+      class="bg-[#181a20] border border-white/10 rounded-2xl max-w-sm w-full p-6 shadow-2xl animate-in zoom-in-95 duration-150"
+    >
       <div class="flex items-center space-x-3 mb-3">
         <div class="w-9 h-9 rounded-xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center text-rose-400 shrink-0">
           <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
@@ -798,8 +927,19 @@
 
 <!-- Modal: Daftar Peserta Terdaftar (Perguruan DULU, baru Kontingen) -->
 {#if athletesModalOpen && viewingCategory}
-  <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs select-none">
-    <div class="bg-[#181a20] border border-white/10 rounded-2xl max-w-2xl w-full max-h-[85vh] p-6 shadow-2xl flex flex-col animate-in zoom-in-95 duration-150">
+  <div
+    class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs select-none"
+    role="presentation"
+    onclick={(e) => {
+      if (e.target === e.currentTarget) athletesModalOpen = false;
+    }}
+  >
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Peserta Terdaftar ${viewingCategory.nama_nomor_tanding}`}
+      class="bg-[#181a20] border border-white/10 rounded-2xl max-w-2xl w-full max-h-[85vh] p-6 shadow-2xl flex flex-col animate-in zoom-in-95 duration-150"
+    >
       <div class="flex items-center justify-between pb-3.5 border-b border-white/[0.08] shrink-0 mb-4">
         <div>
           <h3 class="text-sm font-bold text-white tracking-tight">

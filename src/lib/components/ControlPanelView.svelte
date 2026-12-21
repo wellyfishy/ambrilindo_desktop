@@ -10,8 +10,19 @@
   import ServerStatusBadge from "$lib/components/ServerStatusBadge.svelte";
   import ScoreboardDisplay from "$lib/components/ScoreboardDisplay.svelte";
   import JudgeStickMonitor from "$lib/components/JudgeStickMonitor.svelte";
+  import ControlPanelHistoryDropdown from "$lib/components/ControlPanelHistoryDropdown.svelte";
   import LoadNextMatchModal, { type ProjectedWinnerAthlete } from "$lib/components/LoadNextMatchModal.svelte";
   import { StickTracker, LEVEL_LABEL, LEVEL_SHORT, classifyStickEvent, rowsFromStickLogs, type ClassifiedStickEvent, type StickState, type StickHistoryRow } from "$lib/judgeSticks";
+  import { WAITING_TIMER_PRESETS, formatMinutesSeconds } from "$lib/waitingTimer";
+  import {
+    appendAdminScoreEntry,
+    clearAdminScoreHistory,
+    createAdminScoreEntry,
+    loadAdminScoreHistory,
+    saveAdminScoreHistory,
+    type AdminLogSide,
+    type AdminScoreLogEntry,
+  } from "$lib/scoringHistory";
   import { evaluateTeamOutcome, type TeamResultBannerPayload } from "$lib/teamKumite";
   import { playWarningSound, playFinishSound, unlockAudio } from "$lib/sounds";
   import { startTicker, type Ticker } from "$lib/ticker";
@@ -472,6 +483,7 @@
   // Operator asks for a review (same as "Request Review" in Ambrilindo Local)
   function requestVr(side: VrSide, points?: number) {
     startVrChallenge(side, points);
+    recordAdminAction(side, points ? `VR Request (${points} Poin)` : "VR Request");
   }
 
   /**
@@ -487,6 +499,7 @@
     if (!current || current.status !== "in_progress") return;
     if (decision === "cancel") {
       setVrChallenge(side, null);
+      recordAdminAction(side, "VR Dibatalkan");
       broadcastLiveState();
       return;
     }
@@ -501,6 +514,13 @@
       status: decision === "accept" ? "accepted" : decision === "decline" ? "rejected" : "minai",
       points: decision === "accept" ? awarded || undefined : current.points,
     });
+    if (decision === "accept") {
+      recordAdminAction(side, awarded ? `VR Diterima (${awarded} Poin)` : "VR Diterima");
+    } else if (decision === "decline") {
+      recordAdminAction(side, "VR Ditolak (Kartu Hangus)");
+    } else {
+      recordAdminAction(side, "VR Minai");
+    }
     broadcastLiveState();
   }
 
@@ -563,6 +583,8 @@
   function toggleVrCard(side: "aka" | "ao") {
     if (side === "aka") hasVr1 = !hasVr1;
     else hasVr2 = !hasVr2;
+    const used = side === "aka" ? hasVr1 : hasVr2;
+    recordAdminAction(side, used ? "Kartu VR Hangus" : "Kartu VR Dipulihkan");
     broadcastLiveState();
   }
 
@@ -614,8 +636,14 @@
         kataJudgeCount = savedLen;
       }
       const targetLen = KATA_JUDGE_OPTIONS.includes(savedLen) ? savedLen : kataJudgeCount;
-      if (rawAka) akaJudgeScores = Array.from({ length: targetLen }, (_, i) => rawAka[i] ?? "");
-      if (rawAo) aoJudgeScores = Array.from({ length: targetLen }, (_, i) => rawAo[i] ?? "");
+      if (rawAka) {
+        akaJudgeScores = Array.from({ length: targetLen }, (_, i) => rawAka[i] ?? "");
+        akaJudgeScores.forEach((v, i) => lastCommittedJudgeScore.set(`aka-${i}`, v));
+      }
+      if (rawAo) {
+        aoJudgeScores = Array.from({ length: targetLen }, (_, i) => rawAo[i] ?? "");
+        aoJudgeScores.forEach((v, i) => lastCommittedJudgeScore.set(`ao-${i}`, v));
+      }
       manualFlags = null;
       broadcastLiveState();
     } catch (err) {
@@ -642,6 +670,8 @@
     stopPrepCountdown(false);
     clearStickState();
     clearVrChallenges();
+    lastCommittedJudgeScore.clear();
+    adminHistory = m.id > 0 ? loadAdminScoreHistory(m.id) : [];
     if (!isKata) loadSavedStickHistory(m.id, activeTatami);
     isMatchFinished = m.selesai || false;
     hasVr1 = vrUsedFromRecord(m.vr1);
@@ -1079,10 +1109,12 @@
   function handleAkaBenderaChange(val: string) {
     if (val === "-") {
       manualFlags = null;
+      recordAdminAction("neutral", "Reset Bendera Manual");
       return;
     }
     const aka = Math.max(0, Math.min(kataJudgeCount, parseInt(val, 10) || 0));
     manualFlags = { aka, ao: kataJudgeCount - aka };
+    recordAdminAction("neutral", `Bendera Manual (${aka}-${kataJudgeCount - aka})`);
     // Automatically output score to arena scoreboard when using manual bendera!
     publishScoresToBoard();
   }
@@ -1117,9 +1149,11 @@
   function toggleBoardScore() {
     if (isScorePublished) {
       isScorePublished = false;
+      recordAdminAction("neutral", "Sembunyikan Skor Board");
       broadcastLiveState();
     } else {
       publishScoresToBoard();
+      recordAdminAction("neutral", "Tampilkan Skor Board");
     }
   }
 
@@ -1133,6 +1167,7 @@
       boardAoScore = effectiveAoPoints;
       isScorePublished = true;
     }
+    recordAdminAction("neutral", showKataScoreOnBoard ? "Buka Pop Up Skor Juri" : "Tutup Pop Up Skor Juri");
     broadcastLiveState();
   }
 
@@ -1141,13 +1176,48 @@
   // Alarm / bel popover under the timer (kata and kumite)
   let showTimerSettings = $state<boolean>(false);
 
-  // ==================== KATA: TIMER PERSIAPAN 35 DETIK ====================
-  // Pop up hitung mundur di scoring board agar atlet segera memulai kata.
-  // Setelah habis, board menampilkan "WAKTU HABIS" sampai operator menekan Stop.
-  // Board countdown pop up: kata preparation (35 s) or kumite medical / injury time (3 min)
-  type PrepKind = "kata" | "medis";
-  const PREP_DURATION_MS: Record<PrepKind, number> = { kata: 35000, medis: 180000 };
-  let prepCountdown = $state<{ id: number; side: "aka" | "ao"; kind: PrepKind; durationMs: number; startedAt: number } | null>(null);
+  // ==================== RIWAYAT INPUT SCORING ADMIN ====================
+  // Collapsible dual-history dropdown (Input Admin + Mouse Stick) in cockpit header.
+  let adminHistory = $state<AdminScoreLogEntry[]>([]);
+  let showHistoryDropdown = $state<boolean>(false);
+  let historyTab = $state<"admin" | "stick">("admin");
+  const lastCommittedJudgeScore = new Map<string, string>();
+
+  function currentScoreSnapshot(): string {
+    if (isKata) return `AKA ${effectiveAkaPoints} - ${effectiveAoPoints} AO`;
+    return `AKA ${akaScore} - ${aoScore} AO`;
+  }
+
+  function recordAdminAction(side: AdminLogSide, action: string) {
+    const entry = createAdminScoreEntry({
+      matchClock: timerFormatted.mmss,
+      side,
+      action,
+      snapshot: currentScoreSnapshot(),
+    });
+    adminHistory = appendAdminScoreEntry(adminHistory, entry);
+    if (match.id > 0) saveAdminScoreHistory(match.id, adminHistory);
+  }
+
+  function handleClearAdminHistory() {
+    adminHistory = [];
+    if (match.id > 0) clearAdminScoreHistory(match.id);
+  }
+
+  // ==================== TIMER POP UP: PERSIAPAN KATA / MEDIS / WAKTU TUNGGU ====================
+  // Board countdown pop up:
+  //   - "kata": kata preparation (35 s, colored by corner)
+  //   - "medis": kumite medical / injury time (3 min, colored by corner)
+  //   - "waiting": neutral waiting timer (1, 1.5, 2, 2.5, 3 min, monochrome)
+  type PrepKind = "kata" | "medis" | "waiting";
+  const PREP_DURATION_MS: Record<Exclude<PrepKind, "waiting">, number> = { kata: 35000, medis: 180000 };
+  let prepCountdown = $state<{
+    id: number;
+    side: "aka" | "ao" | "neutral";
+    kind: PrepKind;
+    durationMs: number;
+    startedAt: number;
+  } | null>(null);
   let prepRemainingMs = $state<number>(0);
   let prepTicker: ReturnType<typeof setInterval> | null = null;
 
@@ -1156,10 +1226,7 @@
     return Math.max(0, prepCountdown.durationMs - (performance.now() - prepCountdown.startedAt));
   }
 
-  function startPrepCountdown(side: "aka" | "ao", kind: PrepKind = "kata") {
-    const durationMs = PREP_DURATION_MS[kind];
-    prepCountdown = { id: Date.now(), side, kind, durationMs, startedAt: performance.now() };
-    prepRemainingMs = durationMs;
+  function startPrepTicker() {
     if (prepTicker) clearInterval(prepTicker);
     prepTicker = setInterval(() => {
       prepRemainingMs = prepRemaining();
@@ -1168,6 +1235,24 @@
         prepTicker = null;
       }
     }, 100);
+  }
+
+  function startPrepCountdown(side: "aka" | "ao", kind: Exclude<PrepKind, "waiting"> = "kata") {
+    const durationMs = PREP_DURATION_MS[kind];
+    prepCountdown = { id: Date.now(), side, kind, durationMs, startedAt: performance.now() };
+    prepRemainingMs = durationMs;
+    startPrepTicker();
+    broadcastLiveState();
+  }
+
+  function startWaitingTimer(durationMs: number) {
+    if (prepCountdown?.kind === "waiting" && prepCountdown.durationMs === durationMs) {
+      stopPrepCountdown();
+      return;
+    }
+    prepCountdown = { id: Date.now(), side: "neutral", kind: "waiting", durationMs, startedAt: performance.now() };
+    prepRemainingMs = durationMs;
+    startPrepTicker();
     broadcastLiveState();
   }
 
@@ -1470,6 +1555,8 @@
     hasVr2 = false;
     isHantei = false;
     clearLiveDraft(match.id);
+    lastCommittedJudgeScore.clear();
+    recordAdminAction("neutral", "Reset Partai");
 
     // 5. Broadcast reset state to arena scoreboard immediately
     broadcastLiveState();
@@ -1565,9 +1652,23 @@
     // Notice: Do NOT output to scoreboard while operator is inputting scores!
   }
 
+  function commitJudgeScoreLog(side: "aka" | "ao", judgeIdx: number, cleaned: string) {
+    const key = `${side}-${judgeIdx}`;
+    const prev = lastCommittedJudgeScore.get(key) ?? "";
+    if (cleaned === prev) return;
+    lastCommittedJudgeScore.set(key, cleaned);
+    recordAdminAction(side, cleaned ? `Juri ${judgeIdx + 1}: ${cleaned}` : `Juri ${judgeIdx + 1}: Kosong`);
+  }
+
+  function pickJudgeScore(side: "aka" | "ao", judgeIdx: number, val: string) {
+    updateJudgeScore(side, judgeIdx, val);
+    commitJudgeScoreLog(side, judgeIdx, val);
+  }
+
   function handleScoreInputBlur(side: "aka" | "ao", judgeIdx: number, val: string) {
     const cleaned = sanitizeScore(val);
     updateJudgeScore(side, judgeIdx, cleaned);
+    commitJudgeScoreLog(side, judgeIdx, cleaned);
   }
 
   // Kiken Handlers (Chief Referee Override)
@@ -1585,6 +1686,7 @@
     }
     winReason = "kiken";
     showWinnerBanner = true;
+    recordAdminAction(side, "KIKEN (Semua Juri 0.0)");
     publishScoresToBoard();
   }
 
@@ -1607,6 +1709,7 @@
     autoWinner = null;
     winReason = reason;
     showWinnerBanner = true;
+    recordAdminAction(side, `${label} (Lawan Menang 8-0)`);
     triggerScoreBanner(side === "aka" ? "ao" : "aka", label, "MENANG 8 - 0", 1500);
   }
 
@@ -1643,12 +1746,25 @@
   }
 
   function addKumiteScore(side: "aka" | "ao", pts: number) {
+    const prev = side === "aka" ? akaScore : aoScore;
+    const next = Math.max(0, prev + pts);
     if (side === "aka") {
-      akaScore = Math.max(0, akaScore + pts);
+      akaScore = next;
     } else {
-      aoScore = Math.max(0, aoScore + pts);
+      aoScore = next;
     }
     applyRuleWinner();
+    if (next !== prev) {
+      const actionLabel =
+        pts === 1
+          ? "+1 YUKO"
+          : pts === 2
+            ? "+2 WAZA-ARI"
+            : pts === 3
+              ? "+3 IPPON"
+              : `${pts > 0 ? "+" : ""}${pts} POIN`;
+      recordAdminAction(side, actionLabel);
+    }
 
     if (pts === 1) {
       triggerScoreBanner(side, "1 - POINT", "YUKO", 1300);
@@ -1666,6 +1782,7 @@
   function toggleSenshu(side: "aka" | "ao") {
     if (side === "aka") {
       akaSenshu = !akaSenshu;
+      recordAdminAction("aka", akaSenshu ? "SENSHU ON" : "SENSHU OFF");
       if (akaSenshu) {
         aoSenshu = false;
         triggerScoreBanner("aka", "KEUNGGULAN", "SENSHU", 1300);
@@ -1674,6 +1791,7 @@
       }
     } else {
       aoSenshu = !aoSenshu;
+      recordAdminAction("ao", aoSenshu ? "SENSHU ON" : "SENSHU OFF");
       if (aoSenshu) {
         akaSenshu = false;
         triggerScoreBanner("ao", "KEUNGGULAN", "SENSHU", 1300);
@@ -1725,6 +1843,7 @@
 
     if (newLevel > currentLevel) {
       const penLabel = PENALTY_LABEL[PENALTY_STEPS[newLevel - 1]];
+      recordAdminAction(side, senshuRevoked ? `${penLabel} (Senshu dicabut)` : penLabel);
       triggerScoreBanner(
         side,
         "PELANGGARAN",
@@ -1732,6 +1851,9 @@
         1500
       );
     } else {
+      if (newLevel < currentLevel) {
+        recordAdminAction(side, `Batal ${PENALTY_LABEL[PENALTY_STEPS[currentLevel - 1]]}`);
+      }
       dismissScoreBanner();
     }
   }
@@ -2047,6 +2169,7 @@
     if (bannerClearTimeout) clearTimeout(bannerClearTimeout);
     bannerClearTimeout = null;
     activeBanner = null;
+    recordAdminAction("neutral", on ? "Mode Hantei ON" : "Mode Hantei OFF");
     broadcastLiveState();
   }
 
@@ -2097,6 +2220,10 @@
       matchWinner = winner;
       showWinnerBanner = true;
     }
+    if (matchWinner === "1") recordAdminAction("aka", "Pemenang AKA");
+    else if (matchWinner === "2") recordAdminAction("ao", "Pemenang AO");
+    else if (matchWinner === "3") recordAdminAction("neutral", "Hikiwake (Seri)");
+    else recordAdminAction("neutral", "Batal Pemenang");
     broadcastLiveState();
   }
 
@@ -2686,6 +2813,11 @@
 
       // Escape closes active popovers/banners before modal checks
       if (e.key === "Escape") {
+        if (showHistoryDropdown) {
+          e.preventDefault();
+          showHistoryDropdown = false;
+          return;
+        }
         if (showTimerSettings) {
           e.preventDefault();
           showTimerSettings = false;
@@ -3213,6 +3345,46 @@
   </div>
 {/snippet}
 
+<!-- Neutral waiting timer (1, 1.5, 2, 2.5, 3 min — strictly monochrome, no color accents) -->
+{#snippet waitingTimerBar()}
+  {@const waitingActive = prepCountdown?.kind === "waiting"}
+  <div class="w-full rounded-lg bg-[#111216] border border-white/10 px-2.5 py-1.5 flex items-center gap-1.5 font-mono text-xs shrink-0">
+    <div class="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-zinc-400 shrink-0 mr-0.5">
+      <svg class="w-3.5 h-3.5 text-zinc-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+      </svg>
+      <span>Tunggu</span>
+    </div>
+    <div class="flex-1 grid grid-cols-5 gap-1">
+      {#each WAITING_TIMER_PRESETS as preset (preset.durationMs)}
+        {@const isSelected = waitingActive && prepCountdown?.durationMs === preset.durationMs}
+        <button
+          type="button"
+          onclick={() => startWaitingTimer(preset.durationMs)}
+          aria-pressed={isSelected}
+          class="h-7 rounded-md text-[11px] font-bold tabular-nums transition active:scale-95 cursor-pointer border {isSelected
+            ? 'bg-white text-[#0d0f12] border-white font-black shadow-xs'
+            : 'bg-[#1a1c22] hover:bg-[#252830] border-white/10 text-zinc-300 hover:text-white'}"
+          title={isSelected ? `Hentikan waktu tunggu ${preset.minutes} menit` : `Mulai waktu tunggu netral ${preset.minutes} menit`}
+        >
+          {preset.label}
+        </button>
+      {/each}
+    </div>
+    {#if waitingActive}
+      <button
+        type="button"
+        onclick={() => stopPrepCountdown()}
+        class="h-7 px-2 rounded-md bg-white/12 hover:bg-white/20 border border-white/25 text-white text-[11px] font-black tabular-nums transition flex items-center gap-1 shrink-0 cursor-pointer"
+        title="Hentikan dan tutup waktu tunggu"
+      >
+        <span>{prepRemainingMs > 0 ? formatMinutesSeconds(prepRemainingMs) : "HABIS"}</span>
+        <span class="opacity-80">✕</span>
+      </button>
+    {/if}
+  </div>
+{/snippet}
+
 <!-- Main Cockpit Container (Discord Palette: #0d0f12 deep background) -->
 <div class="h-full flex flex-col bg-[#0d0f12] text-zinc-100 overflow-hidden font-sans select-none p-3">
   <!-- Top Cockpit Header Bar (Discord Card #181a20, Border #2b2d31) -->
@@ -3341,6 +3513,15 @@
 
     <!-- Active & Server Status Indicator (Clickable Server Control Modal) -->
     <div class="flex items-center space-x-2.5">
+      <ControlPanelHistoryDropdown
+        bind:open={showHistoryDropdown}
+        bind:activeTab={historyTab}
+        {adminHistory}
+        {stickHistory}
+        {isKata}
+        {mouseMode}
+        onClearAdminHistory={handleClearAdminHistory}
+      />
       <button
         type="button"
         onclick={() => {
@@ -3605,7 +3786,7 @@
             <div class="flex items-center gap-2">
               <span class="text-[10px] font-mono font-bold uppercase text-zinc-500 mr-1 shrink-0">Persiapan</span>
               {#each [["aka", "AKA"], ["ao", "AO"]] as [side, label]}
-                {@const active = prepCountdown?.side === side}
+                {@const active = prepCountdown?.kind === "kata" && prepCountdown.side === side}
                 <button
                   type="button"
                   onclick={() => startPrepCountdown(side as "aka" | "ao")}
@@ -3625,13 +3806,15 @@
               <button
                 type="button"
                 onclick={() => stopPrepCountdown()}
-                disabled={!prepCountdown}
-                class="h-9 px-3 rounded-lg text-xs font-mono font-bold transition border {prepCountdown ? 'bg-[#111216] hover:bg-rose-600/80 border-white/10 hover:border-rose-500/50 text-zinc-200' : 'bg-transparent border-white/5 text-zinc-600 cursor-not-allowed'}"
+                disabled={prepCountdown?.kind !== "kata"}
+                class="h-9 px-3 rounded-lg text-xs font-mono font-bold transition border {prepCountdown?.kind === 'kata' ? 'bg-[#111216] hover:bg-rose-600/80 border-white/10 hover:border-rose-500/50 text-zinc-200' : 'bg-transparent border-white/5 text-zinc-600 cursor-not-allowed'}"
                 title="Hentikan dan tutup pop up persiapan"
               >
                 Stop
               </button>
             </div>
+
+            {@render waitingTimerBar()}
 
             <!-- Kiken kept apart from the display buttons so it is not hit by mistake -->
             <div class="mt-auto pt-3 border-t border-[#2b2d31] flex items-center gap-2">
@@ -3945,7 +4128,7 @@
                     {#each KATA_SCORE_LIST as scoreVal}
                       <button
                         type="button"
-                        onclick={() => updateJudgeScore("aka", activeJudgePicker!, scoreVal)}
+                        onclick={() => pickJudgeScore("aka", activeJudgePicker!, scoreVal)}
                         class="px-3 py-1.5 rounded-lg font-mono font-bold text-xs shrink-0 transition {akaJudgeScores[activeJudgePicker] === scoreVal ? 'bg-red-600 text-white shadow-md shadow-red-600/40 ring-2 ring-red-400' : 'bg-[#111216] text-zinc-300 hover:bg-white/10 hover:text-white border border-[#2b2d31]'}"
                       >
                         {scoreVal}
@@ -3973,7 +4156,7 @@
                     {#each KATA_SCORE_LIST as scoreVal}
                       <button
                         type="button"
-                        onclick={() => updateJudgeScore("ao", activeJudgePicker!, scoreVal)}
+                        onclick={() => pickJudgeScore("ao", activeJudgePicker!, scoreVal)}
                         class="px-3 py-1.5 rounded-lg font-mono font-bold text-xs shrink-0 transition {aoJudgeScores[activeJudgePicker] === scoreVal ? 'bg-blue-600 text-white shadow-md shadow-blue-600/40 ring-2 ring-blue-400' : 'bg-[#111216] text-zinc-300 hover:bg-white/10 hover:text-white border border-[#2b2d31]'}"
                       >
                         {scoreVal}
@@ -4190,6 +4373,8 @@
           {@render timerSettingsButton()}
         </div>
 
+        {@render waitingTimerBar()}
+
         {#if mouseMode}
           <div class="shrink-0">
             <JudgeStickMonitor
@@ -4205,6 +4390,10 @@
               history={stickHistory}
               onToggleCheck={toggleStickCheck}
               onResetCheck={resetStickCheck}
+              onOpenHistory={() => {
+                historyTab = "stick";
+                showHistoryDropdown = true;
+              }}
             />
           </div>
         {/if}

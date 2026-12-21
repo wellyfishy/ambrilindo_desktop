@@ -27,19 +27,21 @@
   import BracketPaperPage from "./BracketPaperPage.svelte";
   import { computePodium, deriveBracketMeta, groupRounds } from "$lib/bracket_layout";
   import { clearLiveDraft } from "$lib/liveDraft";
+  import { isBobBaganName } from "$lib/bagan_helpers";
 
   interface Props {
     baganId: number;
     baganName: string;
     baganInfo?: BaganItem | null;
+    allBagans?: BaganItem[];
     eventName?: string;
     eventVenue?: string;
     eventDate?: string;
     hostUrl?: string;
     tatamis?: TatamiItem[];
     activeRole?: string;
-    onDispatchToTatami?: (tatamiNum: number, matchId: number) => void;
     onBaganUpdated?: () => void;
+    onSelectBagan?: (baganId: number, baganName?: string) => void;
     onShowToast?: (message: string, type?: "success" | "error" | "info") => void;
   }
 
@@ -47,14 +49,15 @@
     baganId,
     baganName,
     baganInfo = null,
+    allBagans = [],
     eventName = "",
     eventVenue = "",
     eventDate = "",
     hostUrl = "",
     tatamis = [],
     activeRole = "",
-    onDispatchToTatami,
     onBaganUpdated,
+    onSelectBagan,
     onShowToast = () => {},
   }: Props = $props();
 
@@ -85,20 +88,24 @@
   }
 
   async function deleteThisBagan() {
-    if (!deleteCategoryId || !deleteEventId) return;
+    const targetBaganId = (currentBaganInfo ?? baganInfo)?.id ?? baganId;
+    if (!isRepechageBagan && !isFestivalBagan && !isBobBagan && (!deleteCategoryId || !deleteEventId)) return;
     if (deleteNeedsResultsConfirm && !deleteResultsConfirmed) return;
     isDeletingBagan = true;
     deleteBaganError = "";
     try {
       const force = deleteNeedsResultsConfirm && deleteResultsConfirmed;
       if (isRepechageBagan) {
-        // Only the referchange goes; the main bracket stays and gets its juara 3 back.
-        await invoke("delete_repechage_bagan", { baganId: (currentBaganInfo ?? baganInfo)?.id ?? baganId, force });
+        // Only the repechage goes; the main bracket stays and gets its juara 3 back.
+        await invoke("delete_repechage_bagan", { baganId: targetBaganId, force });
+      } else if (isFestivalBagan || isBobBagan) {
+        // Safe single-bagan deletion for Festival and BOB brackets
+        await invoke("delete_single_bagan", { baganId: targetBaganId, force });
       } else {
         await invoke("delete_category_bagans", { eventId: deleteEventId, categoryId: deleteCategoryId, force });
       }
       showDeleteBagan = false;
-      onShowToast(`Bagan ${baganName} dihapus`, "success");
+      onShowToast(`Bagan ${displayBaganName} dihapus`, "success");
       onBaganUpdated?.();
     } catch (err: any) {
       const msg = typeof err === "string" ? err : err?.message || String(err);
@@ -210,9 +217,31 @@
   // WKF Repechage state
   let repechageInfo = $state<RepechageInfo | null>(null);
   let isGeneratingRepechage = $state(false);
+  let showRepechageConfirm = $state(false);
+  let repechageConfirmRegenerate = $state(false);
   let isRepechageBagan = $derived(
     displayBaganName.toUpperCase().includes("REFERCHANGE") || displayBaganName.toUpperCase().includes("REPECHAGE")
   );
+
+  // Main bracket target for "← Bagan Utama" when viewing a Repechage bracket
+  let mainBaganForRepechage = $derived.by(() => {
+    if (!isRepechageBagan) return null;
+    if (repechageInfo?.main_bagan_id && repechageInfo.main_bagan_id !== baganId) {
+      const fromList = allBagans.find((b) => b.id === repechageInfo?.main_bagan_id);
+      if (fromList) return fromList;
+      return { id: repechageInfo.main_bagan_id, nama_bagan: "Bagan Utama" } as Pick<BaganItem, "id" | "nama_bagan">;
+    }
+    const catId = (currentBaganInfo ?? baganInfo)?.nomor_tanding_id;
+    if (!catId || !allBagans.length) return null;
+    const siblings = allBagans.filter(
+      (b) =>
+        b.id !== baganId &&
+        b.nomor_tanding_id === catId &&
+        !(b.nama_bagan || "").toUpperCase().includes("REFERCHANGE") &&
+        !(b.nama_bagan || "").toUpperCase().includes("REPECHAGE")
+    );
+    return siblings.find((b) => b.pool === 0) ?? siblings[0] ?? null;
+  });
 
   // Round-Robin Tournament state
   let roundRobinData = $state<RoundRobinData | null>(null);
@@ -222,17 +251,20 @@
     displayBaganName.toUpperCase().includes("ROUND ROBIN")
   );
 
-  // Best of the Best (BOB) state
+  // Best of the Best (BOB) state (whole-word match prevents false positives like "BOBBY")
   let isBobBagan = $derived(
-    !!currentBaganInfo?.is_bob ||
-    displayBaganName.toUpperCase().includes("BEST OF THE BEST") ||
-    displayBaganName.toUpperCase().includes("BOB")
+    !!currentBaganInfo?.is_bob || isBobBaganName(displayBaganName)
   );
 
   // Festival Tournament state
   let isFestivalBagan = $derived(
     displayBaganName.toUpperCase().includes("FESTIVAL")
   );
+  let canDeleteBagan = $derived(isRepechageBagan || isFestivalBagan || isBobBagan || !!deleteCategoryId);
+
+  // Slot editing & "+ Atlet Terlambat" are only valid for standard Elimination/Pool brackets
+  let supportsSlotEditing = $derived(!isRoundRobin && !isFestivalBagan && !isRepechageBagan);
+  let supportsLateEntry = $derived(supportsSlotEditing && !isBobBagan && !!deleteCategoryId);
 
   let festivalGroupCount = $derived.by(() => {
     if (currentBaganInfo?.pool && currentBaganInfo.pool > 0) {
@@ -244,108 +276,6 @@
     if (maxSemiUrutan > 0) return Math.ceil(maxSemiUrutan / 2);
     return 1;
   });
-
-  let festivalGroups = $derived.by(() => {
-    const count = Math.min(6, Math.max(1, festivalGroupCount));
-    const groups = [];
-
-    for (let g = 1; g <= count; g++) {
-      const semi1 = matches.find((m) => m.round === 1 && m.urutan === 2 * g - 1) || null;
-      const semi2 = matches.find((m) => m.round === 1 && m.urutan === 2 * g) || null;
-      const finalMatch = matches.find((m) => m.round === 2 && m.urutan === g) || null;
-
-      let emas: PodiumAthlete | null = null;
-      let perak: PodiumAthlete | null = null;
-      let perunggu1: PodiumAthlete | null = null;
-      let perunggu2: PodiumAthlete | null = null;
-
-      if (finalMatch && finalMatch.selesai && finalMatch.pemenang) {
-        if (finalMatch.pemenang === "1") {
-          emas = finalMatch.atlet1_id ? {
-            id: finalMatch.atlet1_id,
-            name: finalMatch.atlet1_nama || `Atlet #${finalMatch.atlet1_id}`,
-            contingent: finalMatch.atlet1_kontingen || "",
-            logo: finalMatch.atlet1_logo || null,
-            is_priority: finalMatch.atlet1_is_priority || false,
-          } : null;
-          perak = finalMatch.atlet2_id ? {
-            id: finalMatch.atlet2_id,
-            name: finalMatch.atlet2_nama || `Atlet #${finalMatch.atlet2_id}`,
-            contingent: finalMatch.atlet2_kontingen || "",
-            logo: finalMatch.atlet2_logo || null,
-            is_priority: finalMatch.atlet2_is_priority || false,
-          } : null;
-        } else if (finalMatch.pemenang === "2") {
-          emas = finalMatch.atlet2_id ? {
-            id: finalMatch.atlet2_id,
-            name: finalMatch.atlet2_nama || `Atlet #${finalMatch.atlet2_id}`,
-            contingent: finalMatch.atlet2_kontingen || "",
-            logo: finalMatch.atlet2_logo || null,
-            is_priority: finalMatch.atlet2_is_priority || false,
-          } : null;
-          perak = finalMatch.atlet1_id ? {
-            id: finalMatch.atlet1_id,
-            name: finalMatch.atlet1_nama || `Atlet #${finalMatch.atlet1_id}`,
-            contingent: finalMatch.atlet1_kontingen || "",
-            logo: finalMatch.atlet1_logo || null,
-            is_priority: finalMatch.atlet1_is_priority || false,
-          } : null;
-        }
-      }
-
-      if (semi1 && semi1.selesai && semi1.pemenang) {
-        const loserId = semi1.pemenang === "1" ? semi1.atlet2_id : semi1.atlet1_id;
-        const loserNama = semi1.pemenang === "1" ? semi1.atlet2_nama : semi1.atlet1_nama;
-        const loserKontingen = semi1.pemenang === "1" ? semi1.atlet2_kontingen : semi1.atlet1_kontingen;
-        const loserLogo = semi1.pemenang === "1" ? semi1.atlet2_logo : semi1.atlet1_logo;
-        if (loserId && loserNama && !loserNama.toUpperCase().includes("BYE")) {
-          perunggu1 = {
-            id: loserId,
-            name: loserNama,
-            contingent: loserKontingen || "",
-            logo: loserLogo || null,
-            is_priority: false,
-          };
-        }
-      }
-
-      if (semi2 && semi2.selesai && semi2.pemenang) {
-        const loserId = semi2.pemenang === "1" ? semi2.atlet2_id : semi2.atlet1_id;
-        const loserNama = semi2.pemenang === "1" ? semi2.atlet2_nama : semi2.atlet1_nama;
-        const loserKontingen = semi2.pemenang === "1" ? semi2.atlet2_kontingen : semi2.atlet1_kontingen;
-        const loserLogo = semi2.pemenang === "1" ? semi2.atlet2_logo : semi2.atlet1_logo;
-        if (loserId && loserNama && !loserNama.toUpperCase().includes("BYE")) {
-          perunggu2 = {
-            id: loserId,
-            name: loserNama,
-            contingent: loserKontingen || "",
-            logo: loserLogo || null,
-            is_priority: false,
-          };
-        }
-      }
-
-      const isCompleted = !!(finalMatch && finalMatch.selesai);
-
-      groups.push({
-        groupNum: g,
-        matches: { semi1, semi2, final: finalMatch },
-        podium: { emas, perak, perunggu1, perunggu2 },
-        isCompleted,
-      });
-    }
-
-    return groups;
-  });
-
-  let festivalTotalSlots = $derived(festivalGroups.length <= 4 ? 4 : 6);
-
-  // Festival Quick Scoring Modal State
-  let festivalScoreModalMatch = $state<DetailBaganItem | null>(null);
-  let festWinner = $state<string>("1");
-  let festScore1 = $state<string>("0");
-  let festScore2 = $state<string>("0");
-  let isSavingFestMatch = $state(false);
 
   async function handleUpdateLayoutType(newLayout: string) {
     if (!baganId) return;
@@ -361,66 +291,6 @@
     } catch (err: any) {
       console.error("Gagal mengubah template bagan:", err);
       onShowToast?.(`Gagal mengubah template: ${err?.message || err}`, "error");
-    }
-  }
-
-  function openFestScoreModal(m: DetailBaganItem) {
-    if (!m.atlet1_id || !m.atlet2_id) return;
-    festivalScoreModalMatch = m;
-    festWinner = m.pemenang || (m.atlet2_id ? "1" : "1");
-    festScore1 = m.score1 ?? "0";
-    festScore2 = m.score2 ?? "0";
-  }
-
-  async function saveFestScore() {
-    if (!festivalScoreModalMatch) return;
-    isSavingFestMatch = true;
-    try {
-      const input: SaveMatchInput = {
-        match_id: festivalScoreModalMatch.id,
-        bagan_id: festivalScoreModalMatch.bagan_id || baganId,
-        score1: festScore1,
-        score2: festScore2,
-        pemenang: festWinner,
-        selesai: true,
-        vr1: false,
-        vr2: false,
-        hantei: false,
-      };
-      await handleSaveMatchResult(input);
-      festivalScoreModalMatch = null;
-      await loadBracketData();
-      onBaganUpdated?.();
-    } catch (err) {
-      console.error("Gagal menyimpan skor festival:", err);
-    } finally {
-      isSavingFestMatch = false;
-    }
-  }
-
-  async function resetFestMatch() {
-    if (!festivalScoreModalMatch) return;
-    isSavingFestMatch = true;
-    try {
-      const input: SaveMatchInput = {
-        match_id: festivalScoreModalMatch.id,
-        bagan_id: festivalScoreModalMatch.bagan_id || baganId,
-        score1: "-",
-        score2: "-",
-        pemenang: null,
-        selesai: false,
-        vr1: false,
-        vr2: false,
-        hantei: false,
-      };
-      await handleSaveMatchResult(input);
-      festivalScoreModalMatch = null;
-      await loadBracketData();
-      onBaganUpdated?.();
-    } catch (err) {
-      console.error("Gagal mereset skor festival:", err);
-    } finally {
-      isSavingFestMatch = false;
     }
   }
 
@@ -444,18 +314,19 @@
     }
   }
 
-  async function handleGenerateRepechage(regenerate = false) {
+  function requestGenerateRepechage(regenerate = false) {
     if (!baganId) return;
     if (!repechageInfo?.can_generate) {
       if (repechageInfo?.blocked_reason) onShowToast(repechageInfo.blocked_reason, "info");
       return;
     }
-    const a = repechageInfo.pool_a_losers.length;
-    const b = repechageInfo.pool_b_losers.length;
-    const ask = regenerate
-      ? `Buat ulang bagan referchange?\n\nPartai referchange yang ada diganti dengan susunan baru dari hasil terbaru.\nJuara 3A: ${a} atlet • Juara 3B: ${b} atlet`
-      : `Buat bagan referchange?\n\nFinalis: ${repechageInfo.finalist1_name ?? "-"} & ${repechageInfo.finalist2_name ?? "-"}\nKalah dari finalis 1 (Juara 3A): ${repechageInfo.pool_a_losers.join(", ") || "-"}\nKalah dari finalis 2 (Juara 3B): ${repechageInfo.pool_b_losers.join(", ") || "-"}`;
-    if (!confirm(ask)) return;
+    repechageConfirmRegenerate = regenerate;
+    showRepechageConfirm = true;
+  }
+
+  async function confirmGenerateRepechage() {
+    if (!baganId || isGeneratingRepechage) return;
+    showRepechageConfirm = false;
     isGeneratingRepechage = true;
     try {
       const res = await invoke<RepechageResult>("generate_repechage_bracket", { mainBaganId: baganId });
@@ -463,7 +334,7 @@
       if (onBaganUpdated) onBaganUpdated();
       onShowToast(res.message, "success");
     } catch (err: any) {
-      onShowToast(typeof err === "string" ? err : err.message || "Gagal membuat bagan referchange.", "error");
+      onShowToast(typeof err === "string" ? err : err.message || "Gagal membuat bagan repechage.", "error");
     } finally {
       isGeneratingRepechage = false;
     }
@@ -552,6 +423,12 @@
 
   async function enterEditMode() {
     editBaganName = currentBaganInfo?.nama_bagan || baganName;
+    if (!supportsSlotEditing) {
+      editedMatchups = {};
+      categoryAthletes = [];
+      isEditMode = true;
+      return;
+    }
     const map: Record<number, { atlet1_id: number | null; atlet2_id: number | null }> = {};
     for (const m of matches) {
       map[m.id] = {
@@ -634,23 +511,23 @@
   async function saveEditMode() {
     isSavingEdit = true;
     try {
-      const matchupsPayload: UpdateMatchAthletesInput[] = Object.entries(editedMatchups).map(
-        ([mIdStr, val]) => {
-          const a1 = val.atlet1_id as any;
-          const a2 = val.atlet2_id as any;
-          return {
-            match_id: Number(mIdStr),
-            atlet1_id:
-              a1 === null || a1 === undefined || a1 === "" || a1 === "null" || Number(a1) === 0 || isNaN(Number(a1))
-                ? null
-                : Number(a1),
-            atlet2_id:
-              a2 === null || a2 === undefined || a2 === "" || a2 === "null" || Number(a2) === 0 || isNaN(Number(a2))
-                ? null
-                : Number(a2),
-          };
-        }
-      );
+      const matchupsPayload: UpdateMatchAthletesInput[] = supportsSlotEditing
+        ? Object.entries(editedMatchups).map(([mIdStr, val]) => {
+            const a1 = val.atlet1_id as any;
+            const a2 = val.atlet2_id as any;
+            return {
+              match_id: Number(mIdStr),
+              atlet1_id:
+                a1 === null || a1 === undefined || a1 === "" || a1 === "null" || Number(a1) === 0 || isNaN(Number(a1))
+                  ? null
+                  : Number(a1),
+              atlet2_id:
+                a2 === null || a2 === undefined || a2 === "" || a2 === "null" || Number(a2) === 0 || isNaN(Number(a2))
+                  ? null
+                  : Number(a2),
+            };
+          })
+        : [];
 
       await invoke("update_bagan_details", {
         baganId,
@@ -661,6 +538,7 @@
       isEditMode = false;
       await loadBracketData();
       if (onBaganUpdated) onBaganUpdated();
+      onShowToast("Perubahan bagan berhasil disimpan.", "success");
     } catch (err: any) {
       // Stay in edit mode with the operator's changes; nothing was saved.
       onShowToast(`Perubahan bagan tidak tersimpan: ${err?.message || err}`, "error");
@@ -759,6 +637,7 @@
   }
 
   function handleWheel(e: WheelEvent) {
+    if (isRoundRobin || isFestivalBagan) return;
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
       if (e.deltaY < 0) {
@@ -934,6 +813,21 @@
     window.addEventListener("resize", handleWindowResize);
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (showRepechageConfirm && !isGeneratingRepechage) {
+          showRepechageConfirm = false;
+          return;
+        }
+        if (showDeleteBagan && !isDeletingBagan) {
+          showDeleteBagan = false;
+          return;
+        }
+        if (lateModalOpen && !lateSaving) {
+          lateModalOpen = false;
+          return;
+        }
+      }
+      if (isRoundRobin || isFestivalBagan) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if ((e.ctrlKey || e.metaKey) && (e.key === "+" || e.key === "=")) {
         e.preventDefault();
@@ -1039,55 +933,57 @@
 
     <!-- Zoom & Action Toolbar -->
     <div class="flex items-center gap-2 flex-wrap">
-      <!-- Zoom Toolbar -->
-      <div class="flex items-center {isDarkMode ? 'bg-[#181a20] border-white/[0.08]' : 'bg-white border-slate-300'} border rounded-lg p-0.5 text-xs font-mono shadow-xs">
-        <button
-          type="button"
-          onclick={zoomOut}
-          disabled={zoom <= 0.5}
-          class="w-7 h-7 flex items-center justify-center {isDarkMode ? 'text-zinc-400 hover:text-white hover:bg-white/[0.08]' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'} rounded-md transition disabled:opacity-30 disabled:hover:bg-transparent active:scale-95"
-          title="Perkecil Tampilan (Ctrl + -)"
-        >
-          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M20 12H4" />
-          </svg>
-        </button>
+      <!-- Zoom Toolbar (hidden on Round-Robin & Festival where zoom does not apply) -->
+      {#if !isRoundRobin && !isFestivalBagan}
+        <div class="flex items-center {isDarkMode ? 'bg-[#181a20] border-white/[0.08]' : 'bg-white border-slate-300'} border rounded-lg p-0.5 text-xs font-mono shadow-xs">
+          <button
+            type="button"
+            onclick={zoomOut}
+            disabled={zoom <= 0.5}
+            class="w-7 h-7 flex items-center justify-center {isDarkMode ? 'text-zinc-400 hover:text-white hover:bg-white/[0.08]' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'} rounded-md transition disabled:opacity-30 disabled:hover:bg-transparent active:scale-95"
+            title="Perkecil Tampilan (Ctrl + -)"
+          >
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M20 12H4" />
+            </svg>
+          </button>
 
-        <button
-          type="button"
-          onclick={resetZoom}
-          class="px-2 h-7 flex items-center justify-center font-bold {isDarkMode ? 'text-zinc-200 hover:text-white hover:bg-white/[0.08]' : 'text-slate-700 hover:text-slate-900 hover:bg-slate-100'} rounded-md transition min-w-[50px] text-[11px]"
-          title="Klik untuk reset ke 100% (Ctrl + 0)"
-        >
-          {Math.round(zoom * 100)}%
-        </button>
+          <button
+            type="button"
+            onclick={resetZoom}
+            class="px-2 h-7 flex items-center justify-center font-bold {isDarkMode ? 'text-zinc-200 hover:text-white hover:bg-white/[0.08]' : 'text-slate-700 hover:text-slate-900 hover:bg-slate-100'} rounded-md transition min-w-[50px] text-[11px]"
+            title="Klik untuk reset ke 100% (Ctrl + 0)"
+          >
+            {Math.round(zoom * 100)}%
+          </button>
 
-        <button
-          type="button"
-          onclick={zoomIn}
-          disabled={zoom >= 2.5}
-          class="w-7 h-7 flex items-center justify-center {isDarkMode ? 'text-zinc-400 hover:text-white hover:bg-white/[0.08]' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'} rounded-md transition disabled:opacity-30 disabled:hover:bg-transparent active:scale-95"
-          title="Perbesar Tampilan (Ctrl + +)"
-        >
-          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 4v16m8-8H4" />
-          </svg>
-        </button>
+          <button
+            type="button"
+            onclick={zoomIn}
+            disabled={zoom >= 2.5}
+            class="w-7 h-7 flex items-center justify-center {isDarkMode ? 'text-zinc-400 hover:text-white hover:bg-white/[0.08]' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'} rounded-md transition disabled:opacity-30 disabled:hover:bg-transparent active:scale-95"
+            title="Perbesar Tampilan (Ctrl + +)"
+          >
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 4v16m8-8H4" />
+            </svg>
+          </button>
 
-        <div class="h-4 w-px {isDarkMode ? 'bg-white/[0.1]' : 'bg-slate-200'} mx-0.5"></div>
+          <div class="h-4 w-px {isDarkMode ? 'bg-white/[0.1]' : 'bg-slate-200'} mx-0.5"></div>
 
-        <button
-          type="button"
-          onclick={fitToScreen}
-          class="px-2.5 h-7 flex items-center space-x-1 font-semibold {isDarkMode ? 'text-amber-400 hover:text-amber-300 hover:bg-amber-400/10' : 'text-amber-700 hover:text-amber-800 hover:bg-amber-100/60'} rounded-md transition active:scale-95"
-          title="Sesuaikan skala otomatis dengan layar"
-        >
-          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4" />
-          </svg>
-          <span class="text-[11px] font-sans">Sesuaikan</span>
-        </button>
-      </div>
+          <button
+            type="button"
+            onclick={fitToScreen}
+            class="px-2.5 h-7 flex items-center space-x-1 font-semibold {isDarkMode ? 'text-amber-400 hover:text-amber-300 hover:bg-amber-400/10' : 'text-amber-700 hover:text-amber-800 hover:bg-amber-100/60'} rounded-md transition active:scale-95"
+            title="Sesuaikan skala otomatis dengan layar"
+          >
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4" />
+            </svg>
+            <span class="text-[11px] font-sans">Sesuaikan</span>
+          </button>
+        </div>
+      {/if}
 
       <!-- Print Button -->
       <button
@@ -1131,24 +1027,24 @@
             type="button"
             onclick={() => {
               if (repechageInfo?.repechage_bagan_id) {
-                baganId = repechageInfo.repechage_bagan_id;
-                baganName = repechageInfo.repechage_bagan_name || "BAGAN REFERCHANGE";
-                loadBracketData();
+                if (onSelectBagan) {
+                  onSelectBagan(repechageInfo.repechage_bagan_id, repechageInfo.repechage_bagan_name || "BAGAN REPECHAGE");
+                }
               }
             }}
-            class="px-3 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 text-xs font-semibold rounded-lg transition flex items-center space-x-1.5 shadow-xs active:scale-95"
+            class="px-3 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 text-xs font-semibold rounded-lg transition flex items-center space-x-1.5 shadow-xs active:scale-95 cursor-pointer"
             title="Buka bagan repechage perebutan Juara 3 Bersama"
           >
             <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
-            <span>Bagan Referchange</span>
+            <span>Bagan Repechage</span>
           </button>
           {#if repechageInfo.can_generate}
             <button
               type="button"
-              onclick={() => handleGenerateRepechage(true)}
+              onclick={() => requestGenerateRepechage(true)}
               disabled={isGeneratingRepechage}
-              class="px-3 py-1.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-lg transition active:scale-95 disabled:opacity-50"
-              title="Buat ulang bagan referchange dari hasil terbaru (belum ada partai referchange yang selesai)"
+              class="px-3 py-1.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-lg transition active:scale-95 disabled:opacity-50 cursor-pointer"
+              title="Buat ulang bagan repechage dari hasil terbaru (belum ada partai repechage yang selesai)"
             >
               {isGeneratingRepechage ? "Membuat..." : "Generate ulang"}
             </button>
@@ -1156,20 +1052,30 @@
         {:else if repechageInfo}
           <button
             type="button"
-            onclick={() => handleGenerateRepechage(false)}
+            onclick={() => requestGenerateRepechage(false)}
             disabled={isGeneratingRepechage || !repechageInfo.can_generate}
-            class="px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-black font-bold text-xs rounded-lg transition flex items-center space-x-1.5 shadow-sm active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-amber-500"
+            class="px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-black font-bold text-xs rounded-lg transition flex items-center space-x-1.5 shadow-sm active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-amber-500 cursor-pointer"
             title={repechageInfo.can_generate
-              ? "Atlet yang kalah dari finalis (juara 1 & 2) memperebutkan Juara 3A & 3B dalam satu bagan referchange"
-              : (repechageInfo.blocked_reason ?? "Belum bisa membuat referchange")}
+              ? "Atlet yang kalah dari finalis (juara 1 & 2) memperebutkan Juara 3A & 3B dalam satu bagan repechage"
+              : (repechageInfo.blocked_reason ?? "Belum bisa membuat repechage")}
           >
             <svg class="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
               <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
             </svg>
-            <span>{isGeneratingRepechage ? "Membuat..." : "+ Generate Referchange"}</span>
+            <span>{isGeneratingRepechage ? "Membuat..." : "+ Generate Repechage"}</span>
           </button>
         {/if}
       {:else if isRepechageBagan}
+        {#if mainBaganForRepechage && onSelectBagan}
+          <button
+            type="button"
+            onclick={() => onSelectBagan?.(mainBaganForRepechage.id, mainBaganForRepechage.nama_bagan || undefined)}
+            class="px-3 py-1.5 bg-white/[0.05] hover:bg-white/[0.1] text-zinc-200 border border-white/[0.12] text-xs font-semibold rounded-lg transition flex items-center gap-1.5 shadow-xs active:scale-95 cursor-pointer"
+            title="Kembali ke bagan utama kelas ini"
+          >
+            <span>← Bagan Utama</span>
+          </button>
+        {/if}
         <div class="px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-semibold flex items-center gap-1.5">
           <span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
           <span>Repechage</span>
@@ -1188,20 +1094,24 @@
         <button
           type="button"
           onclick={enterEditMode}
-          class="px-3 py-1.5 {isDarkMode ? 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/40' : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300'} text-xs font-semibold border rounded-lg transition flex items-center space-x-1.5 shadow-xs active:scale-95"
-          title="Ubah nama bagan dan susunan atlet"
+          class="px-3 py-1.5 {isDarkMode ? 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/40' : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300'} text-xs font-semibold border rounded-lg transition flex items-center space-x-1.5 shadow-xs active:scale-95 cursor-pointer"
+          title={supportsSlotEditing ? "Ubah nama bagan dan susunan atlet" : "Ubah nama bagan"}
         >
           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
           </svg>
-          <span>Edit Bagan</span>
+          <span>{supportsSlotEditing ? "Edit Bagan" : "Ubah Nama"}</span>
         </button>
-        {#if !isFestivalBagan && !isBobBagan && deleteCategoryId}
+        {#if canDeleteBagan}
           <button
             type="button"
             onclick={openDeleteBagan}
-            class="px-3 py-1.5 {isDarkMode ? 'bg-red-500/10 hover:bg-red-500/20 text-red-300 border-red-500/30' : 'bg-red-50 hover:bg-red-100 text-red-700 border-red-300'} text-xs font-semibold border rounded-lg transition flex items-center space-x-1.5 shadow-xs active:scale-95"
-            title="Hapus bagan nomor tanding ini (atlet tetap terdaftar, bisa diundi lagi)"
+            class="px-3 py-1.5 {isDarkMode ? 'bg-red-500/10 hover:bg-red-500/20 text-red-300 border-red-500/30' : 'bg-red-50 hover:bg-red-100 text-red-700 border-red-300'} text-xs font-semibold border rounded-lg transition flex items-center space-x-1.5 shadow-xs active:scale-95 cursor-pointer"
+            title={isFestivalBagan || isBobBagan
+              ? "Hapus bagan ini (data atlet tetap tersimpan)"
+              : isRepechageBagan
+                ? "Hapus bagan repechage ini (bagan utama tetap utuh)"
+                : "Hapus bagan nomor tanding ini (atlet tetap terdaftar, bisa diundi lagi)"}
           >
             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
             <span>Hapus Bagan</span>
@@ -1214,12 +1124,12 @@
             <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
             <span>Mode Edit</span>
           </span>
-          {#if !isFestivalBagan}
+          {#if supportsLateEntry}
             <button
               type="button"
               onclick={openLateModal}
               disabled={isSavingEdit}
-              class="px-3 py-1.5 {isDarkMode ? 'bg-white/[0.05] hover:bg-white/[0.08] text-zinc-200 border-white/[0.1]' : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-300'} text-xs font-semibold border rounded-lg transition active:scale-95 disabled:opacity-50"
+              class="px-3 py-1.5 {isDarkMode ? 'bg-white/[0.05] hover:bg-white/[0.08] text-zinc-200 border-white/[0.1]' : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-300'} text-xs font-semibold border rounded-lg transition active:scale-95 disabled:opacity-50 cursor-pointer"
               title="Daftarkan atlet yang datang terlambat lalu taruh di slot kosong"
             >
               + Atlet Terlambat
@@ -1297,7 +1207,7 @@
     </div>
   {/if}
 
-  {#if isEditMode && unplacedAthletes.length > 0}
+  {#if isEditMode && supportsSlotEditing && unplacedAthletes.length > 0}
     <div class="no-print mb-2 px-3 py-2 rounded-xl border text-xs {isDarkMode ? 'bg-rose-500/10 border-rose-500/30 text-rose-200' : 'bg-rose-50 border-rose-200 text-rose-800'}">
       <span class="font-bold">Belum ada di bagan ({unplacedAthletes.length}):</span>
       {unplacedAthletes.map((a) => a.nama_atlet).join(", ")}
@@ -1513,7 +1423,7 @@
                             class="p-1 border {isDarkMode ? 'border-white/10' : 'border-slate-200'} cursor-pointer hover:ring-2 hover:ring-amber-400 transition"
                             onclick={() => {
                               if (matchItem) {
-                                activeMatchForControl = matchItem;
+                                handleOpenMatchControl(matchItem);
                               }
                             }}
                           >
@@ -1559,8 +1469,8 @@
                 role="button"
                 tabindex="0"
                 class="rounded-xl border p-3 flex flex-col justify-between transition hover:shadow-md cursor-pointer {isDarkMode ? 'bg-[#14161b] border-white/10 hover:border-amber-500/40' : 'bg-slate-50 border-slate-200 hover:border-amber-400'}"
-                onclick={() => { activeMatchForControl = m; }}
-                onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activeMatchForControl = m; } }}
+                onclick={() => handleOpenMatchControl(m)}
+                onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleOpenMatchControl(m); } }}
               >
                 <div class="flex items-center justify-between text-[10px] font-mono mb-2 pb-1 border-b {isDarkMode ? 'border-white/5 text-zinc-400' : 'border-slate-200 text-slate-500'}">
                   <span class="font-bold text-amber-500">Ronde {m.round} • Partai #{m.urutan}</span>
@@ -1612,161 +1522,7 @@
         </div>
       </div>
     {:else if isFestivalBagan}
-      <!-- Snippet: Standard Karate Match Card for Festival -->
-      {#snippet festivalMatchCard(m: DetailBaganItem | null, stageLabel: string, isFinal: boolean = false)}
-        {#if m}
-          {@const isByeMatch = !isFinal && (!m.atlet1_id || !m.atlet2_id)}
-          {@const isWaitingFinalists = isFinal && !m.atlet1_id && !m.atlet2_id}
-          <div
-            class="match-card festival-match-card w-full {isWaitingFinalists ? 'cursor-not-allowed opacity-85' : isByeMatch ? 'cursor-default' : 'cursor-pointer hover:ring-2 hover:ring-amber-500/80'} transition-all {isDarkMode ? 'bg-[#181a20] border-zinc-700 hover:border-zinc-500' : 'bg-white border-slate-400/90 hover:border-slate-800'} border rounded-md overflow-hidden shadow-xs relative z-10 {isFinal ? (isDarkMode ? 'border-amber-500/80 shadow-[0_0_10px_rgba(245,158,11,0.15)]' : 'border-amber-500 shadow-xs') : ''}"
-            onclick={() => {
-              if (isWaitingFinalists) {
-                onShowToast('Pertandingan final belum dapat dibuka karena pemenang semifinal belum ditentukan.', 'info');
-                return;
-              }
-              if (!isByeMatch) handleOpenMatchControl(m);
-            }}
-            role="button"
-            tabindex="0"
-            onkeydown={(e) => {
-              if (e.key === 'Enter') {
-                if (isWaitingFinalists) {
-                  onShowToast('Pertandingan final belum dapat dibuka karena pemenang semifinal belum ditentukan.', 'info');
-                  return;
-                }
-                if (!isByeMatch) handleOpenMatchControl(m);
-              }
-            }}
-            title={isWaitingFinalists ? 'Menunggu pemenang semifinal' : isByeMatch ? 'Pertandingan BYE' : 'Klik untuk membuka Kontrol Pertandingan (Control Panel & Scoreboard)'}
-          >
-            <!-- Match Card Header Bar -->
-            <div class="card-header-bar flex items-center justify-between px-1.5 h-[14px] {isDarkMode ? 'bg-[#101215] border-white/[0.12] text-zinc-100' : 'bg-slate-200 border-slate-400 text-slate-950'} border-b text-[8px] font-black font-mono tracking-wider">
-              <span class="flex items-center space-x-1.5">
-                {#if isFinal}
-                  <span class="final-title {isDarkMode ? 'text-amber-300' : 'text-amber-800'} font-black flex items-center gap-1">
-                    <svg class="w-2.5 h-2.5 fill-current shrink-0" viewBox="0 0 24 24">
-                      <path d="M19 5h-2V3H7v2H5c-1.1 0-2 .9-2 2v1c0 2.55 1.92 4.63 4.39 4.94A5.01 5.01 0 0011 15.9V19H7v2h10v-2h-4v-3.1a5.01 5.01 0 003.61-2.96C19.08 12.63 21 10.55 21 8V7c0-1.1-.9-2-2-2zM5 8V7h2v3.82C5.84 10.4 5 9.3 5 8zm14 0c0 1.3-.84 2.4-2 2.82V7h2v1z"/>
-                    </svg>
-                    <span>FINAL</span>
-                  </span>
-                {:else}
-                  <span class="font-black">{stageLabel}</span>
-                {/if}
-                <span class="text-zinc-400 font-normal">#{m.urutan || m.id}</span>
-              </span>
-              {#if isByeMatch}
-                <span class="text-[7.5px] font-black font-mono text-amber-500 dark:text-amber-400 bg-amber-500/15 border border-amber-500/30 px-1 py-0.2 rounded tracking-wide">
-                  BYE
-                </span>
-              {:else if m.selesai}
-                <span class="text-[7.5px] font-black text-emerald-400 bg-emerald-950/40 border border-emerald-500/30 px-1 rounded">
-                  SELESAI
-                </span>
-              {:else if liveSyncVersion >= 0 && isMatchLive(m.id, tatamis)}
-                {@const liveTNum = getRunningTatamiForMatch(m.id, tatamis) || resolveTatamiNumber(m.assigned_tatami_id)}
-                <span class="text-[7.5px] font-black text-white bg-red-600 px-1 py-0.2 rounded tracking-wide animate-pulse shadow-xs">
-                  LIVE T{liveTNum}
-                </span>
-              {/if}
-            </div>
-
-            <!-- AKA (Red) Row -->
-            <div class="player-row {m.pemenang === '1' ? 'player-row-winner ' + (isDarkMode ? 'bg-amber-500/15 border-l-4 border-amber-500' : 'bg-[#fef3c7] border-l-4 border-amber-500') : (isDarkMode ? 'bg-transparent text-zinc-100' : 'bg-white text-slate-900')} flex items-center justify-between px-1.5 py-[1px] min-h-[17px] transition relative">
-              <div class="flex items-center space-x-1.5 mr-1 min-w-0 flex-1">
-                <span class="side-pill-aka w-[22px] inline-flex items-center justify-center text-[7px] font-mono font-black text-white bg-[#dc2626] py-[0.5px] rounded shrink-0 tracking-wider shadow-xs">
-                  AKA
-                </span>
-                {#if m.atlet1_logo && logoMap[m.atlet1_logo]}
-                  <img
-                    src={logoMap[m.atlet1_logo]}
-                    alt="Logo"
-                    class="player-dojo-logo w-3.5 h-3.5 max-w-3.5 max-h-3.5 object-contain shrink-0"
-                  />
-                {/if}
-                <div class="min-w-0 flex-1 leading-tight">
-                  <div class="flex items-center space-x-1 min-w-0">
-                    {#if m.pemenang === '1'}
-                      <span class="text-amber-400 shrink-0" title="Pemenang">
-                        <svg class="w-2.5 h-2.5 fill-current" viewBox="0 0 24 24">
-                          <path d="M5 16L3 5l5.5 5L12 4l3.5 6L21 5l-2 11H5zm14 3c0 .6-.4 1-1 1H6c-.6 0-1-.4-1-1v-1h14v1z"/>
-                        </svg>
-                      </span>
-                    {/if}
-                    <span class="player-name-text truncate block text-[9px] leading-[11px] {m.atlet1_nama ? (isDarkMode ? (m.pemenang === '1' ? 'font-black text-amber-300' : 'font-black text-white') : 'font-black text-black') : (isDarkMode ? 'italic text-zinc-400 font-bold' : 'italic text-slate-600 font-bold')}">
-                      {m.atlet1_nama || (m.atlet1_id ? `Atlet #${m.atlet1_id}` : (isFinal ? '...' : 'BYE'))}
-                    </span>
-                  </div>
-                  {#if m.atlet1_nama}
-                    <div class="player-sub-text truncate min-w-0 text-[7.5px] font-bold leading-[9px] mt-[0.5px] {isDarkMode ? 'text-zinc-200' : 'text-slate-800'}">
-                      {m.atlet1_kontingen || '-'}
-                    </div>
-                  {:else if !isFinal && m.atlet1_id}
-                    <div class="player-sub-text truncate min-w-0 text-[7.5px] font-bold leading-[9px] mt-[0.5px] {isDarkMode ? 'text-zinc-400' : 'text-slate-500'}">
-                      —
-                    </div>
-                  {/if}
-                </div>
-              </div>
-              <div class="shrink-0 flex items-center">
-                <span class="score-box min-w-[18px] h-[15px] px-0.5 font-mono text-[8.5px] flex items-center justify-center rounded border {m.pemenang === '1' ? (isDarkMode ? 'bg-amber-400/20 border-amber-400 text-amber-300 font-black' : 'bg-[#fde047] border-amber-500 text-amber-950 font-black') : (isDarkMode ? 'bg-white/[0.08] border-white/20 text-white font-black' : 'bg-slate-100 border-slate-400 text-black font-black')}">
-                  {m.score1 ?? '-'}
-                </span>
-              </div>
-            </div>
-
-            <!-- AO (Blue) Row -->
-            <div class="player-row {m.pemenang === '2' ? 'player-row-winner ' + (isDarkMode ? 'bg-amber-500/15 border-l-4 border-amber-500' : 'bg-[#fef3c7] border-l-4 border-amber-500') : (isDarkMode ? 'bg-transparent text-zinc-100' : 'bg-white text-slate-900')} flex items-center justify-between px-1.5 py-[1px] min-h-[17px] transition relative border-t {isDarkMode ? 'border-zinc-700/60' : 'border-slate-300'}">
-              <div class="flex items-center space-x-1.5 mr-1 min-w-0 flex-1">
-                <span class="side-pill-ao w-[22px] inline-flex items-center justify-center text-[7px] font-mono font-black text-white bg-[#2563eb] py-[0.5px] rounded shrink-0 tracking-wider shadow-xs">
-                  AO
-                </span>
-                {#if m.atlet2_logo && logoMap[m.atlet2_logo]}
-                  <img
-                    src={logoMap[m.atlet2_logo]}
-                    alt="Logo"
-                    class="player-dojo-logo w-3.5 h-3.5 max-w-3.5 max-h-3.5 object-contain shrink-0"
-                  />
-                {/if}
-                <div class="min-w-0 flex-1 leading-tight">
-                  <div class="flex items-center space-x-1 min-w-0">
-                    {#if m.pemenang === '2'}
-                      <span class="text-amber-400 shrink-0" title="Pemenang">
-                        <svg class="w-2.5 h-2.5 fill-current" viewBox="0 0 24 24">
-                          <path d="M5 16L3 5l5.5 5L12 4l3.5 6L21 5l-2 11H5zm14 3c0 .6-.4 1-1 1H6c-.6 0-1-.4-1-1v-1h14v1z"/>
-                        </svg>
-                      </span>
-                    {/if}
-                    <span class="player-name-text truncate block text-[9px] leading-[11px] {m.atlet2_nama ? (isDarkMode ? (m.pemenang === '2' ? 'font-black text-amber-300' : 'font-black text-white') : 'font-black text-black') : (isDarkMode ? 'italic text-zinc-400 font-bold' : 'italic text-slate-600 font-bold')}">
-                      {m.atlet2_nama || (m.atlet2_id ? `Atlet #${m.atlet2_id}` : (isFinal ? '...' : 'BYE'))}
-                    </span>
-                  </div>
-                  {#if m.atlet2_nama}
-                    <div class="player-sub-text truncate min-w-0 text-[7.5px] font-bold leading-[9px] mt-[0.5px] {isDarkMode ? 'text-zinc-200' : 'text-slate-800'}">
-                      {m.atlet2_kontingen || '-'}
-                    </div>
-                  {:else if !isFinal && m.atlet2_id}
-                    <div class="player-sub-text truncate min-w-0 text-[7.5px] font-bold leading-[9px] mt-[0.5px] {isDarkMode ? 'text-zinc-400' : 'text-slate-500'}">
-                      —
-                    </div>
-                  {/if}
-                </div>
-              </div>
-              <div class="shrink-0 flex items-center">
-                <span class="score-box min-w-[18px] h-[15px] px-0.5 font-mono text-[8.5px] flex items-center justify-center rounded border {m.pemenang === '2' ? (isDarkMode ? 'bg-amber-400/20 border-amber-400 text-amber-300 font-black' : 'bg-[#fde047] border-amber-500 text-amber-950 font-black') : (isDarkMode ? 'bg-white/[0.08] border-white/20 text-white font-black' : 'bg-slate-100 border-slate-400 text-black font-black')}">
-                  {m.score2 ?? '-'}
-                </span>
-              </div>
-            </div>
-          </div>
-        {:else}
-          <div class="empty-slot festival-empty-slot w-full border border-dashed {isDarkMode ? 'border-zinc-700 text-zinc-400 bg-white/[0.02]' : 'border-slate-400 text-slate-600 bg-white/40'} rounded-md h-[40px] flex items-center justify-center text-[8.5px] font-mono font-bold">
-            Kosong
-          </div>
-        {/if}
-      {/snippet}
-
-      <!-- Snippet: Group Quadrant / Band View -->
-            <div class="festival-canvas-wrapper w-full h-full max-w-[1064px] mx-auto p-1 overflow-hidden">
+      <div class="festival-canvas-wrapper w-full h-full max-w-[1064px] mx-auto p-1 overflow-hidden">
         <FestivalBracketSheet
           {baganId}
           baganKode={currentBaganInfo?.kode || baganInfo?.kode}
@@ -1784,9 +1540,9 @@
         />
       </div>
     {:else if elimRounds.length === 0 && isRepechageBagan}
-      <!-- Referchange without bouts: each finalist beat only one opponent, so the bronze is direct -->
+      <!-- Repechage without bouts: each finalist beat only one opponent, so the bronze is direct -->
       <div class="h-64 flex flex-col items-center justify-center text-center gap-3">
-        <p class="text-sm font-bold {isDarkMode ? 'text-zinc-200' : 'text-slate-800'}">Tidak ada partai referchange</p>
+        <p class="text-sm font-bold {isDarkMode ? 'text-zinc-200' : 'text-slate-800'}">Tidak ada partai repechage</p>
         <p class="text-xs {isDarkMode ? 'text-zinc-400' : 'text-slate-500'} max-w-md">
           Setiap finalis hanya mengalahkan satu lawan, jadi Juara 3A dan 3B langsung ditetapkan.
         </p>
@@ -1823,7 +1579,7 @@
             theme={isDarkMode ? "dark" : "light"}
             interactive
             {logoMap}
-            {isEditMode}
+            isEditMode={isEditMode && supportsSlotEditing}
             bind:editedMatchups
             {categoryAthletes}
             {tatamis}
@@ -1860,154 +1616,115 @@
   </div>
 {/if}
 
-<!-- Festival Quick Score Modal -->
-{#if festivalScoreModalMatch}
-  <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs animate-fade-in no-print">
-    <div class="bg-[#181a20] border border-white/15 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden font-sans text-zinc-200">
-      <div class="px-5 py-3.5 border-b border-white/10 flex items-center justify-between bg-[#20232b]">
-        <div class="flex items-center space-x-2">
-          <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-            {festivalScoreModalMatch.round === 2 ? 'FINAL' : 'SEMIFINAL'}
-          </span>
-          <h3 class="text-xs font-bold text-white uppercase">
-            Input Hasil Partai #{festivalScoreModalMatch.urutan}
-          </h3>
+<!-- Styled Repechage Confirmation Modal (replaces browser confirm()) -->
+{#if showRepechageConfirm && repechageInfo}
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs no-print font-sans"
+    onmousedown={(e) => {
+      if (e.target === e.currentTarget && !isGeneratingRepechage) showRepechageConfirm = false;
+    }}
+  >
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="repechage-confirm-title"
+      class="bg-[#181a20] border border-amber-500/35 rounded-2xl p-6 shadow-2xl w-full max-w-md text-zinc-200 space-y-4"
+    >
+      <h3 id="repechage-confirm-title" class="text-sm font-black uppercase tracking-wider font-mono text-white">
+        {repechageConfirmRegenerate ? "Buat Ulang Bagan Repechage?" : "Buat Bagan Repechage?"}
+      </h3>
+      {#if repechageConfirmRegenerate}
+        <p class="text-xs text-zinc-300 leading-relaxed">
+          Partai repechage yang ada akan diganti dengan susunan baru dari hasil terbaru.
+        </p>
+        <div class="p-3 rounded-xl bg-white/[0.04] border border-white/[0.08] text-xs font-mono text-zinc-300 space-y-1">
+          <div>Juara 3A: <strong class="text-white">{repechageInfo.pool_a_losers.length}</strong> atlet</div>
+          <div>Juara 3B: <strong class="text-white">{repechageInfo.pool_b_losers.length}</strong> atlet</div>
         </div>
-        <button
-          onclick={() => { festivalScoreModalMatch = null; }}
-          class="text-zinc-400 hover:text-white p-1 rounded"
-        >
-          ✕
-        </button>
-      </div>
-
-      <div class="p-5 space-y-4">
-        <!-- Aka (Red) Selection -->
-        <label
-          class="flex items-center justify-between p-3 rounded-xl border cursor-pointer transition {festWinner === '1' ? 'bg-red-500/15 border-red-500/50' : 'bg-white/[0.02] border-white/10 hover:bg-white/[0.04]'}"
-        >
-          <div class="flex items-center space-x-2.5 min-w-0">
-            <input
-              type="radio"
-              bind:group={festWinner}
-              value="1"
-              class="accent-red-500 w-4 h-4"
-            />
-            <div class="min-w-0">
-              <span class="text-[10px] font-mono font-bold text-red-400 uppercase block">AKA (MERAH)</span>
-              <span class="text-xs font-bold text-white truncate block">
-                {festivalScoreModalMatch.atlet1_nama || '—'}
-              </span>
-              <span class="text-[10px] text-zinc-400 block truncate">
-                {festivalScoreModalMatch.atlet1_kontingen || ''}
-              </span>
-            </div>
+      {:else}
+        <div class="p-3 rounded-xl bg-white/[0.04] border border-white/[0.08] text-xs space-y-2">
+          <div>
+            <span class="text-zinc-400">Finalis:</span>
+            <span class="text-white font-semibold"> {repechageInfo.finalist1_name ?? "-"} &amp; {repechageInfo.finalist2_name ?? "-"}</span>
           </div>
-          <input
-            type="text"
-            bind:value={festScore1}
-            class="w-14 text-center text-sm font-mono font-black py-1.5 rounded-lg bg-black/60 border border-white/20 text-white outline-none focus:border-red-400"
-          />
-        </label>
-
-        <!-- Ao (Blue) Selection -->
-        <label
-          class="flex items-center justify-between p-3 rounded-xl border cursor-pointer transition {festWinner === '2' ? 'bg-blue-500/15 border-blue-500/50' : 'bg-white/[0.02] border-white/10 hover:bg-white/[0.04]'}"
-        >
-          <div class="flex items-center space-x-2.5 min-w-0">
-            <input
-              type="radio"
-              bind:group={festWinner}
-              value="2"
-              class="accent-blue-500 w-4 h-4"
-            />
-            <div class="min-w-0">
-              <span class="text-[10px] font-mono font-bold text-blue-400 uppercase block">AO (BIRU)</span>
-              <span class="text-xs font-bold text-white truncate block">
-                {festivalScoreModalMatch.atlet2_nama || '—'}
-              </span>
-              <span class="text-[10px] text-zinc-400 block truncate">
-                {festivalScoreModalMatch.atlet2_kontingen || ''}
-              </span>
-            </div>
+          <div>
+            <span class="text-zinc-400">Kalah dari finalis 1 (Juara 3A):</span>
+            <span class="text-amber-200"> {repechageInfo.pool_a_losers.join(", ") || "-"}</span>
           </div>
-          <input
-            type="text"
-            bind:value={festScore2}
-            class="w-14 text-center text-sm font-mono font-black py-1.5 rounded-lg bg-black/60 border border-white/20 text-white outline-none focus:border-blue-400"
-          />
-        </label>
-      </div>
-
-      <div class="px-5 py-3.5 border-t border-white/10 flex items-center justify-between bg-[#20232b]">
+          <div>
+            <span class="text-zinc-400">Kalah dari finalis 2 (Juara 3B):</span>
+            <span class="text-amber-200"> {repechageInfo.pool_b_losers.join(", ") || "-"}</span>
+          </div>
+        </div>
+      {/if}
+      <div class="flex justify-end gap-2 pt-1">
         <button
           type="button"
-          onclick={resetFestMatch}
-          disabled={isSavingFestMatch}
-          class="px-3 py-1.5 text-xs text-rose-400 hover:text-rose-300 font-semibold rounded-lg hover:bg-rose-500/10 transition"
+          onclick={() => (showRepechageConfirm = false)}
+          disabled={isGeneratingRepechage}
+          class="h-9 px-3.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl transition cursor-pointer"
         >
-          Reset Partai
+          Batal
         </button>
-
-        <div class="flex items-center space-x-2">
-          <button
-            type="button"
-            onclick={() => { festivalScoreModalMatch = null; }}
-            class="px-3 py-1.5 text-xs text-zinc-400 hover:text-white rounded-lg transition"
-          >
-            Batal
-          </button>
-          <button
-            type="button"
-            onclick={saveFestScore}
-            disabled={isSavingFestMatch}
-            class="px-4 py-1.5 text-xs font-bold rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black shadow-md transition"
-          >
-            {isSavingFestMatch ? 'Menyimpan...' : 'Simpan Pemenang'}
-          </button>
-        </div>
+        <button
+          type="button"
+          onclick={confirmGenerateRepechage}
+          disabled={isGeneratingRepechage}
+          class="h-9 px-4 bg-amber-500 hover:bg-amber-400 text-black font-bold text-xs rounded-xl shadow-md transition disabled:opacity-40 cursor-pointer"
+        >
+          {isGeneratingRepechage ? "Membuat…" : repechageConfirmRegenerate ? "Buat Ulang" : "Buat Repechage"}
+        </button>
       </div>
     </div>
   </div>
 {/if}
 
 {#if lateModalOpen}
-  <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs no-print" role="dialog" aria-modal="true">
-    <div class="bg-[#181a20] border border-white/10 rounded-2xl p-6 shadow-2xl w-full max-w-md text-zinc-200">
-      <h3 class="text-base font-black text-white uppercase tracking-tight">Atlet Terlambat</h3>
-      <div class="mt-4 space-y-3">
-        <label class="block text-[11px] font-mono text-zinc-400 uppercase">
-          Nama atlet
-          <input
-            type="text"
-            bind:value={lateName}
-            class="mt-1 w-full bg-[#14161b] text-sm text-white px-3 py-2 rounded-xl border border-white/[0.1] focus:border-white/40 outline-none uppercase"
-          />
-        </label>
-        <label class="block text-[11px] font-mono text-zinc-400 uppercase">
-          Kontingen
-          <select bind:value={lateUtusanId} class="mt-1 w-full bg-[#14161b] text-sm text-white px-3 py-2 rounded-xl border border-white/[0.1] outline-none">
-            <option value={null}>—</option>
-            {#each lateUtusanList as u (u.id)}<option value={u.id}>{u.nama_utusan}</option>{/each}
-          </select>
-        </label>
-        <label class="block text-[11px] font-mono text-zinc-400 uppercase">
-          Perguruan
-          <select bind:value={latePerguruanId} class="mt-1 w-full bg-[#14161b] text-sm text-white px-3 py-2 rounded-xl border border-white/[0.1] outline-none">
-            <option value={null}>—</option>
-            {#each latePerguruanList as p (p.id)}<option value={p.id}>{p.nama_perguruan}</option>{/each}
-          </select>
-        </label>
-        {#if lateError}
-          <div class="text-xs text-rose-300 font-semibold">{lateError}</div>
-        {/if}
-      </div>
-      <div class="flex justify-end gap-2 mt-6">
-        <button type="button" onclick={() => (lateModalOpen = false)} class="h-9 px-3.5 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl">Batal</button>
-        <button type="button" onclick={saveLateAthlete} disabled={lateSaving} class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl shadow-md disabled:opacity-50">
-          {lateSaving ? "Menyimpan..." : "Tambahkan"}
-        </button>
-      </div>
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs no-print"
+    onmousedown={(e) => {
+      if (e.target === e.currentTarget && !lateSaving) lateModalOpen = false;
+    }}
+  >
+    <div role="dialog" aria-modal="true" aria-labelledby="late-athlete-title" class="bg-[#181a20] border border-white/10 rounded-2xl p-6 shadow-2xl w-full max-w-md text-zinc-200">
+      <h3 id="late-athlete-title" class="text-base font-black text-white uppercase tracking-tight">Atlet Terlambat</h3>
+      <form onsubmit={(e) => { e.preventDefault(); saveLateAthlete(); }}>
+        <div class="mt-4 space-y-3">
+          <label class="block text-[11px] font-mono text-zinc-400 uppercase">
+            Nama atlet
+            <input
+              type="text"
+              bind:value={lateName}
+              class="mt-1 w-full bg-[#14161b] text-sm text-white px-3 py-2 rounded-xl border border-white/[0.1] focus:border-white/40 outline-none uppercase select-text"
+            />
+          </label>
+          <label class="block text-[11px] font-mono text-zinc-400 uppercase">
+            Kontingen
+            <select bind:value={lateUtusanId} class="mt-1 w-full bg-[#14161b] text-sm text-white px-3 py-2 rounded-xl border border-white/[0.1] outline-none">
+              <option value={null}>—</option>
+              {#each lateUtusanList as u (u.id)}<option value={u.id}>{u.nama_utusan}</option>{/each}
+            </select>
+          </label>
+          <label class="block text-[11px] font-mono text-zinc-400 uppercase">
+            Perguruan
+            <select bind:value={latePerguruanId} class="mt-1 w-full bg-[#14161b] text-sm text-white px-3 py-2 rounded-xl border border-white/[0.1] outline-none">
+              <option value={null}>—</option>
+              {#each latePerguruanList as p (p.id)}<option value={p.id}>{p.nama_perguruan}</option>{/each}
+            </select>
+          </label>
+          {#if lateError}
+            <div class="text-xs text-rose-300 font-semibold">{lateError}</div>
+          {/if}
+        </div>
+        <div class="flex justify-end gap-2 mt-6">
+          <button type="button" onclick={() => (lateModalOpen = false)} disabled={lateSaving} class="h-9 px-3.5 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl cursor-pointer">Batal</button>
+          <button type="submit" disabled={lateSaving} class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl shadow-md disabled:opacity-50 cursor-pointer">
+            {lateSaving ? "Menyimpan..." : "Tambahkan"}
+          </button>
+        </div>
+      </form>
     </div>
   </div>
 {/if}
@@ -2045,93 +1762,26 @@
       background: #ffffff !important;
     }
   }
-
-  /* Screen Classes for Festival Bands & Quadrants */
-  .festival-bands-grid {
-    display: flex;
-    flex-direction: column;
-    height: 100%;
-    width: 100%;
-  }
-  .festival-quadrants-grid {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    height: 100%;
-    width: 100%;
-  }
-  .festival-quadrants-grid-4 {
-    grid-template-rows: repeat(2, 1fr) !important;
-  }
-  .festival-quadrants-grid-6 {
-    grid-template-rows: repeat(3, 1fr) !important;
-  }
-  .group-band {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    min-height: 200px;
-  }
-  .group-quadrant {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    min-height: 170px;
-    overflow: hidden;
-  }
-  .band-grid-2col,
-  .quadrant-grid-2col {
-    display: flex;
-    align-items: stretch;
-    justify-content: space-between;
-    gap: 0.25rem;
-    flex: 1;
-  }
-  .band-col-semi,
-  .band-col-final {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-  }
-  .festival-match-card {
-    min-height: 54px;
-  }
-  .connector-slot {
-    height: 54px;
-    min-height: 54px;
-    max-height: 54px;
-  }
-  .connector-spine-track {
-    top: 27px;
-    bottom: 27px;
-  }
-  .quadrant-connector-fork {
-    width: 24px;
-    flex-shrink: 0;
-    display: flex;
-    flex-direction: column;
-  }
-  .band-connector-fork {
-    width: 36px;
-    flex-shrink: 0;
-    display: flex;
-    flex-direction: column;
-  }
 </style>
 
 {#if showDeleteBagan}
-  <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs font-sans">
-    <div class="bg-[#181a20] border border-white/10 rounded-2xl p-6 shadow-2xl w-full max-w-md text-zinc-200 space-y-4">
-      <h3 class="text-sm font-black uppercase tracking-wider font-mono text-white">Hapus bagan?</h3>
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs font-sans no-print"
+    onmousedown={(e) => {
+      if (e.target === e.currentTarget && !isDeletingBagan) showDeleteBagan = false;
+    }}
+  >
+    <div role="dialog" aria-modal="true" aria-labelledby="delete-bagan-title" class="bg-[#181a20] border border-white/10 rounded-2xl p-6 shadow-2xl w-full max-w-md text-zinc-200 space-y-4">
+      <h3 id="delete-bagan-title" class="text-sm font-black uppercase tracking-wider font-mono text-white">Hapus bagan?</h3>
       <p class="text-xs text-zinc-300 leading-relaxed">
         {#if isRepechageBagan}
-          Hanya bagan <strong class="text-white">{baganName}</strong> yang dihapus. Bagan utama nomor ini tetap ada,
+          Hanya bagan <strong class="text-white">{displayBaganName}</strong> yang dihapus. Bagan utama nomor ini tetap ada,
           dan juara 3 kembali ke atlet yang kalah di semifinal.
+        {:else if isFestivalBagan || isBobBagan}
+          Bagan <strong class="text-white">{displayBaganName}</strong> akan dihapus. Data atlet dan bagan lainnya tetap tersimpan.
         {:else}
-          Bagan <strong class="text-white">{baganName}</strong> akan dihapus, termasuk pool dan final nomor ini bila ada.
+          Bagan <strong class="text-white">{displayBaganName}</strong> akan dihapus, termasuk pool dan final nomor ini bila ada.
           Atletnya tetap terdaftar dan nomor ini bisa diundi lagi dari menu Drawing.
         {/if}
       </p>

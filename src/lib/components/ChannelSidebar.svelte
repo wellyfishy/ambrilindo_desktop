@@ -38,6 +38,7 @@
     onOpenDrawingModal?: () => void;
     /** Manual drawing: free (no license), separate from the licensed random drawing. */
     onOpenManualDrawing?: () => void;
+    onOpenBobModal?: () => void;
     onOpenDrawingFestivalModal?: () => void;
     /** Festival format switched (bagans may have been deleted): reload the event. */
     onFestivalFormatChanged?: (format: FestivalFormat) => void;
@@ -68,6 +69,7 @@
     onOpenQrModal,
     onOpenDrawingModal,
     onOpenManualDrawing,
+    onOpenBobModal,
     onOpenDrawingFestivalModal,
     onFestivalFormatChanged,
     onNotify,
@@ -151,11 +153,10 @@
   } as const;
 
   const PERSIAPAN: NavItem[] = [
-    { type: "roster", id: "athletes", name: "Atlet", subtitle: "Daftar atlet dan roster peserta", icon: ICONS.users },
-    { type: "contingent", id: "contingents", name: "Kontingen", subtitle: "Data kontingen dan logo", icon: ICONS.flag },
     { type: "perguruan", id: "perguruans", name: "Perguruan", subtitle: "Data perguruan", icon: ICONS.school },
+    { type: "contingent", id: "contingents", name: "Kontingen", subtitle: "Data kontingen dan logo", icon: ICONS.flag },
     { type: "nomor_tanding", id: "categories", name: "Nomor tanding", subtitle: "Kategori dan nomor pertandingan", icon: ICONS.list },
-    { type: "timetable", id: "timetable-editor", name: "Jadwal", subtitle: "Jadwal pertandingan", icon: ICONS.calendar },
+    { type: "roster", id: "athletes", name: "Atlet", subtitle: "Daftar atlet dan roster peserta", icon: ICONS.users },
     { type: "wasit", id: "wasit-manager", name: "Wasit dan juri", subtitle: "Data wasit dan juri", icon: ICONS.referee },
   ];
   const HASIL: NavItem[] = [
@@ -165,9 +166,10 @@
   ];
   const PENGATURAN: NavItem[] = [
     { type: "sync", id: "cloud-sync", name: "Sinkronisasi web", subtitle: "Live sync ke ambrilindo.com", icon: ICONS.cloud },
-    { type: "master", id: "master-data", name: "Data master", subtitle: "Reset bagan dan data master", icon: ICONS.database },
+    { type: "master", id: "master-data", name: "Cadangan & Reset", subtitle: "Cadangan database dan reset data", icon: ICONS.database },
   ];
   const TATAMI_ITEM: NavItem = { type: "tatami", id: "tatami-manager", name: "Tatami", subtitle: "Arena dan akses venue", icon: ICONS.tatami };
+  const JADWAL_ITEM: NavItem = { type: "timetable", id: "timetable-editor", name: "Jadwal", subtitle: "Jadwal pertandingan", icon: ICONS.calendar };
 
   function selectNav(item: NavItem) {
     onSelectChannel({ type: item.type, id: item.id, name: item.name, subtitle: item.subtitle });
@@ -193,14 +195,28 @@
   let searchBagan = $state("");
   let isRoleDropdownOpen = $state(false);
 
-  // Scoreboard monitor, flyout state & running scoreboards
+  // Scoreboard monitor, click-triggered popover & running scoreboards
   let monitors = $state<MonitorOption[]>([]);
   let runningScoreboards = $state<number[]>([]);
   let isScoreboardMenuOpen = $state(false);
-  let hoveredTatami = $state<number | null>(null);
+  let selectedScoreboardTatami = $state<number>(1);
   let scoreboardBtnEl = $state<HTMLElement | null>(null);
-  let scoreboardFlyoutPos = $state<{ top: number; left: number }>({ top: 0, left: 330 });
-  let closeMenuTimer: any = null;
+  let scoreboardFlyoutPos = $state<{ top: number; left: number }>({ top: 0, left: 268 });
+
+  let scoreboardTatamiList = $derived(
+    tatamis.length > 0
+      ? tatamis.map((t) => t.tatami_number || 1)
+      : [1]
+  );
+
+  let effectiveScoreboardTatami = $derived.by(() => {
+    if (activeRole.startsWith("admin_tatami_")) {
+      return parseInt(activeRole.replace("admin_tatami_", "")) || 1;
+    }
+    return scoreboardTatamiList.includes(selectedScoreboardTatami)
+      ? selectedScoreboardTatami
+      : scoreboardTatamiList[0];
+  });
 
   function portal(node: HTMLElement) {
     if (typeof document !== "undefined") {
@@ -215,28 +231,18 @@
     };
   }
 
-  function scheduleCloseMenu() {
-    if (closeMenuTimer) clearTimeout(closeMenuTimer);
-    closeMenuTimer = setTimeout(() => {
-      isScoreboardMenuOpen = false;
-      hoveredTatami = null;
-    }, 300);
-  }
-
-  function cancelCloseMenu() {
-    if (closeMenuTimer) {
-      clearTimeout(closeMenuTimer);
-      closeMenuTimer = null;
-    }
-  }
-
   function openScoreboardMenu(el: HTMLElement) {
-    cancelCloseMenu();
     const rect = el.getBoundingClientRect();
+    const maxTop = typeof window !== "undefined" ? Math.max(12, window.innerHeight - 380) : rect.top;
     scoreboardFlyoutPos = {
-      top: Math.max(10, rect.top),
-      left: rect.right + 4,
+      top: Math.min(Math.max(12, rect.top), maxTop),
+      left: rect.right + 8,
     };
+    if (activeRole.startsWith("admin_tatami_")) {
+      selectedScoreboardTatami = parseInt(activeRole.replace("admin_tatami_", "")) || 1;
+    } else if (!scoreboardTatamiList.includes(selectedScoreboardTatami)) {
+      selectedScoreboardTatami = scoreboardTatamiList[0];
+    }
     loadMonitors();
     refreshRunningScoreboards();
     isScoreboardMenuOpen = true;
@@ -275,7 +281,6 @@
       window.open(withHostParam(`/scoreboard?tatami=${tatamiNum}`), `scoreboard_tatami_${tatamiNum}`);
     } finally {
       isScoreboardMenuOpen = false;
-      hoveredTatami = null;
     }
   }
 
@@ -307,7 +312,6 @@
       unsubLive();
       unsubBracket();
       window.removeEventListener("ambrilindo:timetable_updated", onTimetableUpdated);
-      if (closeMenuTimer) clearTimeout(closeMenuTimer);
     };
   });
 
@@ -578,7 +582,6 @@
     if (isEventMenuOpen) isEventMenuOpen = false;
     if (isScoreboardMenuOpen) {
       isScoreboardMenuOpen = false;
-      hoveredTatami = null;
     }
   }}
 />
@@ -701,33 +704,25 @@
       {#if !collapsed["pertandingan"]}
         <div class="mt-1 space-y-0.5">
           {@render navButton(TATAMI_ITEM, liveTatamiCount > 0 ? `${liveTatamiCount} live` : `${tatamis.length}`)}
+          {@render navButton(JADWAL_ITEM)}
 
-          <!-- Scoreboard (flyout: pick tatami, then monitor) -->
-          <div
-            bind:this={scoreboardBtnEl}
-            class="relative"
-            role="region"
-            aria-label="Menu scoreboard"
-            onmouseenter={() => {
-              if (scoreboardBtnEl) openScoreboardMenu(scoreboardBtnEl);
-            }}
-            onmouseleave={scheduleCloseMenu}
-          >
+          <!-- Scoreboard (click-triggered popover: pick tatami & monitor in one stable panel) -->
+          <div bind:this={scoreboardBtnEl} class="relative">
             <button
               type="button"
               onclick={() => {
-                if (scoreboardBtnEl) {
-                  if (isScoreboardMenuOpen) {
-                    isScoreboardMenuOpen = false;
-                    hoveredTatami = null;
-                  } else {
-                    openScoreboardMenu(scoreboardBtnEl);
-                  }
+                if (!scoreboardBtnEl) return;
+                if (isScoreboardMenuOpen) {
+                  isScoreboardMenuOpen = false;
+                } else {
+                  openScoreboardMenu(scoreboardBtnEl);
                 }
               }}
-              aria-haspopup="menu"
+              aria-haspopup="dialog"
               aria-expanded={isScoreboardMenuOpen}
-              class="w-full h-8 flex items-center gap-2.5 px-2.5 rounded-lg text-[13px] transition text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+              class="w-full h-8 flex items-center gap-2.5 px-2.5 rounded-lg text-[13px] transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 {isScoreboardMenuOpen
+                ? 'bg-white/[0.08] text-white font-semibold'
+                : 'text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-100'}"
             >
               {@render navIcon(ICONS.tv)}
               <span class="flex-1 min-w-0 truncate text-left">Scoreboard</span>
@@ -741,122 +736,111 @@
               {/if}
             </button>
 
-            <!-- Flyout Menu Popover (Fixed to viewport with anti-flicker bridge) -->
             {#if isScoreboardMenuOpen}
+              {@const targetTatami = effectiveScoreboardTatami}
+              {@const isTargetRunning = runningScoreboards.includes(targetTatami)}
+              <button
+                use:portal
+                type="button"
+                class="fixed inset-0 z-[9998] cursor-default"
+                onclick={() => (isScoreboardMenuOpen = false)}
+                tabindex="-1"
+                aria-label="Tutup menu scoreboard"
+              ></button>
               <div
                 use:portal
-                role="region"
-                aria-label="Menu Pilihan Tatami dan Monitor"
+                role="dialog"
+                aria-label="Proyeksi Scoreboard"
                 style="top: {scoreboardFlyoutPos.top}px; left: {scoreboardFlyoutPos.left}px;"
-                onmouseenter={cancelCloseMenu}
-                onmouseleave={scheduleCloseMenu}
-                class="fixed z-[9999] bg-[#181a20] border border-[#2b2d31] rounded-xl shadow-2xl p-2 w-64 text-xs animate-in fade-in zoom-in-95 duration-100 before:content-[''] before:absolute before:-left-3 before:top-0 before:w-4 before:h-full"
+                class="fixed z-[9999] bg-[#181a20] border border-white/[0.14] rounded-xl shadow-2xl p-3 w-72 text-xs font-sans space-y-3 animate-in fade-in zoom-in-95 duration-100"
               >
-                {#if activeRole === "admin_utama"}
-                  <div class="px-2 py-1 text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500 border-b border-[#2b2d31] mb-1 flex items-center justify-between">
-                    <span>PILIH TATAMI</span>
+                <div class="flex items-center justify-between border-b border-white/[0.08] pb-2">
+                  <div class="flex items-center gap-2">
+                    <span class="text-[11px] font-bold uppercase tracking-wider text-white">Proyeksi Scoreboard</span>
                     {#if runningScoreboards.length > 0}
-                      <span class="text-[9px] text-red-400 font-bold">{runningScoreboards.length} Berjalan</span>
+                      <span class="px-1.5 py-0.5 rounded bg-red-500/15 border border-red-500/30 text-[10px] font-mono font-bold text-red-300">
+                        {runningScoreboards.length} aktif
+                      </span>
                     {/if}
                   </div>
-                  <div class="space-y-0.5">
-                    {#each (tatamis.length > 0 ? tatamis : [{ id: 1, tatami_number: 1 }]) as tItem}
-                      {@const tNum = tItem.tatami_number || 1}
-                      {@const isRunning = runningScoreboards.includes(tNum)}
-                      <div
-                        class="relative"
-                        role="menuitem"
-                        tabindex="-1"
-                        onmouseenter={() => (hoveredTatami = tNum)}
-                      >
-                        <div class="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg font-bold transition {hoveredTatami === tNum ? 'bg-[#5865f2] text-white shadow' : 'text-zinc-300 hover:bg-white/[0.05]'}">
-                          <button
-                            type="button"
-                            class="flex-1 text-left flex items-center space-x-1.5 min-w-0"
-                            onclick={() => (hoveredTatami = tNum)}
-                          >
-                            <span>Tatami {tNum}</span>
-                            <span class="text-[10px] font-mono">›</span>
-                          </button>
+                  <button
+                    type="button"
+                    onclick={() => (isScoreboardMenuOpen = false)}
+                    class="w-6 h-6 rounded-md text-zinc-400 hover:text-white hover:bg-white/[0.08] flex items-center justify-center transition cursor-pointer"
+                    aria-label="Tutup"
+                  >
+                    <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                    </svg>
+                  </button>
+                </div>
 
-                          <!-- Red Stop Logo & Badge if running -->
+                {#if activeRole === "admin_utama"}
+                  <div class="space-y-1.5">
+                    <span class="text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500 block">1. Pilih Tatami</span>
+                    <div class="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto pr-0.5">
+                      {#each scoreboardTatamiList as tNum (tNum)}
+                        {@const selected = targetTatami === tNum}
+                        {@const isRunning = runningScoreboards.includes(tNum)}
+                        <button
+                          type="button"
+                          onclick={() => (selectedScoreboardTatami = tNum)}
+                          class="h-7 px-2.5 rounded-lg text-[11px] font-semibold transition inline-flex items-center gap-1.5 cursor-pointer {selected
+                            ? 'bg-white text-black font-bold shadow-sm'
+                            : 'bg-[#111216] text-zinc-300 border border-white/[0.08] hover:border-white/25 hover:text-white'}"
+                        >
                           {#if isRunning}
-                            <button
-                              type="button"
-                              onclick={(e) => {
-                                e.stopPropagation();
-                                handleStopScoreboard(tNum);
-                              }}
-                              class="px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white font-mono text-[9px] font-black tracking-wider flex items-center space-x-1 shadow transition active:scale-95 shrink-0 ml-1.5"
-                              title="Hentikan & Tutup Scoreboard Tatami {tNum}"
-                            >
-                              <span class="w-1.5 h-1.5 bg-white rounded-xs"></span>
-                              <span>STOP</span>
-                            </button>
+                            <span class="w-1.5 h-1.5 rounded-full {selected ? 'bg-red-600' : 'bg-red-500'}" aria-label="Aktif"></span>
                           {/if}
-                        </div>
-
-                        <!-- Nested Monitors Menu -->
-                        {#if hoveredTatami === tNum}
-                          <div class="absolute left-full top-0 ml-1 z-50 bg-[#14161b] border border-[#2b2d31] rounded-xl shadow-2xl p-2 w-56 text-xs before:content-[''] before:absolute before:-left-3 before:top-0 before:w-4 before:h-full">
-                            <div class="px-2 py-1 text-[10px] font-mono font-bold uppercase tracking-wider text-amber-400 border-b border-[#2b2d31] mb-1 flex items-center justify-between">
-                              <span>Tatami {tNum} - Pilih Monitor:</span>
-                              {#if isRunning}
-                                <span class="text-[9px] text-red-400 font-bold">AKTIF</span>
-                              {/if}
-                            </div>
-                            {#if monitors.length === 0}
-                              <div class="px-2 py-2 text-zinc-500 text-[11px]">Memuat monitor...</div>
-                            {:else}
-                              {#each monitors as mon}
-                                <button
-                                  type="button"
-                                  onclick={() => handleLaunchScoreboard(tNum, mon.id)}
-                                  class="w-full text-left px-2 py-1.5 rounded-lg text-zinc-200 hover:bg-[#5865f2] hover:text-white transition flex flex-col mb-0.5"
-                                >
-                                  <span class="font-bold">{mon.name} {mon.is_primary ? '(Utama)' : '(Eksternal)'}</span>
-                                  <span class="text-[10px] font-mono text-zinc-400">{mon.width}x{mon.height}</span>
-                                </button>
-                              {/each}
-                            {/if}
-                          </div>
-                        {/if}
-                      </div>
-                    {/each}
+                          <span>Tatami {tNum}</span>
+                        </button>
+                      {/each}
+                    </div>
                   </div>
-                {:else}
-                  <!-- Admin Tatami X: Tatami automatically locked, only select monitor -->
-                  {@const assignedTatamiNum = parseInt(activeRole.replace("admin_tatami_", "")) || 1}
-                  {@const isRunning = runningScoreboards.includes(assignedTatamiNum)}
-                  <div class="px-2 py-1 text-[10px] font-mono font-bold uppercase tracking-wider text-amber-400 border-b border-[#2b2d31] mb-1 flex items-center justify-between">
-                    <span>Tatami {assignedTatamiNum} - Monitor</span>
-                    {#if isRunning}
+                {/if}
+
+                <div class="space-y-1.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-400">
+                      {activeRole === "admin_utama" ? `2. Monitor · Tatami ${targetTatami}` : `Monitor · Tatami ${targetTatami}`}
+                    </span>
+                    {#if isTargetRunning}
                       <button
                         type="button"
-                        onclick={() => handleStopScoreboard(assignedTatamiNum)}
-                        class="px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white font-mono text-[9px] font-black tracking-wider flex items-center space-x-1 shadow transition active:scale-95"
-                        title="Hentikan & Tutup Scoreboard Tatami {assignedTatamiNum}"
+                        onclick={() => handleStopScoreboard(targetTatami)}
+                        class="px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white font-mono text-[10px] font-bold tracking-wider inline-flex items-center gap-1 shadow transition active:scale-95 cursor-pointer"
+                        title="Hentikan & Tutup Scoreboard Tatami {targetTatami}"
                       >
-                        <span class="w-1.5 h-1.5 bg-white rounded-xs"></span>
+                        <span class="w-1.5 h-1.5 bg-white rounded-xs" aria-hidden="true"></span>
                         <span>STOP</span>
                       </button>
                     {/if}
                   </div>
+
                   {#if monitors.length === 0}
-                    <div class="px-2 py-2 text-zinc-500 text-[11px]">Memuat monitor...</div>
+                    <div class="px-2.5 py-2 text-zinc-500 text-[11px] bg-[#111216] rounded-lg border border-white/[0.06]">
+                      Memuat daftar monitor…
+                    </div>
                   {:else}
-                    {#each monitors as mon}
-                      <button
-                        type="button"
-                        onclick={() => handleLaunchScoreboard(assignedTatamiNum, mon.id)}
-                        class="w-full text-left px-2 py-1.5 rounded-lg text-zinc-200 hover:bg-[#5865f2] hover:text-white transition flex flex-col mb-0.5"
-                      >
-                        <span class="font-bold">{mon.name} {mon.is_primary ? '(Utama)' : '(Eksternal)'}</span>
-                        <span class="text-[10px] font-mono text-zinc-400">{mon.width}x{mon.height}</span>
-                      </button>
-                    {/each}
+                    <div class="space-y-1 max-h-44 overflow-y-auto pr-0.5">
+                      {#each monitors as mon (mon.id)}
+                        <button
+                          type="button"
+                          onclick={() => handleLaunchScoreboard(targetTatami, mon.id)}
+                          class="w-full text-left px-2.5 py-2 rounded-lg bg-[#111216] hover:bg-white/[0.09] border border-white/[0.08] hover:border-white/25 text-zinc-200 hover:text-white transition flex items-center justify-between gap-2 cursor-pointer"
+                        >
+                          <span class="min-w-0">
+                            <span class="block font-semibold text-white truncate">
+                              {mon.name} {mon.is_primary ? "(Utama)" : "(Eksternal)"}
+                            </span>
+                            <span class="block text-[10px] font-mono text-zinc-500">{mon.width}×{mon.height}</span>
+                          </span>
+                          <span class="text-[10px] font-semibold text-zinc-400 shrink-0">Tampilkan →</span>
+                        </button>
+                      {/each}
+                    </div>
                   {/if}
-                {/if}
+                </div>
               </div>
             {/if}
           </div>
@@ -900,54 +884,140 @@
       {/if}
     </div>
 
-    <!-- Group 4: Bagan Kategori ({openBagans.length}) -->
-    <div>
-      <div class="flex items-center justify-between gap-1.5 px-1 py-1">
-        <button
-          type="button"
-          onclick={() => (collapseBagan = !collapseBagan)}
-          aria-expanded={!collapseBagan}
-          class="flex items-center gap-1 text-[11px] font-semibold text-zinc-500 hover:text-zinc-300 transition rounded-md min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-        >
-          <span class="whitespace-nowrap">
-            Bagan ({isScheduleFilterActive ? `${filteredOpenBagans.length}/${openBagans.length}` : openBagans.length})
-          </span>
-          <svg class="w-3.5 h-3.5 shrink-0 transition-transform {collapseBagan ? '-rotate-90' : ''}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" /></svg>
-        </button>
-
-        <div class="flex items-center gap-1 shrink-0">
-        <button
-          type="button"
-          onclick={(e) => {
-            e.stopPropagation();
-            onOpenManualDrawing?.();
-          }}
-          title="Buat bagan prestasi dengan menempatkan atlet sendiri"
-          class="h-6.5 px-1.5 rounded-md text-[10.5px] font-semibold text-zinc-200 hover:text-white hover:bg-white/[0.06] border border-white/[0.14] transition flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-        >
-          <svg class="w-3 h-3 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h6v4H4zM4 14h6v4H4zM10 8h4v8h-4M14 12h6" /></svg>
-          <span>Manual</span>
-        </button>
-        <button
-          type="button"
-          onclick={(e) => {
-            e.stopPropagation();
-            onOpenDrawingModal?.();
-          }}
-          title="Drawing bagan prestasi otomatis"
-          class="h-6.5 px-1.5 rounded-md text-[10.5px] font-semibold text-amber-300 hover:text-amber-200 hover:bg-amber-400/10 border border-amber-500/25 transition flex items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/50"
-        >
-          {#if !hasModule("drawing")}
-            <svg class="w-3 h-3 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-label="Terkunci"><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 018 0v4" /></svg>
-          {:else}
-            <svg class="w-3 h-3 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14" /></svg>
+    <!-- Shared Schedule Filter (applies to both Prestasi Bagan & Festival Bagan) -->
+    {#if hasScheduleFilter && (openBagans.length > 0 || festivalBagans.length > 0)}
+      <div class="pt-2 border-t border-white/[0.06]">
+        <div class="flex items-center justify-between px-2.5 pb-1">
+          <span class="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">Filter Jadwal Bagan</span>
+          {#if isScheduleFilterActive}
+            <button
+              type="button"
+              onclick={resetScheduleFilter}
+              class="text-[10px] font-semibold text-zinc-400 hover:text-white transition cursor-pointer"
+            >
+              Reset
+            </button>
           {/if}
-          <span>Drawing</span>
-        </button>
+        </div>
+        <div class="p-2 rounded-lg bg-black/30 border border-white/[0.08] space-y-1.5">
+          {#if dayOptions.length > 0}
+            <div class="flex items-start gap-1.5">
+              <span class="text-[10px] font-medium text-zinc-500 w-[34px] shrink-0 pt-[3px]">Hari</span>
+              <div class="flex items-center flex-wrap gap-1 flex-1 min-w-0">
+                <button
+                  type="button"
+                  onclick={() => (selectedDayId = "all")}
+                  class="px-1.5 py-0.5 rounded-md text-[10px] leading-tight transition cursor-pointer {selectedDayId === 'all'
+                    ? 'bg-white text-black font-bold border border-transparent'
+                    : 'bg-white/[0.04] text-zinc-400 hover:text-white hover:bg-white/[0.09] border border-white/[0.06]'}"
+                >
+                  All
+                </button>
+                {#each dayOptions as d (d.dayId)}
+                  <button
+                    type="button"
+                    onclick={() => (selectedDayId = d.dayId)}
+                    title={d.date ? `${d.label} (${d.date}${d.isToday ? ' · Hari ini' : ''})` : d.label}
+                    class="px-1.5 py-0.5 rounded-md text-[10px] leading-tight transition cursor-pointer inline-flex items-center gap-1 {selectedDayId === d.dayId
+                      ? 'bg-white text-black font-bold border border-transparent'
+                      : 'bg-white/[0.04] text-zinc-400 hover:text-white hover:bg-white/[0.09] border border-white/[0.06]'}"
+                  >
+                    <span>{d.label}</span>
+                    {#if d.isToday}
+                      <span
+                        class="w-1.5 h-1.5 rounded-full {selectedDayId === d.dayId ? 'bg-emerald-600' : 'bg-emerald-400'}"
+                        aria-label="Hari ini"
+                      ></span>
+                    {/if}
+                  </button>
+                {/each}
+              </div>
+            </div>
+          {/if}
+
+          {#if tatamiOptions.length > 0}
+            <div class="flex items-start gap-1.5">
+              <span class="text-[10px] font-medium text-zinc-500 w-[34px] shrink-0 pt-[3px]">Tatami</span>
+              <div class="flex items-center flex-wrap gap-1 flex-1 min-w-0">
+                <button
+                  type="button"
+                  onclick={() => (selectedTatami = "all")}
+                  class="px-1.5 py-0.5 rounded-md text-[10px] leading-tight transition cursor-pointer {selectedTatami === 'all'
+                    ? 'bg-white text-black font-bold border border-transparent'
+                    : 'bg-white/[0.04] text-zinc-400 hover:text-white hover:bg-white/[0.09] border border-white/[0.06]'}"
+                >
+                  All
+                </button>
+                {#each tatamiOptions as t (t.tatamiNumber)}
+                  <button
+                    type="button"
+                    onclick={() => (selectedTatami = t.tatamiNumber)}
+                    title={t.label}
+                    class="px-1.5 py-0.5 rounded-md text-[10px] leading-tight font-mono transition cursor-pointer {selectedTatami === t.tatamiNumber
+                      ? 'bg-white text-black font-bold border border-transparent'
+                      : 'bg-white/[0.04] text-zinc-400 hover:text-white hover:bg-white/[0.09] border border-white/[0.06]'}"
+                  >
+                    {t.shortLabel}
+                  </button>
+                {/each}
+              </div>
+            </div>
+          {/if}
         </div>
       </div>
+    {/if}
+
+    <!-- Group 4: Bagan Kategori ({openBagans.length}) -->
+    <div class="{hasScheduleFilter && (openBagans.length > 0 || festivalBagans.length > 0) ? '' : 'pt-2 border-t border-white/[0.06]'}">
+      <button
+        type="button"
+        onclick={() => (collapseBagan = !collapseBagan)}
+        aria-expanded={!collapseBagan}
+        class="w-full flex items-center justify-between px-2.5 py-1 text-[11px] font-semibold text-zinc-500 hover:text-zinc-300 transition rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+      >
+        <span class="whitespace-nowrap">
+          Bagan ({isScheduleFilterActive ? `${filteredOpenBagans.length}/${openBagans.length}` : openBagans.length})
+        </span>
+        <svg class="w-3.5 h-3.5 shrink-0 transition-transform {collapseBagan ? '-rotate-90' : ''}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" /></svg>
+      </button>
 
       {#if !collapseBagan}
+        <div class="mt-1.5 grid {onOpenBobModal ? 'grid-cols-3' : 'grid-cols-2'} gap-1">
+          <button
+            type="button"
+            onclick={() => onOpenManualDrawing?.()}
+            title="Buat bagan prestasi dengan menempatkan atlet sendiri"
+            class="h-7 px-1.5 rounded-lg text-[10.5px] font-semibold text-zinc-200 hover:text-white hover:bg-white/[0.06] border border-white/[0.12] transition flex items-center justify-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+          >
+            <svg class="w-3 h-3 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h6v4H4zM4 14h6v4H4zM10 8h4v8h-4M14 12h6" /></svg>
+            <span class="truncate">Manual</span>
+          </button>
+          <button
+            type="button"
+            onclick={() => onOpenDrawingModal?.()}
+            title="Drawing bagan prestasi otomatis"
+            class="h-7 px-1.5 rounded-lg text-[10.5px] font-semibold text-amber-300 hover:text-amber-200 hover:bg-amber-400/10 border border-amber-500/25 transition flex items-center justify-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/50"
+          >
+            {#if !hasModule("drawing")}
+              <svg class="w-3 h-3 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-label="Terkunci"><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 018 0v4" /></svg>
+            {:else}
+              <svg class="w-3 h-3 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14" /></svg>
+            {/if}
+            <span class="truncate">Drawing</span>
+          </button>
+          {#if onOpenBobModal}
+            <button
+              type="button"
+              onclick={() => onOpenBobModal?.()}
+              title="Himpun para juara 1 (emas) ke dalam bagan Best of the Best (BOB)"
+              class="h-7 px-1.5 rounded-lg text-[10.5px] font-semibold text-amber-200 hover:text-amber-100 hover:bg-amber-500/15 border border-amber-500/30 transition flex items-center justify-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/50"
+            >
+              <svg class="w-3 h-3 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M8 21h8M12 17v4M7 4h10v5a5 5 0 01-10 0V4zM17 5h3v2a3 3 0 01-3 3M7 5H4v2a3 3 0 003 3" /></svg>
+              <span class="truncate">BOB</span>
+            </button>
+          {/if}
+        </div>
+
         {#if openBagans.length > 5}
           <div class="mt-1.5">
             <input
@@ -957,74 +1027,6 @@
               aria-label="Cari bagan"
               class="w-full bg-black/40 text-zinc-200 text-[12.5px] px-2.5 py-1.5 rounded-lg border border-white/[0.08] focus:border-white/[0.3] outline-none select-text"
             />
-          </div>
-        {/if}
-
-        {#if hasScheduleFilter}
-          <div class="mt-1.5 p-2 rounded-lg bg-black/30 border border-white/[0.08] space-y-1.5">
-            {#if dayOptions.length > 0}
-              <div class="flex items-start gap-1.5">
-                <span class="text-[10px] font-medium text-zinc-500 w-[34px] shrink-0 pt-[3px]">Hari</span>
-                <div class="flex items-center flex-wrap gap-1 flex-1 min-w-0">
-                  <button
-                    type="button"
-                    onclick={() => (selectedDayId = "all")}
-                    class="px-1.5 py-0.5 rounded-md text-[10px] leading-tight transition cursor-pointer {selectedDayId === 'all'
-                      ? 'bg-white text-black font-bold border border-transparent'
-                      : 'bg-white/[0.04] text-zinc-400 hover:text-white hover:bg-white/[0.09] border border-white/[0.06]'}"
-                  >
-                    All
-                  </button>
-                  {#each dayOptions as d (d.dayId)}
-                    <button
-                      type="button"
-                      onclick={() => (selectedDayId = d.dayId)}
-                      title={d.date ? `${d.label} (${d.date}${d.isToday ? ' · Hari ini' : ''})` : d.label}
-                      class="px-1.5 py-0.5 rounded-md text-[10px] leading-tight transition cursor-pointer inline-flex items-center gap-1 {selectedDayId === d.dayId
-                        ? 'bg-white text-black font-bold border border-transparent'
-                        : 'bg-white/[0.04] text-zinc-400 hover:text-white hover:bg-white/[0.09] border border-white/[0.06]'}"
-                    >
-                      <span>{d.label}</span>
-                      {#if d.isToday}
-                        <span
-                          class="w-1.5 h-1.5 rounded-full {selectedDayId === d.dayId ? 'bg-emerald-600' : 'bg-emerald-400'}"
-                          aria-label="Hari ini"
-                        ></span>
-                      {/if}
-                    </button>
-                  {/each}
-                </div>
-              </div>
-            {/if}
-
-            {#if tatamiOptions.length > 0}
-              <div class="flex items-start gap-1.5">
-                <span class="text-[10px] font-medium text-zinc-500 w-[34px] shrink-0 pt-[3px]">Tatami</span>
-                <div class="flex items-center flex-wrap gap-1 flex-1 min-w-0">
-                  <button
-                    type="button"
-                    onclick={() => (selectedTatami = "all")}
-                    class="px-1.5 py-0.5 rounded-md text-[10px] leading-tight transition cursor-pointer {selectedTatami === 'all'
-                      ? 'bg-white text-black font-bold border border-transparent'
-                      : 'bg-white/[0.04] text-zinc-400 hover:text-white hover:bg-white/[0.09] border border-white/[0.06]'}"
-                  >
-                    All
-                  </button>
-                  {#each tatamiOptions as t (t.tatamiNumber)}
-                    <button
-                      type="button"
-                      onclick={() => (selectedTatami = t.tatamiNumber)}
-                      title={t.label}
-                      class="px-1.5 py-0.5 rounded-md text-[10px] leading-tight font-mono transition cursor-pointer {selectedTatami === t.tatamiNumber
-                        ? 'bg-white text-black font-bold border border-transparent'
-                        : 'bg-white/[0.04] text-zinc-400 hover:text-white hover:bg-white/[0.09] border border-white/[0.06]'}"
-                    >
-                      {t.shortLabel}
-                    </button>
-                  {/each}
-                </div>
-              </div>
-            {/if}
           </div>
         {/if}
 
@@ -1315,7 +1317,7 @@
         ></button>
 
         <div
-          class="absolute bottom-16 left-0 w-64 bg-[#181a20] border border-white/[0.14] rounded-xl shadow-2xl p-1.5 space-y-1 z-50 animate-in fade-in zoom-in-95 duration-100"
+          class="absolute bottom-16 left-0 w-64 max-h-[60vh] overflow-y-auto bg-[#181a20] border border-white/[0.14] rounded-xl shadow-2xl p-1.5 space-y-1 z-50 animate-in fade-in zoom-in-95 duration-100"
         >
           <div class="px-2.5 py-1.5 text-[10px] font-mono font-bold text-zinc-400 uppercase border-b border-white/[0.08] mb-1 flex items-center justify-between">
             <span>PILIH ROLE</span>
@@ -1373,11 +1375,12 @@
       {/if}
     </div>
 
-    <!-- Quick Tool Buttons -->
+    <!-- Quick Tool Button (Kembali ke layar awal lives in the Event Switcher menu above) -->
     <div class="flex items-center space-x-1 shrink-0">
       <button
+        type="button"
         onclick={onOpenQrModal}
-        class="p-2 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.06] transition"
+        class="p-2 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.06] transition cursor-pointer"
         title="QR untuk tablet"
         aria-label="QR untuk tablet"
       >
@@ -1386,17 +1389,6 @@
           <rect x="14" y="3" width="7" height="7"/>
           <rect x="3" y="14" width="7" height="7"/>
           <rect x="14" y="14" width="7" height="7"/>
-        </svg>
-      </button>
-
-      <button
-        onclick={onReturnToLanding}
-        class="p-2 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.06] transition"
-        title="Kembali ke layar awal"
-        aria-label="Kembali ke layar awal"
-      >
-        <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 9V5.25A2.25 2.25 0 0013.5 3h-6a2.25 2.25 0 00-2.25 2.25v13.5A2.25 2.25 0 007.5 21h6a2.25 2.25 0 002.25-2.25V15m3 0l3-3m0 0l-3-3m3 3H9" />
         </svg>
       </button>
     </div>
