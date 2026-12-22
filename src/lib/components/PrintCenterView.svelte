@@ -6,6 +6,7 @@
 <script lang="ts">
   import ResultsBookletView from "$lib/components/ResultsBookletView.svelte";
   import PerguruanLogoPickerModal from "$lib/components/PerguruanLogoPickerModal.svelte";
+  import ConfirmModal from "$lib/components/ConfirmModal.svelte";
   import { invoke } from "$lib/api_client";
   import type { BaganDaysResult, KopSurat, TatamiItem } from "$lib/types";
   import {
@@ -95,7 +96,14 @@
     kopKontak !== kopSaved.kontak ||
     kopLogo !== kopSaved.logo
   );
+  let kopExpanded = $state(true);
+  let showResetCoverConfirm = $state(false);
   let bookletKey = $state(0);
+
+  // In Roster Bagan mode, collapse Kop Surat by default so Hari/Tatami & Sampul sit immediately above the fold.
+  $effect(() => {
+    kopExpanded = documentKind === "booklet_hasil";
+  });
 
   $effect(() => {
     const id = eventId;
@@ -216,23 +224,29 @@
   }
 
   async function handleLogoFile(e: Event) {
-    const file = (e.currentTarget as HTMLInputElement).files?.[0];
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
     if (!file) return;
     try {
       settings.customLogo = await readImage(file, 900, "image/png");
       settings.logoMode = "custom";
     } catch (err: any) {
       onShowToast?.(`Gagal memuat logo: ${err?.message || err}`);
+    } finally {
+      input.value = "";
     }
   }
 
   async function handleBackgroundFile(e: Event) {
-    const file = (e.currentTarget as HTMLInputElement).files?.[0];
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
     if (!file) return;
     try {
       settings.customBackground = await readImage(file, 2000, "image/jpeg");
     } catch (err: any) {
       onShowToast?.(`Gagal memuat gambar latar: ${err?.message || err}`);
+    } finally {
+      input.value = "";
     }
   }
 
@@ -251,9 +265,10 @@
     }
   }
 
-  function resetCover() {
+  function confirmResetCover() {
     clearCoverSettings(eventId, coverDoc);
     settings = defaultCoverSettings();
+    showResetCoverConfirm = false;
     onShowToast?.("Sampul dikembalikan ke default.");
   }
 
@@ -283,61 +298,9 @@
     </div>
 
     <div class="flex-1 overflow-y-auto px-5 py-4 space-y-5 scrollbar-thin">
-      <div class="space-y-3 pb-4 border-b border-white/[0.08]">
-        <span class="text-sm font-semibold text-zinc-200">Kop surat &amp; venue</span>
-        <label class="block">
-          <span class="text-xs text-zinc-400">Nama organisasi</span>
-          <input type="text" bind:value={kopNama} placeholder={eventName || "Panitia pelaksana"} class="mt-1 w-full bg-[#181a20] text-sm text-white px-2.5 py-1.5 rounded-lg border border-white/[0.1] focus:border-white/30 outline-none placeholder:text-zinc-500 select-text" />
-        </label>
-        <label class="block">
-          <span class="text-xs text-zinc-400">Alamat venue</span>
-          <textarea rows="2" bind:value={kopAlamat} placeholder={"GOR Segiri\nSamarinda"} class="mt-1 w-full resize-none bg-[#181a20] text-sm text-white px-2.5 py-1.5 rounded-lg border border-white/[0.1] focus:border-white/30 outline-none placeholder:text-zinc-500 select-text"></textarea>
-          <span class="text-[11px] text-zinc-500">Baris pertama dicetak sebagai venue di bagan dan buku.</span>
-        </label>
-        <label class="block">
-          <span class="text-xs text-zinc-400">Kontak / tanggal pelaksanaan</span>
-          <input type="text" bind:value={kopKontak} class="mt-1 w-full bg-[#181a20] text-sm text-white px-2.5 py-1.5 rounded-lg border border-white/[0.1] focus:border-white/30 outline-none select-text" />
-        </label>
-        <div class="space-y-1.5">
-          <span class="text-xs text-zinc-400 block">Logo kop surat</span>
-          <div class="flex items-center gap-2">
-            {#if kopLogo}
-              <img src={kopLogo} alt="Logo kop surat" class="w-9 h-9 object-contain rounded bg-white p-0.5 shrink-0" />
-            {/if}
-            <label class="flex-1 text-center py-1.5 px-2.5 rounded-lg bg-[#181a20] hover:bg-white/[0.06] border border-white/[0.1] text-xs font-medium text-zinc-200 cursor-pointer transition">
-              {kopLogo ? "Ganti logo" : "Unggah logo"}
-              <input type="file" accept="image/*" onchange={handleKopLogoFile} class="hidden" />
-            </label>
-            <button
-              type="button"
-              onclick={() => (kopLogoPickerOpen = true)}
-              class="py-1.5 px-2.5 rounded-lg bg-[#181a20] hover:bg-white/[0.06] border border-white/[0.1] text-xs font-medium text-zinc-200 transition cursor-pointer shrink-0"
-            >
-              Perguruan
-            </button>
-            {#if kopLogo}
-              <button
-                type="button"
-                onclick={() => (kopLogo = null)}
-                class="py-1.5 px-2.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-xs text-rose-300 transition"
-              >
-                Hapus
-              </button>
-            {/if}
-          </div>
-        </div>
-        <button
-          type="button"
-          onclick={saveKop}
-          disabled={!kopDirty || isSavingKop}
-          class="w-full h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl shadow-md transition disabled:opacity-40 disabled:cursor-not-allowed"
-        >
-          {isSavingKop ? "Menyimpan..." : kopDirty ? "Simpan kop surat" : "Tersimpan"}
-        </button>
-      </div>
-
       {#if documentKind === "roster_bagan"}
-        <div class="space-y-3">
+        <div class="space-y-3 pb-4 border-b border-white/[0.08]">
+          <span class="text-sm font-semibold text-zinc-200">Pilih jadwal</span>
           <label class="block">
             <span class="text-xs text-zinc-400">Hari</span>
             <select bind:value={rosterDayId} class="mt-1 w-full bg-[#181a20] text-sm text-white px-2.5 py-1.5 rounded-lg border border-white/[0.1] focus:border-white/30 outline-none">
@@ -357,6 +320,87 @@
           <p class="text-[11px] text-zinc-500">Sampul, roster dari Jadwal, lalu bagan yang dimainkan di tatami ini pada hari itu.</p>
         </div>
       {/if}
+
+      <div class="pb-4 border-b border-white/[0.08]">
+        <button
+          type="button"
+          onclick={() => (kopExpanded = !kopExpanded)}
+          aria-expanded={kopExpanded}
+          class="w-full flex items-center justify-between gap-2 text-left cursor-pointer group"
+        >
+          <span class="flex items-center gap-2 text-sm font-semibold text-zinc-200 group-hover:text-white transition">
+            <span>Kop surat &amp; venue</span>
+            {#if kopDirty}
+              <span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">Belum disimpan</span>
+            {/if}
+          </span>
+          <svg
+            class="w-4 h-4 text-zinc-400 transition-transform {kopExpanded ? 'rotate-180' : ''}"
+            fill="none"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+            stroke-width="2"
+            aria-hidden="true"
+          >
+            <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
+          </svg>
+        </button>
+
+        {#if kopExpanded}
+        <div class="space-y-3 mt-3">
+          <label class="block">
+            <span class="text-xs text-zinc-400">Nama organisasi</span>
+            <input type="text" bind:value={kopNama} placeholder={eventName || "Panitia pelaksana"} class="mt-1 w-full bg-[#181a20] text-sm text-white px-2.5 py-1.5 rounded-lg border border-white/[0.1] focus:border-white/30 outline-none placeholder:text-zinc-500 select-text" />
+          </label>
+          <label class="block">
+            <span class="text-xs text-zinc-400">Alamat venue</span>
+            <textarea rows="2" bind:value={kopAlamat} placeholder={"GOR Segiri\nSamarinda"} class="mt-1 w-full resize-none bg-[#181a20] text-sm text-white px-2.5 py-1.5 rounded-lg border border-white/[0.1] focus:border-white/30 outline-none placeholder:text-zinc-500 select-text"></textarea>
+            <span class="text-[11px] text-zinc-500">Baris pertama dicetak sebagai venue di bagan dan buku.</span>
+          </label>
+          <label class="block">
+            <span class="text-xs text-zinc-400">Kontak / tanggal pelaksanaan</span>
+            <input type="text" bind:value={kopKontak} class="mt-1 w-full bg-[#181a20] text-sm text-white px-2.5 py-1.5 rounded-lg border border-white/[0.1] focus:border-white/30 outline-none select-text" />
+          </label>
+          <div class="space-y-1.5">
+            <span class="text-xs text-zinc-400 block">Logo kop surat</span>
+            <div class="flex items-center gap-2">
+              {#if kopLogo}
+                <img src={kopLogo} alt="Logo kop surat" class="w-9 h-9 object-contain rounded bg-white p-0.5 shrink-0" />
+              {/if}
+              <label class="flex-1 text-center h-9 inline-flex items-center justify-center px-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.1] text-xs font-semibold text-zinc-200 cursor-pointer transition">
+                {kopLogo ? "Ganti logo" : "Unggah logo"}
+                <input type="file" accept="image/*" onchange={handleKopLogoFile} class="hidden" />
+              </label>
+              <button
+                type="button"
+                onclick={() => (kopLogoPickerOpen = true)}
+                class="h-9 px-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.1] text-xs font-semibold text-zinc-200 transition cursor-pointer shrink-0"
+              >
+                Perguruan
+              </button>
+              {#if kopLogo}
+                <button
+                  type="button"
+                  onclick={() => (kopLogo = null)}
+                  class="h-9 px-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-xs font-semibold text-rose-300 transition cursor-pointer"
+                >
+                  Hapus
+                </button>
+              {/if}
+            </div>
+          </div>
+          <button
+            type="button"
+            onclick={saveKop}
+            disabled={!kopDirty || isSavingKop}
+            class="w-full h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl shadow-md transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+          >
+            {isSavingKop ? "Menyimpan..." : kopDirty ? "Simpan kop surat" : "Tersimpan"}
+          </button>
+        </div>
+        {/if}
+      </div>
+
       <div class="flex items-center justify-between">
         <span class="text-sm font-semibold text-zinc-200">Sampul pembuka</span>
         <label class="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
@@ -365,8 +409,8 @@
         </label>
       </div>
 
-      <!-- Logo, background and "supported by" are shared by both covers. -->
-      {#if settings.enabled || settings.penutupEnabled}
+      <!-- Logo, background and "supported by" are shared by opening cover (and closing cover in Buku Hasil). -->
+      {#if settings.enabled || (documentKind === "booklet_hasil" && settings.penutupEnabled)}
         {#if settings.enabled}
         <div class="space-y-3">
           {#each TEXT_FIELDS as field (field.key)}
@@ -392,7 +436,7 @@
               <button
                 type="button"
                 onclick={() => (settings.logoMode = mode.value)}
-                class="py-1.5 rounded-lg text-[11px] font-semibold transition {settings.logoMode === mode.value ? 'bg-white text-black' : 'text-zinc-400 hover:text-white hover:bg-white/[0.06]'}"
+                class="py-1.5 rounded-lg text-[11px] font-semibold transition cursor-pointer {settings.logoMode === mode.value ? 'bg-white text-black' : 'text-zinc-400 hover:text-white hover:bg-white/[0.06]'}"
               >
                 {mode.label}
               </button>
@@ -402,38 +446,47 @@
             <p class="mt-1.5 text-[11px] text-amber-300/80">Event ini belum punya logo kop surat.</p>
           {/if}
           {#if settings.logoMode === "custom"}
-            <input
-              type="file"
-              accept="image/*"
-              onchange={handleLogoFile}
-              class="mt-2 w-full text-[11px] text-zinc-400 file:mr-2 file:px-2.5 file:py-1 file:rounded-lg file:border-0 file:bg-white/[0.08] file:text-zinc-200 file:text-[11px] file:font-semibold"
-            />
+            <div class="mt-2 flex items-center gap-2">
+              {#if settings.customLogo}
+                <img src={settings.customLogo} alt="Logo sampul" class="w-9 h-9 object-contain rounded bg-white p-0.5 shrink-0" />
+              {/if}
+              <label class="flex-1 text-center h-9 inline-flex items-center justify-center px-3 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl transition cursor-pointer">
+                {settings.customLogo ? "Ganti logo" : "Unggah logo"}
+                <input type="file" accept="image/*" onchange={handleLogoFile} class="hidden" />
+              </label>
+              {#if settings.customLogo}
+                <button
+                  type="button"
+                  onclick={() => (settings.customLogo = null)}
+                  class="h-9 px-2.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/20 text-xs font-semibold rounded-xl transition cursor-pointer"
+                >
+                  Hapus
+                </button>
+              {/if}
+            </div>
           {/if}
         </div>
 
         <div>
           <span class="text-xs text-zinc-400">Gambar latar</span>
-          <div class="mt-1 flex items-center gap-2">
-            <span class="flex-1 text-xs text-zinc-300 truncate">
-              {settings.customBackground ? "Gambar unggahan" : "Default (Ambrilindo)"}
-            </span>
+          <div class="mt-1.5 flex items-center gap-2">
+            <label class="flex-1 text-center h-9 inline-flex items-center justify-center px-3 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl transition cursor-pointer">
+              {settings.customBackground ? "Ganti gambar latar" : "Unggah gambar latar"}
+              <input type="file" accept="image/*" onchange={handleBackgroundFile} class="hidden" />
+            </label>
             {#if settings.customBackground}
               <button
                 type="button"
                 onclick={() => (settings.customBackground = null)}
-                class="h-7 px-2.5 bg-white/[0.04] text-zinc-200 border border-white/[0.1] text-[11px] font-semibold rounded-lg hover:bg-white/[0.08]"
+                class="h-9 px-2.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.1] text-xs font-semibold rounded-xl transition cursor-pointer shrink-0"
               >
                 Pakai default
               </button>
             {/if}
           </div>
-          <input
-            type="file"
-            accept="image/*"
-            onchange={handleBackgroundFile}
-            class="mt-2 w-full text-[11px] text-zinc-400 file:mr-2 file:px-2.5 file:py-1 file:rounded-lg file:border-0 file:bg-white/[0.08] file:text-zinc-200 file:text-[11px] file:font-semibold"
-          />
-          <p class="mt-1 text-[11px] text-zinc-500">Rasio 16:9, misalnya 2000 × 1125 px.</p>
+          <p class="mt-1 text-[11px] text-zinc-500">
+            {settings.customBackground ? "Memakai gambar unggahan." : "Default (Ambrilindo)."} Rasio 16:9, misalnya 2000 × 1125 px.
+          </p>
         </div>
 
         <label class="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
@@ -579,8 +632,8 @@
     <div class="px-5 py-3 border-t border-white/[0.08] shrink-0">
       <button
         type="button"
-        onclick={resetCover}
-        class="w-full h-9 px-3.5 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl hover:bg-white/[0.08] transition"
+        onclick={() => (showResetCoverConfirm = true)}
+        class="w-full h-9 px-3.5 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl hover:bg-white/[0.08] transition cursor-pointer"
       >
         Kembalikan sampul ke default
       </button>
@@ -634,3 +687,14 @@
     onClose={() => (kopLogoPickerOpen = false)}
   />
 {/if}
+
+<ConfirmModal
+  open={showResetCoverConfirm}
+  title="Kembalikan sampul ke default?"
+  message="Semua kustomisasi teks sampul, logo unggahan, gambar latar, dan tanda tangan untuk dokumen ini akan direset ke pengaturan bawaan."
+  confirmText="Kembalikan Default"
+  cancelText="Batal"
+  isDestructive={true}
+  onConfirm={confirmResetCover}
+  onCancel={() => (showResetCoverConfirm = false)}
+/>

@@ -147,11 +147,12 @@
     if (data) untrack(() => applyLiveState(data));
   });
 
-  // Match information state
+  // Match information state — starts in clean standby until a live match arrives
+  let hasActiveMatch = $state(false);
   let eventName = $state("");
-  let categoryName = $state("KATA PERORANGAN SENIOR PUTRA");
-  let matchRound = $state("BABAK PENYISIHAN");
-  let matchNumber = $state("1");
+  let categoryName = $state("");
+  let matchRound = $state("");
+  let matchNumber = $state("");
   let isKata = $state(true);
   let matchWinner = $state("");
   // Full-screen winner banner: "1" AKA, "2" AO, "3" draw (hikiwake), "" closed.
@@ -403,8 +404,8 @@
   let lastTickTimestamp: number = 0;
 
   // AKA (Red) combatant state
-  let akaName = $state("SUDUT MERAH (AKA)");
-  let akaClub = $state("KONTINGEN A");
+  let akaName = $state("");
+  let akaClub = $state("");
   let akaKataName = $state("");
   let akaLogo = $state<string | null>(null);
   let akaTotalPoints = $state(0);
@@ -414,8 +415,8 @@
   let akaPenalties = $state({ c1: false, c2: false, c3: false, hc: false, h: false });
 
   // AO (Blue) combatant state
-  let aoName = $state("SUDUT BIRU (AO)");
-  let aoClub = $state("KONTINGEN B");
+  let aoName = $state("");
+  let aoClub = $state("");
   let aoKataName = $state("");
   let aoLogo = $state<string | null>(null);
   let aoTotalPoints = $state(0);
@@ -653,6 +654,18 @@
     const incomingMatchId = data.matchId != null && data.matchId !== "" ? String(data.matchId) : null;
     const isMatchChanged = incomingMatchId !== null && prevMatchId !== null && incomingMatchId !== prevMatchId;
     const isInitialHydration = !hasHydrated;
+
+    if (data.standby === true) {
+      hasActiveMatch = false;
+    } else if (
+      incomingMatchId !== null ||
+      (data.category !== undefined && String(data.category ?? "").trim() !== "") ||
+      (data.aka?.name !== undefined && String(data.aka.name ?? "").trim() !== "") ||
+      (data.ao?.name !== undefined && String(data.ao.name ?? "").trim() !== "") ||
+      data.isFestival === true
+    ) {
+      hasActiveMatch = true;
+    }
 
     if (incomingMatchId !== null) shownMatchId = incomingMatchId;
     if (data.tatami) tatamiNumber = Number(data.tatami);
@@ -967,6 +980,25 @@
 
 <div class="sb-frame" bind:clientHeight={frameHeight}>
 <div class="sb-root">
+  <!-- ==================== CLEAN NEUTRAL STANDBY SCREEN (before any live match opens) ==================== -->
+  {#if !hasActiveMatch}
+    <div class="sb-standby" role="status" aria-live="polite">
+      <div class="sb-standby-tatami">TATAMI {tatamiNumber}</div>
+      <div class="sb-standby-center">
+        <img src="/img/ambrilindo-logo-dark.png" alt="Ambrilindo" class="sb-standby-logo" />
+        <div class="sb-standby-title">SIAP BERTANDING</div>
+        <div class="sb-standby-sub">MENUNGGU PARTAI BERIKUTNYA</div>
+        {#if eventName}
+          <div class="sb-standby-event">{eventName}</div>
+        {/if}
+      </div>
+      <div class="sb-standby-foot">
+        <span class="sb-sync-dot" class:is-active={connected}></span>
+        <span>{connected ? "TERHUBUNG KE SERVER ARENA" : "MENGHUBUNGKAN KE SERVER ARENA…"}</span>
+      </div>
+    </div>
+  {/if}
+
   <!-- ==================== FULL-SCREEN NEUTRAL WAITING TIMER (1–3 min, monochrome) ==================== -->
   {#if prep && prep.kind === "waiting"}
     {@const timeUp = prepRemainingMs <= 0}
@@ -2855,6 +2887,85 @@
   transform: scale(0.8);
 }
 
+
+/* ==================== CLEAN NEUTRAL STANDBY SCREEN ==================== */
+.sb-standby {
+  position: absolute;
+  inset: 0;
+  z-index: 64;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5cqh 6cqw;
+  background: radial-gradient(circle at 50% 42%, #181b22 0%, #090b0f 75%, #050608 100%);
+  color: #f4f4f5;
+  text-align: center;
+  user-select: none;
+}
+.sb-standby-tatami {
+  font-family: var(--sb-display);
+  font-size: 4.2cqh;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.06);
+  border: 0.25cqh solid rgba(255, 255, 255, 0.16);
+  padding: 1cqh 3.4cqw;
+  border-radius: 999px;
+  text-transform: uppercase;
+}
+.sb-standby-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2cqh;
+  max-width: 82cqw;
+}
+.sb-standby-logo {
+  height: 11cqh;
+  width: auto;
+  object-fit: contain;
+  opacity: 0.92;
+  margin-bottom: 1.5cqh;
+}
+.sb-standby-title {
+  font-family: var(--sb-display);
+  font-size: 11cqh;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1;
+  color: #ffffff;
+  text-transform: uppercase;
+}
+.sb-standby-sub {
+  font-family: var(--sb-display);
+  font-size: 3.8cqh;
+  font-weight: 500;
+  letter-spacing: 0.2em;
+  color: rgba(228, 228, 231, 0.65);
+  text-transform: uppercase;
+}
+.sb-standby-event {
+  margin-top: 1.5cqh;
+  font-family: var(--sb-display);
+  font-size: 2.8cqh;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  color: rgba(228, 228, 231, 0.5);
+  text-transform: uppercase;
+}
+.sb-standby-foot {
+  display: inline-flex;
+  align-items: center;
+  gap: 1.2cqw;
+  font-family: var(--sb-display);
+  font-size: 2.4cqh;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  color: rgba(228, 228, 231, 0.52);
+  text-transform: uppercase;
+}
 
 @media (prefers-reduced-motion: reduce) {
   .sb-root * {

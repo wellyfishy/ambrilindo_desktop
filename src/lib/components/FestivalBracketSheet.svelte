@@ -131,7 +131,7 @@
               <div class="flex items-center space-x-2">
                 <span class="text-[9px] font-mono font-bold text-slate-500">4 ATLET</span>
                 {#if grp.isCompleted}
-                  <span class="no-print px-1.5 py-0.2 rounded font-mono font-bold text-[8px] uppercase bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1">
+                  <span class="no-print px-1.5 py-px rounded font-mono font-bold text-[8px] uppercase bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1">
                     <span>🏆</span>
                     <span>SELESAI</span>
                   </span>
@@ -209,7 +209,7 @@
                   <div class="flex items-center space-x-2">
                     <span class="text-[9px] font-mono font-bold text-slate-500">4 ATLET</span>
                     {#if grp.isCompleted}
-                      <span class="no-print px-1.5 py-0.2 rounded font-mono font-bold text-[8px] uppercase bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1">
+                      <span class="no-print px-1.5 py-px rounded font-mono font-bold text-[8px] uppercase bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1">
                         <span>🏆</span>
                         <span>SELESAI</span>
                       </span>

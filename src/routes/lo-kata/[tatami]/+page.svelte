@@ -671,7 +671,7 @@
           class="shrink-0 px-3 py-1.5 rounded-lg text-xs font-semibold transition border flex items-center gap-1.5 {viewBaganId === b.id ? 'bg-purple-500/20 text-white border-purple-400' : 'bg-white/[0.03] text-zinc-400 border-white/10 hover:text-white'}"
         >
           {#if b.time}<span class="font-mono text-[10px] text-zinc-500">{b.time}</span>{/if}
-          <span class="px-1.5 py-0.2 rounded text-[9px] font-mono font-bold uppercase {b.kata ? 'bg-purple-500/20 text-purple-200 border border-purple-400/30' : 'bg-amber-500/15 text-amber-200 border border-amber-400/30'}">
+          <span class="px-1.5 py-px rounded text-[9px] font-mono font-bold uppercase {b.kata ? 'bg-purple-500/20 text-purple-200 border border-purple-400/30' : 'bg-amber-500/15 text-amber-200 border border-amber-400/30'}">
             {b.kata ? "KATA" : "KUMITE"}
           </span>
           <span>{b.nama_bagan}</span>

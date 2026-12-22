@@ -983,7 +983,7 @@ impl DatabaseManager {
         .bind(cat_id)
         .execute(&mut *tx)
         .await
-        .map_err(|e| format!("Gagal menyinkronkan status VR ke bagan referchange: {}", e))?;
+        .map_err(|e| format!("Gagal menyinkronkan status VR ke bagan repechage: {}", e))?;
 
         Self::sync_category_bouts_vr(&mut tx, cat_id, effective_has_vr, is_kumite).await?;
 
@@ -1082,7 +1082,7 @@ impl DatabaseManager {
             .bind(category_id)
             .execute(&mut **tx)
             .await
-            .map_err(|e| format!("Gagal menjaga kartu VR partai referchange: {}", e))?;
+            .map_err(|e| format!("Gagal menjaga kartu VR partai repechage: {}", e))?;
         }
         Ok(())
     }
@@ -1136,7 +1136,7 @@ impl DatabaseManager {
         .bind(category_id)
         .execute(&mut *tx)
         .await
-        .map_err(|e| format!("Gagal menyinkronkan status VR ke bagan referchange: {}", e))?;
+        .map_err(|e| format!("Gagal menyinkronkan status VR ke bagan repechage: {}", e))?;
 
         Self::sync_category_bouts_vr(&mut tx, category_id, effective_has_vr, is_kumite).await?;
 
@@ -2050,7 +2050,7 @@ impl DatabaseManager {
         } else if !has_losers {
             Some("Belum ada atlet yang kalah dari finalis.".into())
         } else if repechage_started {
-            Some("Partai referchange sudah ada yang selesai, tidak bisa dibuat ulang.".into())
+            Some("Partai repechage sudah ada yang selesai, tidak bisa dibuat ulang.".into())
         } else {
             None
         };
@@ -2195,7 +2195,7 @@ impl DatabaseManager {
         // A repechage that already has a finished bout is not replaced (its results would be lost).
         let (existing_rep, started) = self.repechage_bagan_of(nomor_tanding_id).await;
         if started {
-            return Err("Partai referchange sudah ada yang selesai, bagan tidak bisa dibuat ulang. Buka ulang partainya terlebih dahulu.".to_string());
+            return Err("Partai repechage sudah ada yang selesai, bagan tidak bisa dibuat ulang. Buka ulang partainya terlebih dahulu.".to_string());
         }
 
         // 4. Build WKF repechage plan
@@ -2204,7 +2204,7 @@ impl DatabaseManager {
         // 5. Database transaction: create or update repechage bagan
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(|e| format!("Gagal memulai transaksi: {}", e))?;
 
-        let rep_name = format!("{} - REFERCHANGE", base_name);
+        let rep_name = format!("{} - REPECHAGE", base_name);
 
         // One repechage bagan per category: an existing one is rebuilt in place.
         let existing_rep_id: Option<i64> = existing_rep.map(|(id, _)| id);
@@ -2346,10 +2346,10 @@ impl DatabaseManager {
             pool_a_count: pool_a_losers.len(),
             pool_b_count: pool_b_losers.len(),
             message: if matches_created == 0 {
-                "Tidak ada partai referchange: setiap finalis hanya mengalahkan satu lawan, jadi Juara 3A dan 3B langsung ditetapkan.".to_string()
+                "Tidak ada partai repechage: setiap finalis hanya mengalahkan satu lawan, jadi Juara 3A dan 3B langsung ditetapkan.".to_string()
             } else {
                 format!(
-                    "Bagan Referchange berhasil dibuat dengan {} partai (Pool A: {} atlet, Pool B: {} atlet).",
+                    "Bagan Repechage berhasil dibuat dengan {} partai (Pool A: {} atlet, Pool B: {} atlet).",
                     matches_created, pool_a_losers.len(), pool_b_losers.len()
                 )
             },
@@ -4585,7 +4585,7 @@ impl DatabaseManager {
         };
         let upper = name.unwrap_or_default().to_uppercase();
         if !(upper.contains("REFERCHANGE") || upper.contains("REPECHAGE")) {
-            return Err("Hanya bagan referchange yang bisa dihapus sendiri. Bagan utama dihapus per kategori.".to_string());
+            return Err("Hanya bagan repechage yang bisa dihapus sendiri. Bagan utama dihapus per kategori.".to_string());
         }
         if !force {
             let finished: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM backend_detailbagan WHERE bagan_id = ? AND selesai = 1")
@@ -4595,7 +4595,7 @@ impl DatabaseManager {
                 .map_err(|e| format!("Gagal memeriksa partai: {}", e))?;
             if finished > 0 {
                 return Err(format!(
-                    "Referchange tidak dihapus: sudah ada {} partai selesai. Konfirmasi penghapusan hasil bila memang ingin dihapus.",
+                    "Repechage tidak dihapus: sudah ada {} partai selesai. Konfirmasi penghapusan hasil bila memang ingin dihapus.",
                     finished
                 ));
             }
@@ -4607,12 +4607,12 @@ impl DatabaseManager {
             .bind(bagan_id)
             .execute(&mut *tx)
             .await
-            .map_err(|e| format!("Gagal menghapus partai referchange: {}", e))?;
+            .map_err(|e| format!("Gagal menghapus partai repechage: {}", e))?;
         sqlx::query("DELETE FROM backend_bagan WHERE id = ?")
             .bind(bagan_id)
             .execute(&mut *tx)
             .await
-            .map_err(|e| format!("Gagal menghapus bagan referchange: {}", e))?;
+            .map_err(|e| format!("Gagal menghapus bagan repechage: {}", e))?;
 
         if let Some(nt) = nt_id {
             Self::bronze_from_semifinals(&mut *tx, nt).await?;

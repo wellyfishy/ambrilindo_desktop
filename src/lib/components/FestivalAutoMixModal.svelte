@@ -381,7 +381,7 @@
                   <div class="md:col-span-5 p-2.5 rounded-lg bg-black/40 border border-white/[0.08] flex flex-col justify-between">
                     <div class="flex items-center justify-between text-[10px] font-mono text-zinc-400 mb-1">
                       <span class="font-bold text-amber-300">KELAS 1 (UTAMA)</span>
-                      <span class="px-1.5 py-0.2 rounded font-black text-amber-400 bg-amber-400/10 border border-amber-400/20">
+                      <span class="px-1.5 py-px rounded font-black text-amber-400 bg-amber-400/10 border border-amber-400/20">
                         {cntA} ATLET
                       </span>
                     </div>
@@ -402,7 +402,7 @@
                     <div class="flex items-center justify-between text-[10px] font-mono text-zinc-400 mb-1">
                       <span class="font-bold text-emerald-400">KELAS 2 (TARGET)</span>
                       <div class="flex items-center space-x-1.5">
-                        <span class="px-1.5 py-0.2 rounded font-black text-emerald-400 bg-emerald-400/10 border border-emerald-400/20">
+                        <span class="px-1.5 py-px rounded font-black text-emerald-400 bg-emerald-400/10 border border-emerald-400/20">
                           {cntFirstTarget} ATLET
                         </span>
                         {#if prop.targetCategories.length > 1}
@@ -440,7 +440,7 @@
                         <div class="flex items-center justify-between text-[10px] font-mono text-cyan-300 mb-1">
                           <span class="font-bold">KELAS {eIdx + 3} (MIX 3+ KELAS)</span>
                           <div class="flex items-center space-x-1.5">
-                            <span class="px-1.5 py-0.2 rounded font-black text-cyan-300 bg-cyan-400/10 border border-cyan-400/20">
+                            <span class="px-1.5 py-px rounded font-black text-cyan-300 bg-cyan-400/10 border border-cyan-400/20">
                               {cntExtra} ATLET
                             </span>
                             <button

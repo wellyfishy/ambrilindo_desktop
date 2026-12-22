@@ -476,7 +476,7 @@
                         <div class="font-bold text-zinc-200 truncate">{tQueue.next_match.atlet1_nama}</div>
                         <div class="text-[10px] text-zinc-400 font-mono truncate">{tQueue.next_match.atlet1_kontingen}</div>
                       </div>
-                      <span class="px-1 py-0.2 rounded bg-red-600/30 text-red-300 border border-red-500/40 font-mono text-[9px] font-bold">AKA</span>
+                      <span class="px-1 py-px rounded bg-red-600/30 text-red-300 border border-red-500/40 font-mono text-[9px] font-bold">AKA</span>
                     </div>
 
                     <div class="p-1.5 rounded-lg bg-[#181a20] border border-white/[0.06] flex items-center justify-between">
@@ -484,7 +484,7 @@
                         <div class="font-bold text-zinc-200 truncate">{tQueue.next_match.atlet2_nama}</div>
                         <div class="text-[10px] text-zinc-400 font-mono truncate">{tQueue.next_match.atlet2_kontingen}</div>
                       </div>
-                      <span class="px-1 py-0.2 rounded bg-blue-600/30 text-blue-300 border border-blue-500/40 font-mono text-[9px] font-bold">AO</span>
+                      <span class="px-1 py-px rounded bg-blue-600/30 text-blue-300 border border-blue-500/40 font-mono text-[9px] font-bold">AO</span>
                     </div>
                   </div>
                 {:else}

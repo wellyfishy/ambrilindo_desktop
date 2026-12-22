@@ -134,7 +134,23 @@
   }
 
   function closeConfirmModal() {
+    if (confirmModalConfig.isLoading) return;
     confirmModalConfig.open = false;
+  }
+
+  function handleWindowKeydown(e: KeyboardEvent) {
+    if (e.key !== "Escape") return;
+    if (showPayloadModal) {
+      showPayloadModal = false;
+    } else if (showCustomUrlModal) {
+      showCustomUrlModal = false;
+    } else if (showLinkModal && !isLoadingHostedEvents) {
+      showLinkModal = false;
+    } else if (showPushBaganModal && !isPushing) {
+      showPushBaganModal = false;
+    } else if (showForceSyncModal && !isForceSyncing) {
+      showForceSyncModal = false;
+    }
   }
   let isLoadingHostedEvents = $state<boolean>(false);
   let selectedHostedId = $state<number | null>(null);
@@ -171,34 +187,36 @@
       const cfg = await invoke<SyncConfig>("get_sync_config");
       syncConfig = cfg;
 
-      const mapping = await invoke<EventMapping>("get_event_mapping", {
-        localEventId: eventId,
-        localEventName: activeEvent?.nama_event || null,
-        targetMode: cfg.mode,
-      });
+      const [mapping, stats, items, bList, auth, auto, failed, heads] = await Promise.all([
+        invoke<EventMapping>("get_event_mapping", {
+          localEventId: eventId,
+          localEventName: activeEvent?.nama_event || null,
+          targetMode: cfg.mode,
+        }),
+        invoke<SyncQueueStats>("get_sync_queue_stats", { eventId }),
+        invoke<SyncQueueEntry[]>("get_sync_queue_items", {
+          eventId,
+          statusFilter: statusFilter,
+          limit: 200,
+        }),
+        invoke<BaganItem[]>("get_bagans", { eventId }),
+        invoke<{ mode: string; message: string | null; blocked_reason: string | null }>("get_sync_auth_status"),
+        invoke<boolean>("get_sync_auto_send"),
+        invoke<SyncQueueEntry[]>("get_sync_queue_items", { eventId, statusFilter: "failed", limit: 200 }),
+        invoke<QueueHead[]>("get_sync_queue_heads"),
+      ]);
+
       eventMapping = mapping;
-
-      const stats = await invoke<SyncQueueStats>("get_sync_queue_stats", { eventId });
       queueStats = stats;
-
-      const items = await invoke<SyncQueueEntry[]>("get_sync_queue_items", {
-        eventId,
-        statusFilter: statusFilter,
-        limit: 200,
-      });
       queueItems = items;
-
-      const bList = await invoke<BaganItem[]>("get_bagans", { eventId });
       bagans = bList;
-
-      authStatus = await invoke("get_sync_auth_status");
-      autoSend = await invoke<boolean>("get_sync_auto_send");
+      authStatus = auth;
+      autoSend = auto;
       // 'failed' rows wait at the head; old 'abandoned' rows are outside the queue.
-      const failed = await invoke<SyncQueueEntry[]>("get_sync_queue_items", { eventId, statusFilter: "failed", limit: 200 });
       const inQueue = failed.filter((x) => x.status === "failed").sort((a, b) => a.id - b.id);
       failedInQueue = inQueue.length;
       heldRow = inQueue[0] ?? null;
-      queueHeads = await invoke<QueueHead[]>("get_sync_queue_heads");
+      queueHeads = heads;
     } catch (err: any) {
       console.error("Gagal sinkron data:", err);
     }
@@ -381,14 +399,17 @@
       isDestructive: false,
       onConfirm: async () => {
         isPulling = true;
+        confirmModalConfig.isLoading = true;
         try {
           const res = await invoke<PullResult>("pull_athletes_from_hosted", { localEventId: eventId });
           toast(res.message);
+          confirmModalConfig.isLoading = false;
           closeConfirmModal();
           await loadAllSyncData();
         } catch (err: any) {
           toast(`Gagal menarik atlet: ${err}`);
         } finally {
+          confirmModalConfig.isLoading = false;
           isPulling = false;
         }
       },
@@ -481,14 +502,28 @@
     }
   }
 
-  async function handleMarkSynced(item: SyncQueueEntry) {
-    try {
-      await invoke("mark_sync_item_synced", { itemId: item.id });
-      toast(`Item #${item.id} dilewati`);
-      await loadAllSyncData();
-    } catch (err: any) {
-      toast(`Gagal: ${err}`);
-    }
+  function handleMarkSynced(item: SyncQueueEntry) {
+    openConfirmModal({
+      title: `Lewati item antrean #${item.id}?`,
+      message: `Item /${item.endpoint} akan ditandai selesai secara lokal TANPA dikirim ke server web. Gunakan hanya jika data ini memang tidak perlu dikirim atau akan disusul lewat "Kirim ulang semua hasil".`,
+      confirmText: "Ya, Lewati Item",
+      cancelText: "Batal",
+      isDestructive: true,
+      onConfirm: async () => {
+        confirmModalConfig.isLoading = true;
+        try {
+          await invoke("mark_sync_item_synced", { itemId: item.id });
+          toast(`Item #${item.id} dilewati`);
+          confirmModalConfig.isLoading = false;
+          closeConfirmModal();
+          await loadAllSyncData();
+        } catch (err: any) {
+          toast(`Gagal: ${err}`);
+        } finally {
+          confirmModalConfig.isLoading = false;
+        }
+      },
+    });
   }
 
   async function handleClearSynced() {
@@ -563,6 +598,8 @@
     return { label: status, cls: "text-zinc-400", dot: "bg-zinc-500" };
   }
 </script>
+
+<svelte:window onkeydown={handleWindowKeydown} />
 
 <div class="h-full flex flex-col p-6 overflow-y-auto select-none bg-[#14161b] text-zinc-200 font-sans scrollbar-thin">
   {#if isClientMode()}
@@ -723,6 +760,11 @@
           ? "Status dan hasil partai dikirim ke web saat pertandingan berjalan."
           : "Mati. Pertandingan tetap berjalan di komputer ini tanpa dikirim ke web."}
       </p>
+      {#if liveOn && !autoSend}
+        <p class="text-[11px] text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5 leading-snug" role="status">
+          <strong>Kirim otomatis sedang mati.</strong> Data baru masuk antrean saja hingga Anda klik <strong>Kirim sekarang</strong> atau aktifkan kembali <strong>Kirim otomatis</strong>.
+        </p>
+      {/if}
     </section>
   </div>
 
@@ -982,7 +1024,11 @@
 
 <!-- Modal Link Event -->
 {#if showLinkModal}
-  <div class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+  <div
+    class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+    role="presentation"
+    onmousedown={(e) => { if (e.target === e.currentTarget && !isLoadingHostedEvents) showLinkModal = false; }}
+  >
     <div role="dialog" aria-modal="true" class="bg-[#181a20] rounded-2xl border border-white/[0.12] w-full max-w-md shadow-2xl p-6 space-y-4">
       <div class="flex items-center justify-between pb-3 border-b border-white/[0.08]">
         <h3 class="text-base font-bold text-white">Hubungkan event web</h3>
@@ -1024,8 +1070,13 @@
       </div>
 
       <div class="flex items-center justify-end gap-2 pt-3 border-t border-white/[0.08]">
-        <button onclick={() => (showLinkModal = false)} class="px-4 py-2 text-xs font-semibold text-zinc-400">Batal</button>
-        <button onclick={handleSaveEventMapping} class="bg-white text-black font-bold text-xs px-4 py-2 rounded-xl transition hover:bg-zinc-200">
+        <button type="button" onclick={() => (showLinkModal = false)} class="px-4 py-2 text-xs font-semibold text-zinc-400 hover:text-white cursor-pointer">Batal</button>
+        <button
+          type="button"
+          onclick={handleSaveEventMapping}
+          disabled={!selectedHostedId || isLoadingHostedEvents}
+          class="bg-white text-black font-bold text-xs px-4 py-2 rounded-xl transition hover:bg-zinc-200 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+        >
           Hubungkan
         </button>
       </div>
@@ -1035,11 +1086,15 @@
 
 <!-- Modal Push Bagan -->
 {#if showPushBaganModal}
-  <div class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+  <div
+    class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+    role="presentation"
+    onmousedown={(e) => { if (e.target === e.currentTarget && !isPushing) showPushBaganModal = false; }}
+  >
     <div role="dialog" aria-modal="true" class="bg-[#181a20] rounded-2xl border border-white/[0.12] w-full max-w-md shadow-2xl p-6 space-y-4">
       <div class="flex items-center justify-between pb-3 border-b border-white/[0.08]">
         <h3 class="text-base font-bold text-white">Kirim bagan ke web</h3>
-        <button type="button" onclick={() => (showPushBaganModal = false)} aria-label="Tutup" class="w-9 h-9 -m-2 flex items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"><svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg></button>
+        <button type="button" onclick={() => (showPushBaganModal = false)} disabled={isPushing} aria-label="Tutup" class="w-9 h-9 -m-2 flex items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer disabled:opacity-40"><svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg></button>
       </div>
 
       <div class="space-y-3">
@@ -1070,8 +1125,13 @@
       </div>
 
       <div class="flex items-center justify-end gap-2 pt-3 border-t border-white/[0.08]">
-        <button onclick={() => (showPushBaganModal = false)} class="px-4 py-2 text-xs font-semibold text-zinc-400">Batal</button>
-        <button onclick={handleConfirmPushBagan} disabled={isPushing} class="bg-white text-black font-bold text-xs px-5 py-2 rounded-xl transition hover:bg-zinc-200">
+        <button type="button" onclick={() => (showPushBaganModal = false)} disabled={isPushing} class="px-4 py-2 text-xs font-semibold text-zinc-400 hover:text-white disabled:opacity-40 cursor-pointer">Batal</button>
+        <button
+          type="button"
+          onclick={handleConfirmPushBagan}
+          disabled={isPushing || (pushScope === "selected" && selectedBaganIds.length === 0)}
+          class="bg-white text-black font-bold text-xs px-5 py-2 rounded-xl transition hover:bg-zinc-200 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+        >
           {isPushing ? "Mengirim…" : "Kirim bagan"}
         </button>
       </div>
@@ -1081,18 +1141,22 @@
 
 <!-- Modal Force Sync -->
 {#if showForceSyncModal}
-  <div class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+  <div
+    class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+    role="presentation"
+    onmousedown={(e) => { if (e.target === e.currentTarget && !isForceSyncing) showForceSyncModal = false; }}
+  >
     <div role="dialog" aria-modal="true" class="bg-[#181a20] rounded-2xl border border-white/[0.12] w-full max-w-sm shadow-2xl p-6 space-y-4">
       <div class="flex items-center justify-between pb-3 border-b border-white/[0.08]">
         <h3 class="text-base font-bold text-white">Kirim ulang semua hasil?</h3>
-        <button type="button" onclick={() => (showForceSyncModal = false)} aria-label="Tutup" class="w-9 h-9 -m-2 flex items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"><svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg></button>
+        <button type="button" onclick={() => (showForceSyncModal = false)} disabled={isForceSyncing} aria-label="Tutup" class="w-9 h-9 -m-2 flex items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer disabled:opacity-40"><svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg></button>
       </div>
       <p class="text-xs text-zinc-300 leading-relaxed">
         Semua hasil partai yang sudah selesai di komputer ini dikirim lagi ke web. Dipakai bila hasil di web tertinggal atau berbeda.
       </p>
       <div class="flex items-center justify-end gap-2 pt-3 border-t border-white/[0.08]">
-        <button onclick={() => (showForceSyncModal = false)} class="px-4 py-2 text-xs font-semibold text-zinc-400">Batal</button>
-        <button onclick={handleConfirmForceSync} disabled={isForceSyncing} class="bg-white text-black hover:bg-zinc-200 font-bold text-xs px-5 py-2 rounded-xl transition disabled:opacity-50">
+        <button type="button" onclick={() => (showForceSyncModal = false)} disabled={isForceSyncing} class="px-4 py-2 text-xs font-semibold text-zinc-400 hover:text-white disabled:opacity-40 cursor-pointer">Batal</button>
+        <button type="button" onclick={handleConfirmForceSync} disabled={isForceSyncing} class="bg-white text-black hover:bg-zinc-200 font-bold text-xs px-5 py-2 rounded-xl transition disabled:opacity-50 cursor-pointer">
           {isForceSyncing ? "Mengirim…" : "Kirim ulang hasil"}
         </button>
       </div>
@@ -1102,7 +1166,11 @@
 
 <!-- Modal Payload JSON -->
 {#if showPayloadModal}
-  <div class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+  <div
+    class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+    role="presentation"
+    onmousedown={(e) => { if (e.target === e.currentTarget) showPayloadModal = false; }}
+  >
     <div role="dialog" aria-modal="true" class="bg-[#181a20] rounded-2xl border border-white/[0.12] w-full max-w-lg shadow-2xl p-6 space-y-4">
       <div class="flex items-center justify-between pb-3 border-b border-white/[0.08]">
         <h3 class="text-base font-bold text-white">Data item #{selectedPayloadId}</h3>
@@ -1110,10 +1178,10 @@
       </div>
       <pre class="bg-[#111215] p-3 rounded-xl border border-white/[0.08] font-mono text-xs text-zinc-200 overflow-auto max-h-80 select-text whitespace-pre-wrap">{selectedPayloadJson}</pre>
       <div class="flex items-center justify-end gap-2 pt-3 border-t border-white/[0.08]">
-        <button onclick={copyPayloadJson} class="bg-zinc-800 hover:bg-zinc-700 text-white font-bold text-xs px-3 py-1.5 rounded-lg border border-white/[0.08] transition">
+        <button type="button" onclick={copyPayloadJson} class="bg-zinc-800 hover:bg-zinc-700 text-white font-bold text-xs px-3 py-1.5 rounded-lg border border-white/[0.08] transition cursor-pointer">
           Salin
         </button>
-        <button onclick={() => (showPayloadModal = false)} class="bg-white text-black font-bold text-xs px-4 py-1.5 rounded-xl transition hover:bg-zinc-200">
+        <button type="button" onclick={() => (showPayloadModal = false)} class="bg-white text-black font-bold text-xs px-4 py-1.5 rounded-xl transition hover:bg-zinc-200 cursor-pointer">
           Tutup
         </button>
       </div>
@@ -1123,30 +1191,43 @@
 
 <!-- Modal Custom URL -->
 {#if showCustomUrlModal}
-  <div class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+  <div
+    class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+    role="presentation"
+    onmousedown={(e) => { if (e.target === e.currentTarget) showCustomUrlModal = false; }}
+  >
     <div role="dialog" aria-modal="true" class="bg-[#181a20] rounded-2xl border border-white/[0.12] w-full max-w-sm shadow-2xl p-6 space-y-4">
       <div class="flex items-center justify-between pb-3 border-b border-white/[0.08]">
         <h3 class="text-base font-bold text-white">Server kustom</h3>
         <button type="button" onclick={() => (showCustomUrlModal = false)} aria-label="Tutup" class="w-9 h-9 -m-2 flex items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"><svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg></button>
       </div>
-      <input
-        type="text"
-        bind:value={customUrlInput}
-        placeholder="http://192.168.1.100:8001"
-        class="w-full bg-[#111215] text-xs text-white p-2.5 rounded-xl border border-white/[0.08] focus:border-white outline-none font-mono"
-      />
-      <div class="flex items-center justify-end gap-2 pt-3 border-t border-white/[0.08]">
-        <button onclick={() => (showCustomUrlModal = false)} class="px-4 py-2 text-xs font-semibold text-zinc-400">Batal</button>
-        <button
-          onclick={() => {
-            showCustomUrlModal = false;
-            handleSetTarget("custom", customUrlInput);
-          }}
-          class="bg-white text-black font-bold text-xs px-4 py-2 rounded-xl transition hover:bg-zinc-200"
-        >
-          Terapkan
-        </button>
-      </div>
+      <form
+        onsubmit={(e) => {
+          e.preventDefault();
+          const trimmed = customUrlInput.trim();
+          if (!trimmed) return;
+          showCustomUrlModal = false;
+          handleSetTarget("custom", trimmed);
+        }}
+        class="space-y-4"
+      >
+        <input
+          type="text"
+          bind:value={customUrlInput}
+          placeholder="http://192.168.1.100:8001"
+          class="w-full bg-[#111215] text-xs text-white p-2.5 rounded-xl border border-white/[0.08] focus:border-white outline-none font-mono select-text"
+        />
+        <div class="flex items-center justify-end gap-2 pt-3 border-t border-white/[0.08]">
+          <button type="button" onclick={() => (showCustomUrlModal = false)} class="px-4 py-2 text-xs font-semibold text-zinc-400 hover:text-white cursor-pointer">Batal</button>
+          <button
+            type="submit"
+            disabled={!customUrlInput.trim()}
+            class="bg-white text-black font-bold text-xs px-4 py-2 rounded-xl transition hover:bg-zinc-200 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+          >
+            Terapkan
+          </button>
+        </div>
+      </form>
     </div>
   </div>
 {/if}

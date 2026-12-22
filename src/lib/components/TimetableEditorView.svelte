@@ -2,12 +2,9 @@
   import { cellDisplayName, missingSplitParts, splitPartShare, SPLIT_PART_LABEL, MIN_SPLIT_ENTRIES } from "$lib/timetable_split";
   import { onMount } from "svelte";
   import { registerUnsavedGuard } from "$lib/unsavedGuard.svelte";
-  import { FORKI_LOGO_DATA_URL, AMBRILINDO_LOGO_DATA_URL } from "$lib/assets_base64";
   import { invoke } from "$lib/api_client";
   import { printWithOrientation } from "$lib/print_helper";
-  import BracketPaperPage from "$lib/components/BracketPaperPage.svelte";
   import RosterSheet from "$lib/components/RosterSheet.svelte";
-  import { computePodium, deriveBracketMeta, isFestivalName, winnersToPodium } from "$lib/bracket_layout";
   import {
     AUTO_SORT_MODES,
     computeColumnTimes,
@@ -19,29 +16,32 @@
     getAgeGroupRank,
     isFestivalText,
     isJedaText,
-    labelRowWindow,
     parseTimeToMinutes,
     rowConflicts,
     runAutoSchedule,
     textCell,
     type AutoSortMode,
   } from "$lib/auto_schedule";
+  import {
+    computeDayConflicts,
+    computeSessionNumbers,
+    countUnscheduledCategories,
+    isCategoryFullyScheduled,
+    moveOrSwapCellAcrossDays,
+    sessionNumberAt,
+    type UnifiedConflict,
+  } from "$lib/timetable_helpers";
   import type {
     AthleteConflictDetail,
-    DetailBaganItem,
     EnrichedTimetableCell,
     EnrichedTimetableDay,
     EnrichedTimetableRow,
     KopSurat,
     SaveTimetableCellInput,
     SaveTimetableDayInput,
-    SaveTimetablePayload,
     SaveTimetableRowInput,
-    TatamiBookletCategory,
     SplitPart,
-    TatamiBookletData,
     TatamiItem,
-    TatamiLiveStatus,
     TimetableCategoryOption,
     TimetableEditorData,
     TimetableProgressSummary,
@@ -51,18 +51,19 @@
   interface Props {
     eventId: number;
     eventName: string;
-    hostAddress: string;
+    hostAddress?: string;
     onShowToast?: (msg: string) => void;
+    onOpenCategoryBagan?: (categoryId: number, categoryName: string) => void;
   }
 
-  let { eventId, eventName, hostAddress, onShowToast }: Props = $props();
+  let { eventId, eventName, onShowToast, onOpenCategoryBagan }: Props = $props();
 
   // --- Main Data State ---
   let isLoading = $state(true);
   let isSaving = $state(false);
   let isDirty = $state(false);
-  /** Open header dropdown (Cetak, Atur Jadwal, + Sesi). */
-  let openMenu = $state<"cetak" | "atur" | "sesi" | `tatami-${number}` | null>(null);
+  /** Open header dropdown (Atur Jadwal, + Sesi). */
+  let openMenu = $state<"atur" | "sesi" | null>(null);
 
   // --- Confirmation Modal State (Explicit Bulletproof Confirmation) ---
   let showConfirmModal = $state(false);
@@ -116,6 +117,8 @@
     try {
       if (confirmModalConfig.action === "reset_all") {
         await invoke("reset_timetable", { eventId });
+        moveSource = null;
+        placeSource = null;
         notify("Seluruh jadwal pertandingan berhasil di-reset!");
         showConfirmModal = false;
         await loadTimetable();
@@ -130,6 +133,7 @@
           d.label = `Day ${idx + 1}`;
         });
         activeDayIndex = Math.max(0, Math.min(activeDayIndex, days.length - 1));
+        moveSource = null;
         markDirty();
         notify("Hari berhasil dihapus dan urutan hari diperbarui. Klik Simpan untuk menerapkan.");
         showConfirmModal = false;
@@ -141,8 +145,12 @@
           days.forEach((d) => {
             d.rows.forEach((r) => {
               r.cells = r.cells.filter((c) => c.tatami_id !== tid);
+              if (r.row_type === "slot") {
+                r.conflicts = detectRowConflicts(r.cells);
+              }
             });
           });
+          if (moveSource?.tatamiId === tid) moveSource = null;
           markDirty();
           notify("Tatami berhasil dihapus.");
         }
@@ -166,14 +174,18 @@
                 c.finished_matches = 0;
                 c.remaining_matches = 0;
               });
+              r.conflicts = [];
             }
           });
+          if (moveSource?.dayIndex === activeDayIndex) moveSource = null;
           markDirty();
           notify(`Jadwal pada ${activeDay.label} telah dikosongkan.`);
         }
         showConfirmModal = false;
       } else if (confirmModalConfig.action === "discard_changes") {
         showConfirmModal = false;
+        moveSource = null;
+        placeSource = null;
         autoResultBanner = null;
         backupDaysForUndo = null;
         await loadTimetable();
@@ -185,65 +197,6 @@
       isConfirmLoading = false;
     }
   }
-
-  // --- Buku LO Tatami Data State ---
-  let tatamiBookletLoading = $state(false);
-  let tatamiBookletData = $state<TatamiBookletData | null>(null);
-  let bookletLogoMap = $state<Record<string, string>>({});
-
-  let eventDateRangeStr = $derived.by(() => {
-    if (!tatamiBookletData) return "";
-    const dateList = days
-      .map((d) => d.tanggal)
-      .filter((t): t is string => Boolean(t && t.trim()))
-      .sort();
-    const fmt = (iso: string) => {
-      try {
-        const parts = iso.split("-");
-        if (parts.length === 3) {
-          const months = [
-            "Januari", "Februari", "Maret", "April", "Mei", "Juni",
-            "Juli", "Agustus", "September", "Oktober", "November", "Desember"
-          ];
-          const d = parseInt(parts[2], 10);
-          const m = months[parseInt(parts[1], 10) - 1];
-          const y = parts[0];
-          return `${d} ${m} ${y}`;
-        }
-      } catch {}
-      return iso;
-    };
-    if (dateList.length >= 2 && dateList[0] !== dateList[dateList.length - 1]) {
-      return `${fmt(dateList[0])} - ${fmt(dateList[dateList.length - 1])}`;
-    }
-    if (dateList.length === 1) {
-      return fmt(dateList[0]);
-    }
-    return tatamiBookletData.day_date || activeDay?.tanggal || "3 Oktober 2026";
-  });
-
-  let venueLine1 = $derived.by(() => {
-    if (!tatamiBookletData) return "";
-    const raw = tatamiBookletData.kop_surat?.alamat || tatamiBookletData.venue || kopAlamat || "";
-    const lines = raw.split("\n").map((l: string) => l.trim()).filter(Boolean);
-    if (lines.length === 1 && lines[0].includes(",")) {
-      return lines[0].split(",", 2)[0].trim();
-    }
-    return lines[0] || "Gedung Olahraga SMPN & SMAN 1 Samarinda";
-  });
-
-  let venueLine2 = $derived.by(() => {
-    if (!tatamiBookletData) return "";
-    const raw = tatamiBookletData.kop_surat?.alamat || tatamiBookletData.venue || kopAlamat || "";
-    const lines = raw.split("\n").map((l: string) => l.trim()).filter(Boolean);
-    if (lines.length === 1 && lines[0].includes(",")) {
-      return lines[0].split(",", 2)[1].trim();
-    }
-    if (lines.length >= 2) {
-      return lines.slice(1).join(", ");
-    }
-    return "";
-  });
 
   let tatamis = $state<TatamiItem[]>([]);
   let days = $state<EnrichedTimetableDay[]>([]);
@@ -302,16 +255,12 @@
   let ishomaTitleInput = $state("ISHOMA / ISTIRAHAT SIANG");
 
   // --- Print / Export Modals State ---
-  let printMode = $state<"none" | "simple_roster" | "detailed_timeline" | "call_sheet" | "booklet">("none");
-  let printSelectedTatami = $state<TatamiItem | null>(null);
+  let printMode = $state<"none" | "simple_roster">("none");
 
   // --- Conflict Modal ---
-
   let conflictModalOpen = $state(false);
-  let activeConflictRow = $state<EnrichedTimetableRow | null>(null);
-
-  let deleteDayModalOpen = $state(false);
-  let isDeletingDay = $state(false);
+  let conflictModalTitle = $state("Bentrok Jadwal Atlet");
+  let conflictModalItems = $state<UnifiedConflict[]>([]);
 
   const ORDERED_GROUPS = [
     "Pra Usia Dini",
@@ -420,6 +369,13 @@
 
   let hasFestivalCategories = $derived(categories.some((c) => c.is_festival));
 
+  // Reset dead festival/tournament filters when Roster Festival mode strips festival categories.
+  $effect(() => {
+    if (!hasFestivalCategories && (poolGroupFilter === "FESTIVAL" || poolGroupFilter === "TOURNAMENT")) {
+      poolGroupFilter = "ALL";
+    }
+  });
+
   function isFestivalSessionCell(c: EnrichedTimetableCell | undefined | null): boolean {
     return !!c && !c.nomor_tanding_id && isFestivalText(c.custom_text);
   }
@@ -434,35 +390,28 @@
     });
   }
 
-  /** Printed title / athlete count of a text cell: the roster festival session is just "FESTIVAL". */
-  function textCellTitle(c: EnrichedTimetableCell): string {
-    return isFestivalSessionCell(c) && customTextAthletes(c.custom_text) > 0 ? "FESTIVAL" : c.custom_text;
-  }
-  function textCellAthletes(c: EnrichedTimetableCell): number {
-    return c.atlet_count || (isFestivalSessionCell(c) ? customTextAthletes(c.custom_text) : 0);
-  }
-
   /** A FESTIVAL session already exists on another day (the roster runs once). */
   let festivalSessionOnOtherDay = $derived(
     days.some((d, i) => i !== activeDayIndex && d.rows.some((r) => r.cells.some(isFestivalSessionCell)))
   );
 
-  let unscheduledTournamentCount = $derived.by(() => {
-    return categories.filter((c) => !assignedCategoryIds.has(c.id)).length;
-  });
+  let unscheduledTournamentCount = $derived.by(() =>
+    countUnscheduledCategories(categories, assignedCategoryIds, missingPartsByCat)
+  );
 
   let poolFilteredCategories = $derived.by(() => {
     return categories.filter((c) => {
       const q = poolSearch.trim().toLowerCase();
       const matchSearch = !q || c.nama.toLowerCase().includes(q) || c.age_group.toLowerCase().includes(q);
+      const fullyScheduled = isCategoryFullyScheduled(c.id, assignedCategoryIds, missingPartsByCat);
 
       let matchGroup = true;
       if (poolGroupFilter === "ALL") {
         matchGroup = true;
       } else if (poolGroupFilter === "UNASSIGNED") {
-        matchGroup = !assignedCategoryIds.has(c.id);
+        matchGroup = !fullyScheduled;
       } else if (poolGroupFilter === "ASSIGNED") {
-        matchGroup = assignedCategoryIds.has(c.id);
+        matchGroup = fullyScheduled;
       } else if (poolGroupFilter === "TOURNAMENT") {
         matchGroup = !c.is_festival;
       } else if (poolGroupFilter === "VALID_TOURNAMENT") {
@@ -511,30 +460,28 @@
     return map;
   });
 
-  // Unscheduled categories first; scheduled ones stay listed below, dimmed.
-  let poolSortedCategories = $derived(
-    [...poolFilteredCategories].sort(
-      (a, b) => Number(assignedCategoryIds.has(a.id)) - Number(assignedCategoryIds.has(b.id))
-    )
+  /** Sequential 1-based session numbers for activeDay.rows (label/ISHOMA rows = 0). */
+  let activeDaySessionNumbers = $derived(activeDay ? computeSessionNumbers(activeDay.rows) : []);
+
+  /** Live reactive athlete clashes per day (wall-clock overlaps + same-row clashes). */
+  let liveConflictsByDay = $derived.by(() => {
+    const tatamiIds = tatamis.map((t) => t.id);
+    const startMin = parseTimeToMinutes(startTimeStr);
+    return days.map((d) => computeDayConflicts(d.rows, tatamiIds, startMin, ntAthletesMap));
+  });
+
+  let liveTotalConflicts = $derived(
+    liveConflictsByDay.reduce((acc, list) => acc + list.length, 0)
   );
 
-  function getTatamiCellSeq(targetTatamiId: number, targetRowIdx: number, dayRows?: EnrichedTimetableRow[]): number {
-    const rows = dayRows ?? activeDay?.rows;
-    if (!rows) return 1;
-    let seq = 1;
-    for (let r = 0; r < rows.length; r++) {
-      const row = rows[r];
-      if (row.row_type === "label") continue;
-      const cell = row.cells.find((c) => c.tatami_id === targetTatamiId);
-      if (r === targetRowIdx) {
-        return seq;
-      }
-      if (cell && (cell.nomor_tanding_id || (cell.custom_text && !cell.is_break))) {
-        seq++;
-      }
-    }
-    return seq;
-  }
+  // Unscheduled & incomplete split categories first; fully scheduled ones stay listed below, dimmed.
+  let poolSortedCategories = $derived(
+    [...poolFilteredCategories].sort(
+      (a, b) =>
+        Number(isCategoryFullyScheduled(a.id, assignedCategoryIds, missingPartsByCat)) -
+        Number(isCategoryFullyScheduled(b.id, assignedCategoryIds, missingPartsByCat))
+    )
+  );
 
   // "Roster 1 halaman" covers the whole event: every day that has a schedule (or the open
   // day when nothing is scheduled yet), each with every tatami.
@@ -543,45 +490,17 @@
     return withRows.length > 0 ? withRows : activeDay ? [activeDay] : [];
   });
 
-  /** Per tatami of one day: bouts and athletes, the same numbers as the grid header. */
-  function dayTatamiTotals(day: EnrichedTimetableDay): Record<number, { matches: number; athletes: number }> {
-    const start = parseTimeToMinutes(startTimeStr);
-    const out: Record<number, { matches: number; athletes: number }> = {};
-    for (const t of tatamis) {
-      const c = computeColumnTimes(day.rows, t.id, start);
-      out[t.id] = { matches: c.matches, athletes: c.athletes };
-    }
-    return out;
-  }
-
-  let simpleRosterDensityClass = $derived.by(() => {
-    if (rosterDays.length === 0) return "density-normal";
-    // a day bar + table header count as rows too
-    const totalRows = rosterDays.reduce((n, d) => n + d.rows.length + (rosterDays.length > 1 ? 2 : 0), 0);
-    if (totalRows <= 20) return "density-spacious";
-    if (totalRows <= 35) return "density-normal";
-    if (totalRows <= 50) return "density-compact";
-    return "density-ultra-compact";
-  });
-
   // "Roster 1 halaman": the sheet has the exact A4-portrait content box used in print, and
   // the roster is shrunk (CSS zoom) when it is taller than one page.
   let rosterPageEl = $state<HTMLDivElement | null>(null);
   let rosterFitZoom = $state(1);
   /** A short roster prints on A4 landscape; one that does not fit there at full size goes portrait. */
   let rosterLandscape = $state(true);
-  /** The kop logo could not be loaded (e.g. a local path on a client laptop): show the default logos. */
-  let kopLogoFailed = $state(false);
-  $effect(() => {
-    void kopLogo;
-    kopLogoFailed = false;
-  });
 
   $effect(() => {
     const el = rosterPageEl;
     if (printMode !== "simple_roster" || !el) return;
     void rosterDays.map((d) => d.rows.length).join(",");
-    void simpleRosterDensityClass;
     void tatamis.length;
     // 1. try landscape at full size; 2. too tall -> portrait, shrunk if still needed
     rosterFitZoom = 1;
@@ -596,99 +515,6 @@
       });
     });
     return () => cancelAnimationFrame(frame);
-  });
-
-  let unassignedLabelsForPrint = $derived.by(() => {
-    const out: string[] = [];
-    for (const c of categories) {
-      if (c.is_festival) continue;
-      if (!assignedCategoryIds.has(c.id)) out.push(`${c.nama} (${c.atlet_count})`);
-      else for (const part of missingPartsByCat.get(c.id) || []) out.push(`${c.nama} (${SPLIT_PART_LABEL[part]})`);
-    }
-    return out;
-  });
-
-  let unassignedCategoriesForPrint = $derived.by(() => {
-    return categories.filter((c) => !assignedCategoryIds.has(c.id) && !c.is_festival);
-  });
-
-  let printedTimeStr = $derived.by(() => {
-    const now = new Date();
-    return (
-      now.toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric" }) +
-      " " +
-      String(now.getHours()).padStart(2, "0") +
-      ":" +
-      String(now.getMinutes()).padStart(2, "0")
-    );
-  });
-
-  // --- Tatami Booklet Landscape Roster Columns ---
-  let tatamiRosterEntries = $derived.by(() => {
-    if (!activeDay || !tatamiBookletData) return [];
-    const targetId = printSelectedTatami?.id || tatamiBookletData.tatami_id;
-    const targetNum = tatamiBookletData.tatami_number;
-    const list: {
-      type: "match" | "label";
-      seq?: number;
-      label?: string;
-      nomor_tanding_nama?: string;
-      atlet_count?: number;
-      isKata?: boolean;
-      isFestival?: boolean;
-    }[] = [];
-
-    activeDay.rows.forEach((row, rIdx) => {
-      if (row.row_type === "label") {
-        list.push({
-          type: "label",
-          label: row.label_text || "ISHOMA / ISTIRAHAT SIANG",
-        });
-      } else {
-        const cell = row.cells.find((c) => c.tatami_id === targetId || c.tatami_id === targetNum);
-        if (cell && cell.is_break && !cell.nomor_tanding_id && !isJedaText(cell.custom_text)) {
-          list.push({ type: "label", label: cell.custom_text });
-        } else if (cell && (cell.nomor_tanding_id || (cell.custom_text && !cell.is_break))) {
-          const seq = getTatamiCellSeq(cell.tatami_id, rIdx);
-          const name = cellDisplayName(cell);
-          const isKata = name.toUpperCase().includes("KATA");
-          const isFest = Boolean(cell.is_festival || name.toUpperCase().includes("FESTIVAL"));
-          list.push({
-            type: "match",
-            seq,
-            nomor_tanding_nama: name,
-            atlet_count: cell.atlet_count || 0,
-            isKata,
-            isFestival: isFest,
-          });
-        }
-      }
-    });
-
-    return list;
-  });
-
-  let tatamiRosterColumns = $derived.by(() => {
-    const entries = tatamiRosterEntries;
-    if (entries.length === 0) return { col1: [], col2: [], labelItem: null };
-
-    // Split naturally by first ISHOMA / label if present in middle region
-    const labelIdx = entries.findIndex((e) => e.type === "label");
-    if (labelIdx !== -1 && labelIdx >= 2 && labelIdx <= entries.length - 2) {
-      return {
-        col1: entries.slice(0, labelIdx),
-        labelItem: entries[labelIdx],
-        col2: entries.slice(labelIdx + 1),
-      };
-    }
-
-    // Otherwise split evenly
-    const mid = Math.ceil(entries.length / 2);
-    return {
-      col1: entries.slice(0, mid),
-      labelItem: null,
-      col2: entries.slice(mid),
-    };
   });
 
   // --- Auto-Jadwal Cerdas (Smart Auto-Scheduler Engine) ---
@@ -766,10 +592,6 @@
 
     backupDaysForUndo = $state.snapshot(days) as EnrichedTimetableDay[];
     activeDay.rows = result.rows;
-    summary.total_conflicts = days.reduce(
-      (acc, d) => acc + d.rows.reduce((a, r) => a + (r.conflicts?.length || 0), 0),
-      0
-    );
     markDirty();
     autoScheduleModalOpen = false;
 
@@ -949,62 +771,6 @@
     });
   }
 
-  // --- LO Tatami Booklet Fetcher ---
-  async function resolveBookletLogos(data: TatamiBookletData) {
-    const needed = new Set<string>();
-    if (data.kop_surat?.logo) needed.add(data.kop_surat.logo);
-    for (const cat of data.ordered_categories || []) {
-      for (const m of cat.matches || []) {
-        if (m.atlet1_logo) needed.add(m.atlet1_logo);
-        if (m.atlet2_logo) needed.add(m.atlet2_logo);
-      }
-      for (const w of cat.winners || []) {
-        if (w.logo) needed.add(w.logo);
-      }
-    }
-    for (const path of needed) {
-      if (bookletLogoMap[path]) continue;
-      if (path.startsWith("http://") || path.startsWith("https://") || path.startsWith("data:") || path.startsWith("/img/")) {
-        bookletLogoMap[path] = path;
-        continue;
-      }
-      try {
-        const dataUrl = await invoke<string | null>("get_media_data_url", { relativePath: path });
-        if (dataUrl) {
-          bookletLogoMap[path] = dataUrl;
-          continue;
-        }
-      } catch {
-        // Fallback to HTTP if Tauri IPC unavailable
-      }
-      if (hostAddress) {
-        bookletLogoMap[path] = `${hostAddress.replace(/\/$/, "")}/media/${path.replace(/^\//, "")}`;
-      }
-    }
-  }
-
-  async function openTatamiBooklet(tatami: TatamiItem) {
-    if (!activeDay) return;
-    printSelectedTatami = tatami;
-    tatamiBookletLoading = true;
-    try {
-      const data = await invoke<TatamiBookletData>("get_tatami_booklet_data", {
-        eventId,
-        dayId: activeDay.id,
-        tatamiId: tatami.id,
-      });
-      tatamiBookletData = data;
-      printMode = "booklet";
-      await resolveBookletLogos(data);
-    } catch (err: any) {
-      console.error("Gagal memuat Buku Tatami:", err);
-      notify(`Gagal memuat Buku Tatami: ${err}`);
-    } finally {
-      tatamiBookletLoading = false;
-    }
-  }
-
-
   // --- Day & Row Management ---
   async function handleAddDay() {
     if (!eventId) return;
@@ -1112,24 +878,9 @@
     const rows = [...activeDay.rows];
     rows.splice(rowIdx + 1, 0, newSlotRow());
     activeDay.rows = rows;
-    markDirty();
-  }
-
-  function addLabelRow(label = "ISHOMA / ISTIRAHAT SIANG") {
-    if (!activeDay) return;
-    activeDay.rows = [
-      ...activeDay.rows,
-      {
-        id: 0,
-        day_id: activeDay.id,
-        order: activeDay.rows.length,
-        row_type: "label",
-        time_label: "12:00 - 13:00",
-        label_text: label,
-        cells: [],
-        conflicts: [],
-      },
-    ];
+    if (moveSource && moveSource.dayIndex === activeDayIndex && moveSource.rowIdx > rowIdx) {
+      moveSource = { ...moveSource, rowIdx: moveSource.rowIdx + 1 };
+    }
     markDirty();
   }
 
@@ -1143,17 +894,25 @@
     rowsCopy[rowIdx] = rowsCopy[targetIdx];
     rowsCopy[targetIdx] = temp;
     activeDay.rows = rowsCopy;
+    if (moveSource && moveSource.dayIndex === activeDayIndex) {
+      if (moveSource.rowIdx === rowIdx) moveSource = { ...moveSource, rowIdx: targetIdx };
+      else if (moveSource.rowIdx === targetIdx) moveSource = { ...moveSource, rowIdx };
+    }
     markDirty();
   }
 
   function deleteRow(rowIdx: number) {
     if (!activeDay) return;
     activeDay.rows = activeDay.rows.filter((_, idx) => idx !== rowIdx);
+    if (moveSource && moveSource.dayIndex === activeDayIndex) {
+      if (moveSource.rowIdx === rowIdx) moveSource = null;
+      else if (moveSource.rowIdx > rowIdx) moveSource = { ...moveSource, rowIdx: moveSource.rowIdx - 1 };
+    }
     markDirty();
   }
 
   // --- Assign from Category Pool Sidebar ---
-  function quickAssignFromPool(cat: TimetableCategoryOption, targetTatamiId: number) {
+  function quickAssignFromPool(cat: TimetableCategoryOption, targetTatamiId: number, part: SplitPart | null = null) {
     if (!activeDay) return;
 
     // Find the first row that has an empty cell in that tatami, or create a new row
@@ -1170,29 +929,13 @@
 
     const rowIdx = activeDay.rows.indexOf(targetRow);
     const tNum = tatamis.find((t) => t.id === targetTatamiId)?.tatami_number ?? "";
-    placeCategory(cat, rowIdx, targetTatamiId);
-    notify(`${cat.nama} ditempatkan di Tatami ${tNum}, sesi #${rowIdx + 1}.`);
+    const sesiNum = sessionNumberAt(activeDay.rows, rowIdx);
+    placeCategory(cat, rowIdx, targetTatamiId, part);
+    const partLabel = part ? ` (${SPLIT_PART_LABEL[part]})` : "";
+    notify(`${cat.nama}${partLabel} ditempatkan di Tatami ${tNum}, sesi #${sesiNum}.`);
   }
 
   // ==================== MANUAL EDITING: PLACE, MOVE, SWAP ====================
-  // Fields that make up a cell's content. Moving/swapping copies these and leaves
-  // the cell's identity (id, row, tatami) where it is.
-  const CELL_CONTENT_KEYS = [
-    "nomor_tanding_id",
-    "nomor_tanding_nama",
-    "custom_text",
-    "atlet_count",
-    "matches",
-    "discipline",
-    "est_duration_minutes",
-    "progress_status",
-    "progress_pct",
-    "finished_matches",
-    "remaining_matches",
-    "is_festival",
-    "is_break",
-    "part",
-  ] as const;
 
   /** The cell of `row` for `tatamiId`, created if the tatami was added after the row. */
   function ensureCell(row: EnrichedTimetableRow, tatamiId: number): EnrichedTimetableCell | null {
@@ -1211,8 +954,8 @@
   }
 
   /** Re-checks athlete clashes for one session after a manual change. */
-  function refreshRowConflicts(rowIdx: number) {
-    const row = activeDay?.rows[rowIdx];
+  function refreshRowConflicts(rowIdx: number, dayIdx: number = activeDayIndex) {
+    const row = days[dayIdx]?.rows[rowIdx];
     if (!row || row.row_type !== "slot") return;
     row.conflicts = detectRowConflicts(row.cells);
   }
@@ -1292,12 +1035,14 @@
     node.focus();
   }
 
-  // --- Place mode: pick a category in the pool, then click an empty cell ---
-  let placeSource = $state<TimetableCategoryOption | null>(null);
+  // --- Place mode: pick a category (or missing split part) in the pool, then click an empty cell ---
+  let placeSource = $state<{ cat: TimetableCategoryOption; part: SplitPart | null } | null>(null);
 
   function startPlace(cat: TimetableCategoryOption) {
     moveSource = null;
-    placeSource = placeSource?.id === cat.id ? null : cat;
+    const missing = missingPartsByCat.get(cat.id);
+    const part: SplitPart | null = missing && missing.length > 0 ? missing[0] : null;
+    placeSource = placeSource?.cat.id === cat.id && placeSource?.part === part ? null : { cat, part };
   }
 
   function cancelPlace() {
@@ -1305,60 +1050,88 @@
   }
 
   function dropPlaceOn(rowIdx: number, tatamiId: number) {
-    const cat = placeSource;
+    const src = placeSource;
     placeSource = null;
-    if (!cat) return;
-    placeCategory(cat, rowIdx, tatamiId);
+    if (!src || !activeDay) return;
+    placeCategory(src.cat, rowIdx, tatamiId, src.part);
     const tNum = tatamis.find((t) => t.id === tatamiId)?.tatami_number ?? "";
-    notify(`${cat.nama} ditempatkan di Tatami ${tNum}, sesi #${rowIdx + 1}.`);
+    const sesiNum = sessionNumberAt(activeDay.rows, rowIdx);
+    const partLabel = src.part ? ` (${SPLIT_PART_LABEL[src.part]})` : "";
+    notify(`${src.cat.nama}${partLabel} ditempatkan di Tatami ${tNum}, sesi #${sesiNum}.`);
   }
 
-  // --- Move / swap mode ---
-  let moveSource = $state<{ rowIdx: number; tatamiId: number; name: string } | null>(null);
+  // --- Move / swap mode (supports same-day AND cross-day moves/swaps) ---
+  let moveSource = $state<{ dayIndex: number; rowIdx: number; tatamiId: number; name: string; dayLabel: string } | null>(null);
 
   function startMove(rowIdx: number, tatamiId: number) {
     const cell = activeDay?.rows[rowIdx]?.cells.find((c) => c.tatami_id === tatamiId);
-    if (!cellHasContent(cell)) return;
+    if (!cellHasContent(cell) || !activeDay) return;
     placeSource = null;
-    moveSource = { rowIdx, tatamiId, name: cell!.nomor_tanding_nama || cell!.custom_text || "Kategori" };
+    moveSource = {
+      dayIndex: activeDayIndex,
+      rowIdx,
+      tatamiId,
+      name: cell!.nomor_tanding_id ? cellDisplayName(cell!) : cell!.custom_text || "Kategori",
+      dayLabel: activeDay.label,
+    };
   }
 
   function cancelMove() {
     moveSource = null;
   }
 
-  /** Moves the selected cell to the target; swaps when the target is occupied. */
+  /** Moves the selected cell to the target (same-day or cross-day); swaps when the target is occupied. */
   function dropMoveOn(rowIdx: number, tatamiId: number) {
     if (!activeDay || !moveSource) return;
     const src = moveSource;
     moveSource = null;
-    if (src.rowIdx === rowIdx && src.tatamiId === tatamiId) return;
-    const fromRow = activeDay.rows[src.rowIdx];
-    const toRow = activeDay.rows[rowIdx];
-    if (!fromRow || !toRow || toRow.row_type !== "slot") return;
-    const from = ensureCell(fromRow, src.tatamiId);
-    const to = ensureCell(toRow, tatamiId);
-    if (!from || !to) return;
-    const swapped = cellHasContent(to);
-    for (const key of CELL_CONTENT_KEYS) {
-      const tmp = (to as any)[key];
-      (to as any)[key] = (from as any)[key];
-      (from as any)[key] = tmp;
-    }
-    refreshRowConflicts(src.rowIdx);
-    if (rowIdx !== src.rowIdx) refreshRowConflicts(rowIdx);
+    const res = moveOrSwapCellAcrossDays(
+      days,
+      { dayIndex: src.dayIndex, rowIdx: src.rowIdx, tatamiId: src.tatamiId },
+      { dayIndex: activeDayIndex, rowIdx, tatamiId },
+      ensureCell,
+      ntAthletesMap
+    );
+    if (!res.moved) return;
     markDirty();
     const tNum = tatamis.find((t) => t.id === tatamiId)?.tatami_number ?? "";
-    notify(swapped ? `Ditukar dengan isi Tatami ${tNum}, sesi #${rowIdx + 1}.` : `Dipindah ke Tatami ${tNum}, sesi #${rowIdx + 1}.`);
+    const sesiNum = sessionNumberAt(activeDay.rows, rowIdx);
+    const daySuffix = res.crossDay ? ` (${activeDay.label})` : "";
+    notify(
+      res.swapped
+        ? `Ditukar dengan isi Tatami ${tNum}, sesi #${sesiNum}${daySuffix}.`
+        : `Dipindah ke Tatami ${tNum}, sesi #${sesiNum}${daySuffix}.`
+    );
   }
 
   function handleEditorKeydown(e: KeyboardEvent) {
     if (e.key === "Escape") {
-      if (openMenu) {
+      if (showConfirmModal && !isConfirmLoading) {
+        closeConfirmModal();
+        e.preventDefault();
+      } else if (printMode !== "none") {
+        printMode = "none";
+        e.preventDefault();
+      } else if (openMenu) {
         openMenu = null;
         e.preventDefault();
       } else if (pickerTarget) {
         closePicker();
+        e.preventDefault();
+      } else if (conflictModalOpen) {
+        conflictModalOpen = false;
+        e.preventDefault();
+      } else if (splitTarget) {
+        splitTarget = null;
+        e.preventDefault();
+      } else if (autoScheduleModalOpen) {
+        autoScheduleModalOpen = false;
+        e.preventDefault();
+      } else if (festivalPromptOpen) {
+        festivalPromptOpen = false;
+        e.preventDefault();
+      } else if (ishomaPromptOpen) {
+        ishomaPromptOpen = false;
         e.preventDefault();
       } else if (moveSource) {
         cancelMove();
@@ -1375,14 +1148,42 @@
     }
   }
 
-  /** Opens the first session with an athlete clash (switching day if needed). */
+  /** Opens conflict modal for one specific slot row. */
+  function openRowConflictModal(row: EnrichedTimetableRow, rIdx: number) {
+    const sesiNum = activeDaySessionNumbers[rIdx] || rIdx + 1;
+    conflictModalTitle = `Bentrok Jadwal Atlet • Sesi #${sesiNum}`;
+    const dayConflicts = liveConflictsByDay[activeDayIndex] || [];
+    conflictModalItems = row.conflicts.map((c) => {
+      const matched = dayConflicts.find(
+        (dc) =>
+          dc.athleteName === c.athlete_name &&
+          ((dc.category1Id === c.category1_id && dc.category2Id === c.category2_id) ||
+            (dc.category1Id === c.category2_id && dc.category2Id === c.category1_id))
+      );
+      if (matched) return matched;
+      return {
+        athleteName: c.athlete_name,
+        tatami1Number: c.tatami1_number,
+        category1Id: c.category1_id,
+        category1Name: c.category1_name,
+        tatami2Number: c.tatami2_number,
+        category2Id: c.category2_id,
+        category2Name: c.category2_name,
+        source: "row" as const,
+      };
+    });
+    conflictModalOpen = true;
+  }
+
+  /** Opens the first day with live athlete clashes (wall-clock overlaps or same-session). */
   function showFirstConflict() {
     for (let d = 0; d < days.length; d++) {
       const idx = (activeDayIndex + d) % days.length;
-      const row = days[idx]?.rows.find((r) => r.row_type === "slot" && r.conflicts.length > 0);
-      if (row) {
+      const list = liveConflictsByDay[idx] || [];
+      if (list.length > 0) {
         activeDayIndex = idx;
-        activeConflictRow = row;
+        conflictModalTitle = `Bentrok Jadwal Atlet • ${days[idx].label}`;
+        conflictModalItems = list;
         conflictModalOpen = true;
         return;
       }
@@ -1534,32 +1335,18 @@
     });
   }
 
-  // Trigger browser print
+  // Trigger browser print for "Roster 1 halaman"
   function triggerPrint() {
-    if (printMode === "simple_roster") {
-      // "Simpan PDF" names the file after the page title: ROSTER JADWAL {nama event}
-      const prevTitle = document.title;
-      const name = (eventName || "").replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim();
-      document.title = `ROSTER JADWAL ${name}`.trim();
-      const restore = () => {
-        document.title = prevTitle;
-        window.removeEventListener("afterprint", restore);
-      };
-      window.addEventListener("afterprint", restore);
-      printWithOrientation(rosterLandscape ? "landscape" : "portrait", "6mm");
-      setTimeout(restore, 1000);
-      return;
-    }
-    if (printMode === "booklet") {
-      document.body.classList.add("is-printing");
-      void document.body.offsetHeight;
-      setTimeout(() => {
-        window.print();
-        setTimeout(() => document.body.classList.remove("is-printing"), 500);
-      }, 120);
-    } else {
-      window.print();
-    }
+    const prevTitle = document.title;
+    const name = (eventName || "").replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim();
+    document.title = `ROSTER JADWAL ${name}`.trim();
+    const restore = () => {
+      document.title = prevTitle;
+      window.removeEventListener("afterprint", restore);
+    };
+    window.addEventListener("afterprint", restore);
+    printWithOrientation(rosterLandscape ? "landscape" : "portrait", "6mm");
+    setTimeout(restore, 1000);
   }
 
   $effect(() => {
@@ -1576,27 +1363,6 @@
       save: handleSaveTimetable,
     })
   );
-
-  onMount(() => {
-    loadTimetable();
-    const handleBeforePrint = () => {
-      if (printMode === "booklet") {
-        document.body.classList.add("is-printing");
-        void document.body.offsetHeight;
-      }
-    };
-    const handleAfterPrint = () => {
-      if (printMode === "booklet") {
-        document.body.classList.remove("is-printing");
-      }
-    };
-    window.addEventListener("beforeprint", handleBeforePrint);
-    window.addEventListener("afterprint", handleAfterPrint);
-    return () => {
-      window.removeEventListener("beforeprint", handleBeforePrint);
-      window.removeEventListener("afterprint", handleAfterPrint);
-    };
-  });
 </script>
 
 <svelte:window onkeydown={handleEditorKeydown} />
@@ -1651,26 +1417,16 @@
         <div class="fixed inset-0 z-30" onclick={() => (openMenu = null)} aria-hidden="true"></div>
       {/if}
 
-      <!-- Cetak -->
-      <div class="relative">
-        <button
-          onclick={() => (openMenu = openMenu === "cetak" ? null : "cetak")}
-          class="h-9 px-3.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 hover:text-white font-semibold text-xs rounded-xl border border-white/[0.1] transition flex items-center gap-1.5 {openMenu === 'cetak' ? 'relative z-40' : ''}"
-          aria-haspopup="menu"
-          aria-expanded={openMenu === "cetak"}
-        >
-          <svg class="w-3.5 h-3.5 text-zinc-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4H7v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
-          <span>Cetak</span>
-          <svg class="w-3 h-3 text-zinc-500" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" /></svg>
-        </button>
-        {#if openMenu === "cetak"}
-          <div class="absolute right-0 mt-2 w-60 bg-[#181a20] border border-white/10 rounded-xl shadow-2xl py-1.5 z-40" role="menu">
-            <button role="menuitem" class="w-full px-3.5 py-2 text-left text-xs font-semibold text-zinc-300 hover:text-white hover:bg-white/[0.06] transition flex items-center gap-2 disabled:opacity-40 disabled:pointer-events-none" onclick={() => { openMenu = null; printMode = "simple_roster"; }}>
-              Roster 1 halaman
-            </button>
-          </div>
-        {/if}
-      </div>
+      <!-- Direct 1-click Cetak Roster button (replaced 1-item dropdown) -->
+      <button
+        type="button"
+        onclick={() => { openMenu = null; printMode = "simple_roster"; }}
+        class="h-9 px-3.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 hover:text-white font-semibold text-xs rounded-xl border border-white/[0.1] transition flex items-center gap-1.5 cursor-pointer"
+        title="Pratinjau & cetak roster jadwal 1 halaman"
+      >
+        <svg class="w-3.5 h-3.5 text-zinc-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4H7v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
+        <span>Cetak Roster</span>
+      </button>
 
       <!-- Atur Jadwal -->
       <div class="relative">
@@ -1785,15 +1541,15 @@
         Semua terjadwal
       </span>
     {/if}
-    {#if summary.total_conflicts > 0}
+    {#if liveTotalConflicts > 0}
       <button
         type="button"
         onclick={showFirstConflict}
         class="inline-flex items-center gap-1.5 h-7 px-2 -mx-1 rounded-lg text-rose-300 hover:bg-rose-500/10 transition cursor-pointer"
-        title="Lihat sesi yang bentrok"
+        title="Lihat daftar bentrok jadwal atlet (termasuk irisan jam antar tatami)"
       >
         <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z" /></svg>
-        Bentrok atlet <strong class="font-mono tabular-nums">{summary.total_conflicts}</strong>
+        Bentrok atlet <strong class="font-mono tabular-nums">{liveTotalConflicts}</strong>
       </button>
     {:else}
       <span class="text-zinc-400">Bentrok atlet <strong class="font-mono tabular-nums text-white">0</strong></span>
@@ -1852,8 +1608,10 @@
             <option value="ASSIGNED">Sudah Terjadwal ({categories.length - unscheduledTournamentCount})</option>
             <option value="VALID_TOURNAMENT">Turnamen Valid (&gt;1 Atlet)</option>
             <option value="SOLO">Tunggal (Solo)</option>
-            <option value="TOURNAMENT">Turnamen Saja</option>
-            <option value="FESTIVAL">Festival Saja</option>
+            {#if hasFestivalCategories}
+              <option value="TOURNAMENT">Turnamen Saja</option>
+              <option value="FESTIVAL">Festival Saja</option>
+            {/if}
             {#each ORDERED_GROUPS as grp}
               <option value={grp}>{grp}</option>
             {/each}
@@ -1865,7 +1623,7 @@
           {#each poolSortedCategories as cat (cat.id)}
             {@const isAssigned = assignedCategoryIds.has(cat.id)}
             {@const missing = missingPartsByCat.get(cat.id)}
-            {@const isPicked = placeSource?.id === cat.id}
+            {@const isPicked = placeSource?.cat.id === cat.id}
             <div
               class="rounded-xl border transition {isPicked
                 ? 'bg-sky-500/10 border-sky-400 ring-2 ring-sky-400/30'
@@ -1879,7 +1637,11 @@
                 disabled={isAssigned && !missing}
                 aria-pressed={isPicked}
                 class="w-full text-left px-2.5 pt-2 pb-1.5 rounded-xl cursor-pointer disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-                title={isAssigned && !missing ? "Sudah terjadwal" : "Pilih, lalu klik sel kosong di jadwal"}
+                title={isAssigned && !missing
+                  ? "Sudah terjadwal"
+                  : missing && missing.length > 0
+                    ? `Pilih untuk menempatkan ${SPLIT_PART_LABEL[missing[0]]}, lalu klik sel kosong di jadwal`
+                    : "Pilih, lalu klik sel kosong di jadwal"}
               >
                 <span class="block text-[13px] font-semibold leading-snug line-clamp-2 {isAssigned && !missing ? 'text-zinc-500' : 'text-white'}" title={cat.nama}>{cat.nama}</span>
                 <span class="mt-0.5 flex items-center gap-1.5 text-[11px] text-zinc-500">
@@ -1893,7 +1655,19 @@
 
               <div class="px-2.5 pb-2 flex items-center gap-1 flex-wrap">
                 {#if isAssigned && missing}
-                  <span class="text-[11px] font-semibold text-amber-300">{missing.map((p) => SPLIT_PART_LABEL[p]).join(", ")} belum terjadwal</span>
+                  <span class="w-full text-[11px] font-semibold text-amber-300">{missing.map((p) => SPLIT_PART_LABEL[p]).join(", ")} belum terjadwal</span>
+                  <span class="text-[11px] text-zinc-500 mr-0.5">Taruh {SPLIT_PART_LABEL[missing[0]]}</span>
+                  {#each tatamis as t (t.id)}
+                    <button
+                      type="button"
+                      onclick={() => quickAssignFromPool(cat, t.id, missing[0])}
+                      class="h-7 min-w-9 px-2 rounded-lg bg-amber-500/15 hover:bg-amber-400 hover:text-black text-amber-200 border border-amber-500/30 text-[11px] font-bold font-mono transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/50"
+                      title={`Taruh ${SPLIT_PART_LABEL[missing[0]]} di sesi kosong pertama Tatami ${t.tatami_number}`}
+                      aria-label={`Taruh ${cat.nama} ${SPLIT_PART_LABEL[missing[0]]} di Tatami ${t.tatami_number}`}
+                    >
+                      T{t.tatami_number}
+                    </button>
+                  {/each}
                 {:else if isAssigned}
                   <span class="inline-flex items-center gap-1 text-[11px] text-emerald-400/80">
                     <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
@@ -1956,7 +1730,7 @@
               {#if activeDayIndex === idx && days.length > 1}
                 <button
                   onclick={promptDeleteCurrentDay}
-                  disabled={isDeletingDay}
+                  disabled={isConfirmLoading}
                   class="h-8 pr-2.5 pl-1 text-zinc-500 hover:text-rose-600 transition cursor-pointer"
                   title="Hapus {day.label}"
                   aria-label="Hapus {day.label}"
@@ -2012,7 +1786,7 @@
       {#if placeSource}
         <div class="mb-2 px-3.5 py-2 rounded-xl border border-sky-500/30 bg-sky-500/10 flex items-center justify-between gap-3 shrink-0" role="status">
           <span class="text-sm text-sky-200 truncate">
-            Menempatkan <strong class="text-white">{placeSource.nama}</strong>. Klik sel kosong di jadwal.
+            Menempatkan <strong class="text-white">{placeSource.cat.nama}{placeSource.part ? ` (${SPLIT_PART_LABEL[placeSource.part]})` : ""}</strong>. Klik sel kosong di jadwal.
           </span>
           <button
             type="button"
@@ -2027,7 +1801,7 @@
       {#if moveSource}
         <div class="mb-2 px-3.5 py-2 rounded-xl border border-sky-500/30 bg-sky-500/10 flex items-center justify-between gap-3 shrink-0" role="status">
           <span class="text-xs text-sky-200 truncate">
-            Memindahkan <strong class="text-white">{moveSource.name}</strong>. Klik sel tujuan; sel yang sudah terisi akan ditukar.
+            Memindahkan <strong class="text-white">{moveSource.name}</strong>{#if activeDay && moveSource.dayIndex !== activeDayIndex} <span class="text-sky-300">(dari {moveSource.dayLabel} → {activeDay.label})</span>{/if}. Klik sel tujuan; sel yang sudah terisi akan ditukar.
           </span>
           <button
             type="button"
@@ -2069,13 +1843,13 @@
           </div>
         {:else}
           <table class="w-full text-left border-collapse">
-            <thead class="bg-[#111215] text-zinc-400 font-mono text-[11px] uppercase tracking-wider sticky top-0 {openMenu?.startsWith('tatami-') ? 'z-40' : 'z-10'} border-b border-white/[0.08]">
+            <thead class="bg-[#111215] text-zinc-400 font-mono text-[11px] uppercase tracking-wider sticky top-0 z-10 border-b border-white/[0.08]">
               <tr>
                 <th class="py-3 px-4 w-40 min-w-36 font-semibold">Sesi</th>
                 {#each tatamis as tatami}
                   {@const tMeta = tatamiTimelines[tatami.id]}
                   <th class="py-2.5 px-3 font-semibold border-l border-white/[0.06]">
-                    <div class="flex items-center justify-between">
+                    <div class="flex items-center justify-between gap-1.5">
                       <div>
                         <span class="text-white font-bold">Tatami {tatami.tatami_number}</span>
                         {#if tMeta}
@@ -2085,37 +1859,19 @@
                         {/if}
                       </div>
 
-                      <!-- Per-tatami menu (remove) -->
+                      <!-- Direct remove tatami button (replaced 1-item dropdown) -->
                       {#if tatamis.length > 1}
-                      <div class="relative">
                         <button
                           type="button"
-                          onclick={() => (openMenu = openMenu === `tatami-${tatami.id}` ? null : `tatami-${tatami.id}`)}
-                          aria-haspopup="menu"
-                          aria-expanded={openMenu === `tatami-${tatami.id}`}
-                          aria-label={`Menu Tatami ${tatami.tatami_number}`}
-                          class="w-7 h-7 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] flex items-center justify-center transition cursor-pointer {openMenu === `tatami-${tatami.id}` ? 'relative z-40 text-white bg-white/[0.08]' : ''}"
+                          onclick={() => promptRemoveTatami(tatami.id)}
+                          title={`Hapus Tatami ${tatami.tatami_number}`}
+                          aria-label={`Hapus Tatami ${tatami.tatami_number}`}
+                          class="w-7 h-7 rounded-lg text-zinc-500 hover:text-rose-300 hover:bg-rose-500/10 flex items-center justify-center transition cursor-pointer shrink-0"
                         >
-                          {#if tatamiBookletLoading && printSelectedTatami?.id === tatami.id}
-                            <span class="w-3.5 h-3.5 border-2 border-zinc-400 border-t-transparent rounded-full animate-spin"></span>
-                          {:else}
-                            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="12" cy="19" r="1.8" /></svg>
-                          {/if}
+                          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                          </svg>
                         </button>
-                        {#if openMenu === `tatami-${tatami.id}`}
-                          <div class="absolute right-0 mt-1 w-52 bg-[#181a20] border border-white/10 rounded-xl shadow-2xl py-1.5 z-40 normal-case tracking-normal font-sans" role="menu">
-                            {#if tatamis.length > 1}
-                              <button
-                                role="menuitem"
-                                class="w-full px-3.5 py-2 text-left text-sm font-semibold text-rose-300 hover:bg-rose-500/10 transition"
-                                onclick={() => { openMenu = null; promptRemoveTatami(tatami.id); }}
-                              >
-                                Hapus tatami…
-                              </button>
-                            {/if}
-                          </div>
-                        {/if}
-                      </div>
                       {/if}
                     </div>
                   </th>
@@ -2165,12 +1921,13 @@
                   </tr>
                 {:else}
                   <!-- Slot Row -->
+                  {@const sesiNum = activeDaySessionNumbers[rIdx] || rIdx + 1}
                   <tr class="hover:bg-white/[0.02] transition group {row.conflicts.length > 0 ? 'bg-rose-500/[0.03]' : ''}">
                     <!-- Time Column -->
                     <td class="py-3 px-4 align-top w-40 min-w-36">
                       <div class="space-y-1">
                         <span class="text-sm font-bold text-zinc-200 block px-0.5">
-                          Sesi <span class="font-mono tabular-nums">{rIdx + 1}</span>
+                          Sesi <span class="font-mono tabular-nums">{sesiNum}</span>
                         </span>
                         <input
                           type="text"
@@ -2182,10 +1939,7 @@
                         />
                         {#if row.conflicts.length > 0}
                           <button
-                            onclick={() => {
-                              activeConflictRow = row;
-                              conflictModalOpen = true;
-                            }}
+                            onclick={() => openRowConflictModal(row, rIdx)}
                             class="w-full mt-1 px-2 py-1 bg-rose-500/10 border border-rose-500/40 rounded-md text-xs font-semibold text-rose-300 text-left flex items-center space-x-1 hover:bg-rose-500/20 transition cursor-pointer"
                           >
                             <svg class="w-3 h-3 text-rose-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -2201,14 +1955,14 @@
                     {#each tatamis as tatami}
                       {@const cell = row.cells.find((c) => c.tatami_id === tatami.id)}
                       {@const time = cellTimes[`${rIdx}:${tatami.id}`]}
-                      {@const isMoveSource = moveSource?.rowIdx === rIdx && moveSource?.tatamiId === tatami.id}
+                      {@const isMoveSource = moveSource?.dayIndex === activeDayIndex && moveSource?.rowIdx === rIdx && moveSource?.tatamiId === tatami.id}
                       <td class="py-2.5 px-3 align-top border-l border-white/[0.06] relative">
                         {#if placeSource && !cellHasContent(cell)}
                           <button
                             type="button"
                             onclick={() => dropPlaceOn(rIdx, tatami.id)}
                             class="group/target absolute inset-1.5 z-[5] rounded-xl border-2 border-dashed border-sky-400/40 bg-[#14161b]/60 hover:bg-sky-500/15 hover:border-sky-400 transition flex items-center justify-center"
-                            aria-label="Tempatkan {placeSource.nama} di Tatami {tatami.tatami_number} sesi {rIdx + 1}"
+                            aria-label="Tempatkan {placeSource.cat.nama} di Tatami {tatami.tatami_number} sesi {sesiNum}"
                           >
                             <span class="px-2 py-0.5 rounded-full bg-sky-500/20 group-hover/target:bg-sky-400 text-sky-200 group-hover/target:text-black text-[11px] font-bold transition">
                               Taruh di sini
@@ -2220,7 +1974,7 @@
                             type="button"
                             onclick={() => dropMoveOn(rIdx, tatami.id)}
                             class="group/target absolute inset-1.5 z-[5] rounded-xl border-2 border-dashed border-sky-400/40 bg-[#14161b]/60 hover:bg-sky-500/15 hover:border-sky-400 transition flex items-center justify-center"
-                            aria-label="{cellHasContent(cell) ? 'Tukar dengan' : 'Pindahkan ke'} Tatami {tatami.tatami_number} sesi {rIdx + 1}"
+                            aria-label="{cellHasContent(cell) ? 'Tukar dengan' : 'Pindahkan ke'} Tatami {tatami.tatami_number} sesi {sesiNum}"
                           >
                             <span class="px-2 py-0.5 rounded-full bg-sky-500/20 group-hover/target:bg-sky-400 text-sky-200 group-hover/target:text-black text-[11px] font-bold transition">
                               {cellHasContent(cell) ? "Tukar" : "Pindah ke sini"}
@@ -2238,6 +1992,19 @@
                               </div>
 
                             <div class="flex items-center gap-0.5 opacity-40 group-hover/cell:opacity-100 focus-within:opacity-100 transition">
+                              {#if onOpenCategoryBagan}
+                                <button
+                                  type="button"
+                                  onclick={() => onOpenCategoryBagan?.(cell.nomor_tanding_id!, cell.nomor_tanding_nama || `Kategori #${cell.nomor_tanding_id}`)}
+                                  class="w-6 h-6 flex items-center justify-center text-zinc-400 hover:text-amber-300 rounded-md hover:bg-amber-500/10 transition cursor-pointer"
+                                  title="Buka bagan nomor tanding ini"
+                                  aria-label="Buka bagan {cell.nomor_tanding_nama || `Kategori #${cell.nomor_tanding_id}`}"
+                                >
+                                  <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+                                  </svg>
+                                </button>
+                              {/if}
                               {#if cell.part}
                                 <button
                                   onclick={() => mergeSplit(rIdx, tatami.id)}
@@ -2264,7 +2031,7 @@
                               <button
                                 onclick={() => startMove(rIdx, tatami.id)}
                                 class="w-6 h-6 flex items-center justify-center text-zinc-400 hover:text-sky-300 rounded-md hover:bg-sky-500/10 transition"
-                                title="Pindah / tukar ke sel lain"
+                                title="Pindah / tukar ke sel lain (bisa lintas hari)"
                                 aria-label="Pindah atau tukar kategori ini"
                               >
                                 <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -2284,9 +2051,20 @@
                             </div>
                             </div>
 
-                            <div class="font-bold text-white text-xs leading-snug line-clamp-2">
-                              {cell.nomor_tanding_nama || `Kategori #${cell.nomor_tanding_id}`}
-                            </div>
+                            {#if onOpenCategoryBagan}
+                              <button
+                                type="button"
+                                onclick={() => onOpenCategoryBagan?.(cell.nomor_tanding_id!, cell.nomor_tanding_nama || `Kategori #${cell.nomor_tanding_id}`)}
+                                class="font-bold text-white hover:text-amber-300 text-xs leading-snug line-clamp-2 text-left transition cursor-pointer focus-visible:outline-none focus-visible:underline"
+                                title="Klik untuk membuka bagan nomor tanding ini"
+                              >
+                                {cell.nomor_tanding_nama || `Kategori #${cell.nomor_tanding_id}`}
+                              </button>
+                            {:else}
+                              <div class="font-bold text-white text-xs leading-snug line-clamp-2">
+                                {cell.nomor_tanding_nama || `Kategori #${cell.nomor_tanding_id}`}
+                              </div>
+                            {/if}
                             {#if cell.part}
                               <span class="inline-block mt-1 px-1.5 py-0.5 rounded text-[11px] font-semibold bg-amber-500/20 text-amber-300">{SPLIT_PART_LABEL[cell.part]}</span>
                             {/if}
@@ -2362,7 +2140,7 @@
                             type="button"
                             onclick={() => openPicker(rIdx, tatami.id)}
                             class="w-full h-18 rounded-xl border border-dashed border-white/[0.1] hover:border-white/30 hover:bg-white/[0.03] text-zinc-500 hover:text-zinc-200 transition flex items-center justify-center text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-                            aria-label="Pilih kategori untuk Tatami {tatami.tatami_number} sesi {rIdx + 1}"
+                            aria-label="Pilih kategori untuk Tatami {tatami.tatami_number} sesi {sesiNum}"
                           >
                             + Pilih kategori
                           </button>
@@ -2421,9 +2199,9 @@
       <div class="px-4 pt-4 pb-3 border-b border-white/[0.08]">
         <div class="flex items-center justify-between">
           <h3 id="picker-title" class="text-sm font-black uppercase tracking-tight text-white">
-            Isi Tatami <span class="font-mono tabular-nums">{pickTatami?.tatami_number}</span> • Sesi <span class="font-mono tabular-nums">#{pickerTarget.rowIdx + 1}</span>
+            Isi Tatami <span class="font-mono tabular-nums">{pickTatami?.tatami_number}</span> • Sesi <span class="font-mono tabular-nums">#{activeDaySessionNumbers[pickerTarget.rowIdx] || pickerTarget.rowIdx + 1}</span>
           </h3>
-          <span class="text-[10px] font-mono text-zinc-500">{pickerOptions.length} belum terjadwal</span>
+          <span class="text-[10px] font-mono text-zinc-500">{pickerOptions.length + pickerPartOptions.length} belum terjadwal</span>
         </div>
         <input
           use:focusOnMount
@@ -2443,10 +2221,12 @@
           placeholder="Cari nama kategori atau kelompok umur… (Enter = pilih teratas)"
           class="mt-3 w-full bg-[#14161b] text-sm text-white px-3 py-2 rounded-lg border border-white/[0.1] focus:border-white/30 outline-none"
         />
-        <label class="mt-2 inline-flex items-center gap-2 text-[11px] text-zinc-400 cursor-pointer">
-          <input type="checkbox" bind:checked={pickerShowFestival} class="accent-amber-500" />
-          Tampilkan kategori festival
-        </label>
+        {#if hasFestivalCategories}
+          <label class="mt-2 inline-flex items-center gap-2 text-[11px] text-zinc-400 cursor-pointer">
+            <input type="checkbox" bind:checked={pickerShowFestival} class="accent-amber-500" />
+            Tampilkan kategori festival
+          </label>
+        {/if}
       </div>
       <div class="flex-1 overflow-y-auto p-2 scrollbar-thin">
         {#each pickerPartOptions as opt (`${opt.cat.id}:${opt.part}`)}
@@ -2812,50 +2592,28 @@
 {/if}
 
 {:else}
-<!-- Printable Document Views (Simple Roster, Call Sheet, Booklet) -->
+<!-- Printable Roster 1 Halaman Preview -->
   <div class="print-overlay-wrapper fixed inset-0 z-50 bg-[#111215] flex flex-col overflow-y-auto p-6 select-text text-black">
     <!-- Screen-Only Toolbar -->
-    <div class="no-print mb-4 pb-3 border-b border-white/10 flex items-center justify-between text-zinc-200 mx-auto w-full {printMode === 'simple_roster' ? (rosterLandscape ? 'max-w-[297mm]' : 'max-w-[210mm]') : 'max-w-5xl'}">
+    <div class="no-print mb-4 pb-3 border-b border-white/10 flex items-center justify-between text-zinc-200 mx-auto w-full {rosterLandscape ? 'max-w-[297mm]' : 'max-w-[210mm]'}">
       <div class="flex items-center space-x-3">
         <h3 class="text-sm font-black text-white uppercase tracking-tight">
-          {printMode === "simple_roster" ? "Cetak Roster" : "Pratinjau Dokumen Siap Cetak"}
+          Cetak Roster
         </h3>
-        {#if printMode === "simple_roster"}
-          <span class="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-white/[0.06] text-zinc-300 border border-white/[0.1]">
-            A4 {rosterLandscape ? "LANDSCAPE" : "PORTRAIT"}{rosterFitZoom < 1 ? ` • DIPERKECIL ${Math.round(rosterFitZoom * 100)}%` : ""}
-          </span>
-        {/if}
-        {#if printMode === "booklet" && tatamiBookletData}
-          <span class="px-2.5 py-0.5 rounded text-[11px] font-mono font-bold bg-amber-500/10 text-amber-300 border border-amber-500/30">
-            TATAMI {tatamiBookletData.tatami_number} • {2 + tatamiBookletData.ordered_categories.filter((c) => c.bagan_id && c.matches && c.matches.length > 0).length} HALAMAN (A4 LANDSCAPE)
-          </span>
-        {/if}
+        <span class="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-white/[0.06] text-zinc-300 border border-white/[0.1]">
+          A4 {rosterLandscape ? "LANDSCAPE" : "PORTRAIT"}{rosterFitZoom < 1 ? ` • DIPERKECIL ${Math.round(rosterFitZoom * 100)}%` : ""}
+        </span>
       </div>
       <div class="flex items-center space-x-2">
-        {#if printMode === "booklet" && tatamis.length > 1}
-          <!-- Quick Tatami Switcher in Preview -->
-          <div class="flex items-center bg-white/[0.04] p-1 rounded-xl border border-white/10 space-x-1">
-            {#each tatamis as t}
-              <button
-                onclick={() => openTatamiBooklet(t)}
-                disabled={tatamiBookletLoading}
-                class="px-2.5 py-1 rounded-lg text-xs font-bold transition flex items-center space-x-1 {printSelectedTatami?.id === t.id ? 'bg-white text-black shadow-sm' : 'text-zinc-400 hover:text-white hover:bg-white/[0.08]'}"
-              >
-                <span>Tatami {t.tatami_number}</span>
-              </button>
-            {/each}
-          </div>
-        {/if}
-
         <button
           onclick={() => (printMode = "none")}
-          class="h-9 px-3.5 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl"
+          class="h-9 px-3.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl cursor-pointer transition"
         >
           Tutup
         </button>
         <button
           onclick={triggerPrint}
-          class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl shadow-md flex items-center space-x-1.5"
+          class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl shadow-md flex items-center space-x-1.5 cursor-pointer transition"
         >
           <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4H7v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
@@ -2865,9 +2623,9 @@
       </div>
     </div>
 
-    <!-- Print Paper Page Container (White Paper A4 Landscape) -->
-    <div class="print-page-box {printMode === 'simple_roster' ? `roster-a4-sheet${rosterLandscape ? ' is-landscape' : ''}` : printMode === 'booklet' ? 'max-w-5xl mx-auto w-full booklet-preview-container' : 'max-w-5xl mx-auto w-full bg-white p-6 shadow-2xl rounded-lg text-black font-sans'}">
-      {#if printMode === "simple_roster" && rosterDays.length > 0}
+    <!-- Print Paper Page Container -->
+    <div class="print-page-box roster-a4-sheet {rosterLandscape ? 'is-landscape' : ''}">
+      {#if rosterDays.length > 0}
         <!-- Roster 1 halaman: shared with the results booklet and Roster Bagan (Cetak) -->
         <RosterSheet
           {days}
@@ -2883,390 +2641,54 @@
           zoom={rosterFitZoom}
           bind:pageEl={rosterPageEl}
         />
-      {:else if printMode === "detailed_timeline" && activeDay}
-        <!-- Detailed Timeline Print (1:1 Ambrilindo Local Spec) -->
-        <div class="detailed-print-page">
-          <div class="detailed-header">
-            <div style="display:flex; align-items:center; gap:10px;">
-              {#if kopLogo}
-                <img src={kopLogo} class="simple-roster-logo" alt="Logo Event" style="height:40px; width:auto; max-width:55px; object-fit:contain;" />
-              {/if}
-              <div>
-                <h3 style="margin:0; font-family:inherit; font-weight:800; font-size:14px; color:#0f172a; text-transform:uppercase;">
-                  {kopNama || eventName}
-                </h3>
-                {#if kopAlamat || kopKontak}
-                  <p style="margin:2px 0 0; font-size:9.5px; color:#475569;">
-                    {[kopAlamat, kopKontak].filter(Boolean).join(" • ")}
-                  </p>
-                {/if}
-                <div style="margin-top:2px; font-size:11px; font-weight:800; color:#b91c1c; text-transform:uppercase;">
-                  TIMELINE DETAIL PERTANDINGAN DENGAN ESTIMASI WAKTU
-                </div>
-              </div>
-            </div>
-            <div style="text-align:right; font-size:8.5px; color:#475569;">
-              Dicetak: {printedTimeStr}<br />
-              <strong>Ambrilindo Timetable Engine</strong>
-            </div>
-          </div>
-
-          <div class="detailed-day-section">
-            <div class="detailed-day-bar">
-              <span class="detailed-day-title">{activeDay.label}</span>
-              {#if activeDay.tanggal}
-                <span class="detailed-day-date">{activeDay.tanggal}</span>
-              {/if}
-            </div>
-
-            <div class="detailed-grid">
-              {#each tatamis as t}
-                {@const tMeta = tatamiTimelines[t.id]}
-                <div class="detailed-col" style="flex: 1; min-width: 0;">
-                  <div class="detailed-col-header">
-                    <span>TATAMI {t.tatami_number}</span>
-                    {#if tMeta}
-                      <span class="detailed-col-sub">({tMeta.totalMatches} Partai • {tMeta.totalAthletes} Atlet)</span>
-                    {/if}
-                  </div>
-                  <div class="detailed-col-body">
-                    {#each activeDay.rows as row, rIdx}
-                      {#if row.row_type === "label"}
-                        {@const win = labelRowWindow(row)}
-                        <div class="detailed-card is-break">
-                          <div class="detailed-time">
-                            {row.time_label || "12:00 - 13:00"} <span class="detailed-dur">({win.end - win.start} menit)</span>
-                          </div>
-                          <div class="detailed-title">{row.label_text || "ISHOMA / ISTIRAHAT SIANG"}</div>
-                        </div>
-                      {:else}
-                        {@const cell = row.cells.find((c) => c.tatami_id === t.id)}
-                        {@const time = cellTimes[`${rIdx}:${t.id}`]}
-                        {#if cell && cell.nomor_tanding_id}
-                          {@const seq = getTatamiCellSeq(t.id, rIdx)}
-                          <div class="detailed-card">
-                            <div class="detailed-time">
-                              {time ? `${time.start}–${time.end}` : `Sesi ${rIdx + 1}`} <span class="detailed-dur">({time?.minutes ?? cell.est_duration_minutes} menit)</span>
-                            </div>
-                            <div class="detailed-title">
-                              <span class="roster-num-badge">#{seq}</span>
-                              {cellDisplayName(cell)} ({cell.atlet_count} Atlet • {cell.matches} Partai)
-                            </div>
-                          </div>
-                        {:else if cell && cell.custom_text}
-                          {@const isFest = cell.is_festival || cell.custom_text.toUpperCase().includes("FESTIVAL")}
-                          {@const seq = getTatamiCellSeq(t.id, rIdx)}
-                          <div class="detailed-card {isFest ? 'is-festival' : ''}">
-                            <div class="detailed-time">
-                              {time ? `${time.start}–${time.end}` : `Sesi ${rIdx + 1}`} <span class="detailed-dur">({time?.minutes ?? 0} menit)</span>
-                            </div>
-                            <div class="detailed-title">
-                              <span class="roster-num-badge">#{seq}</span>
-                              {textCellTitle(cell)}
-                            </div>
-                          </div>
-                        {/if}
-                      {/if}
-                    {/each}
-                  </div>
-                </div>
-              {/each}
-            </div>
-          </div>
-
-          <div style="margin-top:14px; border-top:1px solid #cbd5e1; padding-top:6px; font-size:9px; color:#64748b; text-align:center;">
-            Jadwal dan estimasi waktu bersifat panduan dinamis sesuai jalannya pertandingan di lapangan. Atlet &amp; official wajib bersiap 30 menit sebelum partai dimulai.
-          </div>
-        </div>
-      {:else if printMode === "call_sheet" && activeDay && printSelectedTatami}
-        <!-- Call Sheet Table for Tatami -->
-        <div class="mb-3 flex items-center justify-between text-xs font-mono border-b pb-2">
-          <span>HARI: {activeDay.label}</span>
-          <span>TATAMI: {printSelectedTatami.tatami_number}</span>
-        </div>
-
-        <table class="w-full text-left border-collapse border border-zinc-400 text-xs">
-          <thead>
-            <tr class="bg-zinc-100">
-              <th class="border border-zinc-400 p-2 w-12 text-center">Partai</th>
-              <th class="border border-zinc-400 p-2">Kategori / Nomor Pertandingan</th>
-              <th class="border border-zinc-400 p-2 w-28 text-center">Disiplin</th>
-              <th class="border border-zinc-400 p-2 w-24 text-center">Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each activeDay.rows as row, idx}
-              {@const cell = row.cells.find((c) => c.tatami_id === printSelectedTatami?.id)}
-              {#if cell && cell.nomor_tanding_id}
-                <tr>
-                  <td class="border border-zinc-400 p-2 text-center font-bold font-mono">#{idx + 1}</td>
-                  <td class="border border-zinc-400 p-2">
-                    <div class="font-bold">{cellDisplayName(cell)}</div>
-                    <div class="text-[10px] text-zinc-600">{cell.atlet_count} Atlet • {cell.matches} Match</div>
-                  </td>
-                  <td class="border border-zinc-400 p-2 text-center uppercase font-mono">{cell.discipline}</td>
-                  <td class="border border-zinc-400 p-2 text-center">
-                    <div class="border border-zinc-400 h-5 w-5 mx-auto rounded"></div>
-                  </td>
-                </tr>
-              {/if}
-            {/each}
-          </tbody>
-        </table>
-      {:else if printMode === "booklet" && tatamiBookletData}
-        {@const numRows = activeDay?.rows?.length || 0}
-        {@const densityClass = numRows <= 15 ? 'density-spacious' : (numRows <= 28 ? 'density-normal' : (numRows <= 42 ? 'density-compact' : 'density-ultra-compact'))}
-        <!-- BUKU TATAMI LO: 1. Sampul Resmi -> 2. Roster 1 Halaman -> 3. Bagan-bagan Terjadwal -->
-        <div class="booklet-document-flow">
-          <!-- ================= HALAMAN 1: SAMPUL RESMI EVENT ================= -->
-          <div class="booklet-page booklet-cover-page">
-            <div class="booklet-page-label-bar no-print">
-              <span>Halaman 1 • Sampul Resmi Turnamen ({tatamiBookletData.day_label} - Tatami {tatamiBookletData.tatami_number})</span>
-            </div>
-            <div class="sampul-page-container">
-              <!-- Top Ribbon Organization Text: Strictly within header container -->
-              <div class="sampul-org-bar">
-                {tatamiBookletData.kop_surat?.nama_organisasi || "FEDERASI OLAHRAGA KARATE-DO INDONESIA PROVINSI KALIMANTAN TIMUR"}
-              </div>
-
-              <!-- Event Logo Container: Top Right at middle boundary of grey container -->
-              <div class="sampul-logo-container">
-                <img
-                  src={bookletLogoMap[tatamiBookletData.kop_surat?.logo || ""] || tatamiBookletData.kop_surat?.logo || kopLogo || "/img/cover/wkf_logo.png"}
-                  class="sampul-event-logo"
-                  alt="Logo Event"
-                  onerror={(e) => { (e.currentTarget as HTMLImageElement).src = '/img/cover/wkf_logo.png'; }}
-                />
-              </div>
-
-              <!-- Main Title Group inside Grey Container (BAGAN: / DAY X - TATAMI Y / NAMA EVENT / TANGGAL AWAL - AKHIR) -->
-              <div class="sampul-main-group">
-                <div class="sampul-bagan-label">BAGAN:</div>
-                <div class="sampul-tatami-title">{tatamiBookletData.day_label?.toUpperCase() || 'DAY 1'} - TATAMI {tatamiBookletData.tatami_number}</div>
-                <div class="sampul-event-title">{tatamiBookletData.event_name || eventName}</div>
-                <div class="sampul-event-dates">{eventDateRangeStr || tatamiBookletData.day_date || activeDay?.tanggal || '3 Oktober 2026'}</div>
-              </div>
-
-              <!-- Supported by branding -->
-              <div class="sampul-supported-by">
-                SUPPORTED BY:
-              </div>
-            </div>
-          </div>
-
-          <!-- ================= HALAMAN 2: ROSTER PERTANDINGAN / RUN SHEET (1:1 A4 LANDSCAPE) ================= -->
-          <div class="booklet-page booklet-roster-page">
-            <div class="booklet-page-label-bar no-print">
-              <span>Halaman 2 • Roster Pertandingan / Run Sheet ({tatamiBookletData.day_label} - Tatami {tatamiBookletData.tatami_number})</span>
-            </div>
-            <div class="roster-page-container">
-              <div class="simple-roster-page {densityClass}">
-                <!-- Header Kop Surat -->
-                <div class="simple-roster-header">
-                  <div class="simple-roster-kop-left">
-                    <img
-                      src={bookletLogoMap[tatamiBookletData.kop_surat?.logo || ""] || tatamiBookletData.kop_surat?.logo || kopLogo || "/img/cover/wkf_logo.png"}
-                      class="simple-roster-logo"
-                      alt="Logo Event"
-                      onerror={(e) => { (e.currentTarget as HTMLImageElement).src = '/img/cover/wkf_logo.png'; }}
-                    />
-                    <div class="simple-roster-org-info">
-                      <h3 class="simple-roster-org-name">{tatamiBookletData.kop_surat?.nama_organisasi || eventName}</h3>
-                      {#if tatamiBookletData.kop_surat?.alamat || kopAlamat || venueLine1}
-                        <p class="simple-roster-org-meta">
-                          {tatamiBookletData.kop_surat?.alamat || kopAlamat || venueLine1}
-                        </p>
-                      {/if}
-                      <div class="simple-roster-doc-title">ROSTER PERTANDINGAN / RUN SHEET</div>
-                    </div>
-                  </div>
-                  <div class="simple-roster-day-badge-box">
-                    <div class="simple-roster-day-label">{tatamiBookletData.day_label?.toUpperCase() || 'DAY 1'}</div>
-                    <div class="simple-roster-day-date">{tatamiBookletData.day_date || activeDay?.tanggal || ''}</div>
-                  </div>
-                </div>
-
-                <!-- Day Section -->
-                {#if activeDay}
-                  <div class="simple-roster-day-section">
-                    <table class="simple-roster-table">
-                      <thead>
-                        <tr>
-                          {#each tatamis as t}
-                            {@const isTarget = t.tatami_number === tatamiBookletData.tatami_number}
-                            {@const tMeta = tatamiTimelines[t.id]}
-                            <th style="width: {100 / Math.max(1, tatamis.length)}%;" class={isTarget ? 'is-booklet-target-tatami' : ''}>
-                              <div class="th-tatami-header">
-                                <span class="th-tatami-title">TATAMI {t.tatami_number}</span>
-                                {#if isTarget}
-                                  <span class="th-target-badge">TATAMI INI</span>
-                                {/if}
-                                {#if tMeta}
-                                  <span class="th-sub">({tMeta.totalMatches} Partai • {tMeta.totalAthletes} Atlet)</span>
-                                {/if}
-                              </div>
-                            </th>
-                          {/each}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {#if activeDay.rows.length === 0}
-                          <tr>
-                            <td colspan={tatamis.length} style="text-align:center; padding:8px; color:#94a3b8; font-style:italic;">
-                              Belum ada nomor tanding yang dijadwalkan pada hari ini.
-                            </td>
-                          </tr>
-                        {:else}
-                          {#each activeDay.rows as row, rIdx}
-                            {#if row.row_type === "label"}
-                              <tr class="roster-ishoma-row">
-                                <td colspan={tatamis.length} class="roster-ishoma-cell">
-                                  <div class="roster-ishoma-bar">
-                                    <span class="roster-ishoma-icon">🍱</span>
-                                    <span class="roster-ishoma-label">{row.label_text || 'ISHOMA / ISTIRAHAT SIANG'}</span>
-                                  </div>
-                                </td>
-                              </tr>
-                            {:else}
-                              <tr>
-                                {#each tatamis as t}
-                                  {@const isTarget = t.tatami_number === tatamiBookletData.tatami_number}
-                                  {@const cell = row.cells.find((c) => c.tatami_id === t.id)}
-                                  {#if cell && cell.nomor_tanding_id}
-                                    {@const seq = getTatamiCellSeq(t.id, rIdx)}
-                                    <td class="roster-match-cell {isTarget ? 'is-booklet-target-tatami' : ''}">
-                                      <div class="roster-item-line">
-                                        <span class="roster-num-badge">#{seq}</span>
-                                        <span class="roster-item-title">
-                                          {cell.discipline === 'kata' ? '🥋 ' : '🥊 '}
-                                          {cellDisplayName(cell)}
-                                        </span>
-                                        {#if cell.atlet_count}
-                                          <span class="roster-atlet-count">({cell.atlet_count})</span>
-                                        {/if}
-                                      </div>
-                                    </td>
-                                  {:else if cell && cell.custom_text}
-                                    {@const isFest = cell.is_festival || cell.custom_text.toUpperCase().includes('FESTIVAL')}
-                                    {@const seq = getTatamiCellSeq(t.id, rIdx)}
-                                    <td class="roster-match-cell {isTarget ? 'is-booklet-target-tatami' : ''} {isFest ? 'is-festival' : ''}">
-                                      <div class="roster-item-line">
-                                        <span class="roster-num-badge">#{seq}</span>
-                                        <span class="roster-item-title">
-                                          {isFest ? '🥊 ' : ''}{textCellTitle(cell)}
-                                        </span>
-                                        {#if textCellAthletes(cell) > 0}
-                                          <span class="roster-atlet-count">({textCellAthletes(cell)})</span>
-                                        {/if}
-                                      </div>
-                                    </td>
-                                  {:else}
-                                    <td class="roster-match-cell is-empty {isTarget ? 'is-booklet-target-tatami' : ''}">
-                                      <span>—</span>
-                                    </td>
-                                  {/if}
-                                {/each}
-                              </tr>
-                            {/if}
-                          {/each}
-                        {/if}
-                      </tbody>
-                    </table>
-                  </div>
-                {/if}
-
-                <!-- Bottom Section: Reminder + Unassigned + Ambrilindo Footer -->
-                <div class="simple-roster-bottom-section">
-                  <div class="simple-roster-bottom-left">
-                    <div class="simple-roster-reminder-box">
-                      <span class="reminder-badge"><i class="fas fa-exclamation-triangle"></i> PENTING</span>
-                      <span class="reminder-text">Jadwal bersifat estimasi. Atlet &amp; official wajib berada di area pemanasan 30 menit sebelum partai dimulai.</span>
-                    </div>
-
-                    {#if unassignedLabelsForPrint.length > 0}
-                      <div class="simple-roster-unassigned">
-                        <span class="unassigned-title">KELAS TIDAK DITANDINGKAN:</span>
-                        <span class="unassigned-items">
-                          {unassignedLabelsForPrint.join(', ')}
-                        </span>
-                      </div>
-                    {/if}
-                  </div>
-
-                  <div class="simple-roster-bottom-right">
-                    <img src="/img/ambrilindo-logo.png" class="simple-roster-footer-logo" alt="Ambrilindo" />
-                    <div class="simple-roster-ts">Dicetak: {printedTimeStr} • Ambrilindo</div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- ================= HALAMAN 3+: BAGAN-BAGAN PERTANDINGAN TERJADWAL ================= -->
-          {#each tatamiBookletData.ordered_categories.filter((c) => c.bagan_id && c.matches && c.matches.length > 0) as bCat, bIdx}
-            {@const bName = bCat.bagan_nama || bCat.category_name}
-            {@const bMeta = deriveBracketMeta(bName, bCat.bagan_pool)}
-            <div class="booklet-page booklet-bracket-page">
-              <div class="booklet-page-label-bar no-print">
-                <span>Halaman {bIdx + 3} • Bagan {bIdx + 1}/{tatamiBookletData.ordered_categories.filter((c) => c.bagan_id && c.matches && c.matches.length > 0).length}: ({bCat.bagan_kode || bCat.category_id}) {bCat.category_name}</span>
-              </div>
-              <!-- Same page as printing from the bagan channel (BracketPaperPage). -->
-              <div class="bracket-page-container bracket-page-paper">
-                <BracketPaperPage
-                  kind={isFestivalName(bName) ? "festival" : "elim"}
-                  matches={bCat.matches}
-                  categoryName={bName}
-                  baganKode={bCat.bagan_kode}
-                  eventName={tatamiBookletData.event_name}
-                  eventVenue={venueLine1}
-                  eventDate={tatamiBookletData.day_date || activeDay?.tanggal || eventDateRangeStr}
-                  logoMap={bookletLogoMap}
-                  meta={bMeta}
-                  podium={computePodium(bCat.matches, bMeta, winnersToPodium(bCat.winners))}
-                  festivalGroupCount={bCat.bagan_pool ?? 0}
-                  festivalLayout={bCat.bagan_layout_type}
-                  widthMm={262}
-                  heightMm={184}
-                />
-              </div>
-            </div>
-          {/each}
-        </div>
       {/if}
     </div>
   </div>
 {/if}
 
 <!-- Conflict Details Modal -->
-{#if conflictModalOpen && activeConflictRow}
-  <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs animate-in fade-in duration-100">
-    <div class="bg-[#181a20] border border-rose-500/30 rounded-2xl p-6 shadow-2xl w-full max-w-lg">
+{#if conflictModalOpen && conflictModalItems.length > 0}
+  <div
+    class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs animate-in fade-in duration-100"
+    role="presentation"
+    onclick={(e) => { if (e.target === e.currentTarget) conflictModalOpen = false; }}
+  >
+    <div
+      class="bg-[#181a20] border border-rose-500/30 rounded-2xl p-6 shadow-2xl w-full max-w-lg"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="conflict-modal-title"
+    >
       <div class="flex items-center justify-between pb-3 border-b border-white/[0.08]">
         <div class="flex items-center space-x-2">
-          <svg class="w-5 h-5 text-rose-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <svg class="w-5 h-5 text-rose-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/>
           </svg>
-          <h3 class="text-base font-bold text-white uppercase tracking-tight">
-            Bentrok Jadwal Atlet ({activeConflictRow.conflicts.length})
+          <h3 id="conflict-modal-title" class="text-base font-bold text-white uppercase tracking-tight">
+            {conflictModalTitle} ({conflictModalItems.length})
           </h3>
         </div>
-        <button onclick={() => (conflictModalOpen = false)} class="text-zinc-400 hover:text-white p-1" title="Tutup dialog">
+        <button onclick={() => (conflictModalOpen = false)} class="text-zinc-400 hover:text-white p-1 cursor-pointer" title="Tutup dialog" aria-label="Tutup dialog">
           <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </div>
 
       <div class="my-4 space-y-2.5 max-h-80 overflow-y-auto scrollbar-thin">
-        {#each activeConflictRow.conflicts as conf}
+        {#each conflictModalItems as conf}
           <div class="p-3 rounded-xl bg-rose-500/[0.06] border border-rose-500/20 text-xs">
-            <div class="font-bold text-rose-300 text-sm">{conf.athlete_name}</div>
-            <div class="mt-2 space-y-1 text-zinc-300">
-              <div class="flex items-center justify-between">
-                <span class="text-zinc-400">Tatami {conf.tatami1_number}:</span>
-                <span class="font-semibold text-white">{conf.category1_name}</span>
+            <div class="font-bold text-rose-300 text-sm">{conf.athleteName}</div>
+            <div class="mt-2 space-y-1.5 text-zinc-300">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-zinc-400 shrink-0">
+                  Tatami {conf.tatami1Number}{#if conf.time1} <span class="font-mono text-[11px] text-rose-200/80">({conf.time1})</span>{/if}:
+                </span>
+                <span class="font-semibold text-white text-right">{conf.category1Name}</span>
               </div>
-              <div class="flex items-center justify-between">
-                <span class="text-zinc-400">Tatami {conf.tatami2_number}:</span>
-                <span class="font-semibold text-white">{conf.category2_name}</span>
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-zinc-400 shrink-0">
+                  Tatami {conf.tatami2Number}{#if conf.time2} <span class="font-mono text-[11px] text-rose-200/80">({conf.time2})</span>{/if}:
+                </span>
+                <span class="font-semibold text-white text-right">{conf.category2Name}</span>
               </div>
             </div>
           </div>
@@ -3274,7 +2696,7 @@
       </div>
 
       <div class="flex justify-end pt-2">
-        <button onclick={() => (conflictModalOpen = false)} class="h-9 px-4 bg-white text-black font-bold text-xs rounded-xl hover:bg-zinc-200 transition">
+        <button onclick={() => (conflictModalOpen = false)} class="h-9 px-4 bg-white text-black font-bold text-xs rounded-xl hover:bg-zinc-200 transition cursor-pointer">
           Tutup
         </button>
       </div>
@@ -3367,23 +2789,8 @@
 {/if}
 
 <style>
-  /* =========================================================
-     🖨️ AMBRILINDO LOCAL 1:1 SPEC - SIMPLE ROSTER PRINT STYLES
-     Clean, ink-friendly, NO black fills, aligned ISHOMA row
-     ========================================================= */
-  .simple-roster-page {
-    box-sizing: border-box;
-    padding: 1.5mm 2.5mm;
-    margin: 0;
-    width: 100%;
-    background: #ffffff !important;
-    color: #0f172a !important;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-    page-break-inside: avoid;
-  }
-
-  /* A4 portrait sheet for "Roster 1 halaman": 210 x 297 mm with the 6 mm print margin,
-     so the preview is the printed page. The roster fills the 198 x 285 mm content box. */
+  /* A4 sheet preview for "Roster 1 halaman": 210 x 297 mm (or landscape 297 x 210 mm)
+     with the 6 mm print margin, so the preview matches the printed page. */
   .roster-a4-sheet {
     width: 210mm;
     height: 297mm;
@@ -3399,1870 +2806,6 @@
   .roster-a4-sheet.is-landscape {
     width: 297mm;
     height: 210mm;
-  }
-  .simple-roster-brand-logos {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    flex-shrink: 0;
-  }
-  .brand-logo-forki {
-    height: 36px;
-    width: auto;
-    max-width: 40px;
-    object-fit: contain;
-  }
-  .brand-logo-divider {
-    width: 1.2px;
-    height: 26px;
-    background: #cbd5e1;
-  }
-  .brand-logo-ambrilindo {
-    height: 20px;
-    width: auto;
-    max-width: 100px;
-    object-fit: contain;
-  }
-
-  /* Kop Surat in Simple Roster */
-  .simple-roster-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    border-bottom: 1.5px solid #cbd5e1;
-    padding-bottom: 3px;
-    margin-bottom: 3px;
-    gap: 8px;
-  }
-  .simple-roster-kop-left {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .simple-roster-logo {
-    width: 52px;
-    height: 52px;
-    max-width: 80px;
-    max-height: 54px;
-    object-fit: contain;
-    flex-shrink: 0;
-  }
-  .simple-roster-org-name {
-    margin: 0;
-    font-family: inherit;
-    font-size: 13px;
-    font-weight: 800;
-    color: #0f172a;
-    line-height: 1.15;
-    text-transform: uppercase;
-  }
-  .simple-roster-org-meta {
-    margin: 1px 0 0;
-    font-size: 8.5px;
-    color: #475569;
-    line-height: 1.15;
-  }
-  .simple-roster-doc-title {
-    margin-top: 1px;
-    font-size: 10.5px;
-    font-weight: 800;
-    color: #1e293b;
-    letter-spacing: 0.03em;
-    text-transform: uppercase;
-  }
-  .simple-roster-day-badge-box {
-    text-align: right;
-    padding: 2px 6px;
-    background: #f8fafc;
-    border: 1px solid #cbd5e1;
-    border-radius: 3px;
-    min-width: 90px;
-  }
-  .simple-roster-day-label {
-    font-size: 11.5px;
-    font-weight: 800;
-    color: #b91c1c;
-    text-transform: uppercase;
-  }
-  .simple-roster-day-date {
-    font-size: 8.5px;
-    font-weight: 600;
-    color: #475569;
-    margin-top: 1px;
-  }
-
-  /* Day Section & Day Bar */
-  .simple-roster-day-section {
-    page-break-inside: avoid;
-    margin-bottom: 3px;
-  }
-  .simple-roster-day-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    background: #f8fafc;
-    border: 1px solid #cbd5e1;
-    border-left: 3px solid #b91c1c;
-    padding: 1.5px 5px;
-    margin: 2px 0 1.5px 0;
-  }
-  .day-bar-title {
-    font-size: 10px;
-    font-weight: 800;
-    color: #b91c1c;
-    text-transform: uppercase;
-    letter-spacing: 0.02em;
-  }
-  .day-bar-date {
-    font-size: 8.5px;
-    font-weight: 600;
-    color: #475569;
-  }
-
-  /* Synchronized Run Sheet Table */
-  .simple-roster-table {
-    width: 100%;
-    border-collapse: collapse;
-    table-layout: fixed;
-    border: 1px solid #94a3b8;
-    background: #ffffff;
-    margin-bottom: 2px;
-  }
-  .simple-roster-table th {
-    background: #f1f5f9 !important;
-    color: #0f172a !important;
-    font-size: 9.5px;
-    font-weight: 800;
-    text-align: center;
-    padding: 2px 3px;
-    border: 1px solid #94a3b8;
-    border-bottom: 1.5px solid #64748b;
-    text-transform: uppercase;
-  }
-  .simple-roster-table th .th-sub {
-    font-size: 8px;
-    font-weight: 600;
-    color: #475569;
-    display: inline-block;
-    margin-left: 3px;
-  }
-  .simple-roster-table td {
-    border: 1px solid #cbd5e1;
-    vertical-align: middle;
-    box-sizing: border-box;
-  }
-  .simple-roster-table tbody tr:nth-child(even) td.roster-match-cell {
-    background-color: #fafafa;
-  }
-  .simple-roster-table tbody tr:nth-child(odd) td.roster-match-cell {
-    background-color: #ffffff;
-  }
-
-  /* Compact Density Scaling (Optimized for Portrait A4) */
-  .simple-roster-page.density-spacious .roster-match-cell {
-    padding: 4px 6px;
-    font-size: 11px;
-    line-height: 1.2;
-  }
-  .simple-roster-page.density-normal .roster-match-cell {
-    padding: 3px 5px;
-    font-size: 10px;
-    line-height: 1.18;
-  }
-  .simple-roster-page.density-compact .roster-match-cell {
-    padding: 2px 4px;
-    font-size: 9px;
-    line-height: 1.15;
-  }
-  .simple-roster-page.density-ultra-compact .roster-match-cell {
-    padding: 1.2px 3px;
-    font-size: 8px;
-    line-height: 1.1;
-  }
-
-  /* Multi-line wrapping item (NO ELLIPSIS - FULL TEXT ALWAYS VISIBLE) */
-  .roster-item-line {
-    display: flex;
-    align-items: flex-start;
-    line-height: 1.2;
-    width: 100%;
-    gap: 3px;
-    flex-wrap: nowrap;
-  }
-  .roster-num-badge {
-    display: inline-block;
-    min-width: 15px;
-    text-align: center;
-    font-weight: 800;
-    font-size: 0.82em;
-    background: #e2e8f0;
-    color: #1e293b;
-    padding: 0.5px 2.5px;
-    border-radius: 2px;
-    margin-top: 1px;
-    flex-shrink: 0;
-    line-height: 1.1;
-  }
-  .roster-item-title {
-    font-weight: 700;
-    color: #0f172a;
-    flex: 1 1 auto;
-    min-width: 0;
-    white-space: normal !important;
-    word-break: break-word !important;
-    overflow-wrap: break-word !important;
-    text-overflow: clip !important;
-    overflow: visible !important;
-    line-height: 1.2;
-  }
-  .roster-atlet-count {
-    font-weight: 700;
-    color: #0369a1;
-    margin-left: 2px;
-    margin-top: 1px;
-    white-space: nowrap;
-    flex-shrink: 0;
-    align-self: flex-start;
-    line-height: 1.1;
-  }
-
-  /* Festival Session */
-  .roster-match-cell.is-festival {
-    background: #dcfce7 !important;
-    border-color: #86efac !important;
-  }
-  .roster-match-cell.is-festival .roster-item-title {
-    color: #14532d !important;
-    font-weight: 900 !important;
-    letter-spacing: 0.04em;
-  }
-  .roster-match-cell.is-festival .roster-num-badge {
-    background: #bbf7d0 !important;
-    color: #14532d !important;
-  }
-
-  /* Empty Cell */
-  .roster-match-cell.is-empty {
-    background: #fcfcfc !important;
-    text-align: center;
-    color: #cbd5e1;
-    font-size: 8px;
-  }
-
-  /* Aligned ISHOMA Row */
-  .roster-ishoma-row {
-    page-break-inside: avoid;
-  }
-  .roster-ishoma-cell {
-    background: #f0fdf4 !important;
-    border-top: 1.5px dashed #0284c7 !important;
-    border-bottom: 1.5px dashed #0284c7 !important;
-    border-left: 1px solid #94a3b8 !important;
-    border-right: 1px solid #94a3b8 !important;
-    padding: 1.5px 4px !important;
-    text-align: center !important;
-  }
-  .roster-ishoma-bar {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: #0369a1;
-    font-weight: 800;
-    font-size: 8.8px;
-    letter-spacing: 0.03em;
-    text-transform: uppercase;
-    line-height: 1.15;
-  }
-  .roster-ishoma-label {
-    font-weight: 800;
-  }
-
-  /* Simple Roster Bottom Section & Footer (Pure Ambrilindo Local - NO SIGNATURES) */
-  .simple-roster-bottom-section {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    border-top: 1.5px solid #94a3b8;
-    padding-top: 3px;
-    margin-top: auto;
-    page-break-inside: avoid;
-  }
-  .simple-roster-bottom-left {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .simple-roster-bottom-right {
-    flex-shrink: 0;
-    text-align: right;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-    justify-content: center;
-    gap: 2px;
-  }
-  .simple-roster-footer-logo {
-    height: 28px !important;
-    max-height: 28px !important;
-    width: auto !important;
-    max-width: 110px !important;
-    object-fit: contain !important;
-    display: block !important;
-  }
-  .simple-roster-reminder-box {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    background: #fffbeb;
-    border: 1px solid #fef3c7;
-    border-left: 3.5px solid #d97706;
-    padding: 3px 8px;
-    border-radius: 3px;
-  }
-  .reminder-badge {
-    background: #d97706;
-    color: #ffffff;
-    font-size: 8.5px;
-    font-weight: 800;
-    padding: 1.5px 5px;
-    border-radius: 2px;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    flex-shrink: 0;
-  }
-  .reminder-text {
-    font-size: 9.5px;
-    font-weight: 700;
-    color: #92400e;
-    line-height: 1.25;
-  }
-  .simple-roster-unassigned {
-    font-size: 8px;
-    line-height: 1.25;
-    color: #1e293b;
-    background: #f8fafc;
-    border: 1px solid #cbd5e1;
-    border-left: 3.5px solid #64748b;
-    padding: 2px 6px;
-    border-radius: 2px;
-    word-break: break-word;
-  }
-  .unassigned-title {
-    font-weight: 800;
-    color: #b91c1c;
-    text-transform: uppercase;
-    margin-right: 4px;
-  }
-  .unassigned-items {
-    font-weight: 600;
-    color: #0f172a;
-  }
-  .simple-roster-ts {
-    font-size: 7.5px;
-    font-weight: 600;
-    color: #475569;
-    white-space: nowrap;
-  }
-
-  /* =========================================================
-     🖨️ DETAILED TIMELINE PRINT STYLES (Ambrilindo Local Spec)
-     ========================================================= */
-  .detailed-print-page {
-    box-sizing: border-box;
-    padding: 4mm 6mm;
-    background: #fff !important;
-    color: #0f172a !important;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  }
-  .detailed-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    border-bottom: 2px solid #cbd5e1;
-    padding-bottom: 6px;
-    margin-bottom: 8px;
-  }
-  .detailed-day-section {
-    margin-bottom: 12px;
-    page-break-inside: avoid;
-  }
-  .detailed-day-bar {
-    background: #f8fafc;
-    border: 1px solid #cbd5e1;
-    border-left: 3px solid #b91c1c;
-    padding: 3px 8px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 6px;
-  }
-  .detailed-day-title {
-    font-family: inherit;
-    font-weight: 800;
-    font-size: 12px;
-    color: #b91c1c;
-    text-transform: uppercase;
-  }
-  .detailed-day-date {
-    font-size: 10px;
-    font-weight: 600;
-    color: #475569;
-  }
-  .detailed-grid {
-    display: flex;
-    gap: 10px;
-  }
-  .detailed-col {
-    border: 1px solid #cbd5e1;
-    border-radius: 4px;
-    background: #fff;
-    overflow: hidden;
-  }
-  .detailed-col-header {
-    background: #f1f5f9;
-    padding: 4px 8px;
-    border-bottom: 1px solid #cbd5e1;
-    font-size: 11px;
-    font-weight: 800;
-    color: #0f172a;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-  }
-  .detailed-col-sub {
-    font-size: 9px;
-    font-weight: 600;
-    color: #64748b;
-  }
-  .detailed-col-body {
-    padding: 6px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .detailed-card {
-    border: 1px solid #e2e8f0;
-    border-left: 3.5px solid #3b82f6;
-    background: #fafafa;
-    border-radius: 3px;
-    padding: 4px 6px;
-    font-size: 9.5px;
-  }
-  .detailed-card.is-break {
-    border-left: 3.5px solid #0284c7;
-    background: #f0fdf4;
-    border-top: 1px dashed #0284c7;
-    border-bottom: 1px dashed #0284c7;
-  }
-  .detailed-card.is-festival {
-    border-left: 3.5px solid #f59e0b;
-    background: #fffbeb;
-  }
-  .detailed-time {
-    font-size: 8.5px;
-    font-weight: 700;
-    color: #2563eb;
-    margin-bottom: 2px;
-  }
-  .detailed-dur {
-    color: #64748b;
-    font-weight: 600;
-  }
-  .detailed-title {
-    font-weight: 700;
-    color: #0f172a;
-    line-height: 1.2;
-  }
-
-  /* =========================================================
-     📖 BUKU TATAMI LO PRINT & VIEW STYLES (1:1 AMBRILINDO LOCAL)
-     ========================================================= */
-  .booklet-preview-container {
-    padding: 0;
-    margin: 0 auto;
-    width: 100%;
-    max-width: 1000px;
-    display: flex;
-    flex-direction: column;
-    gap: 32px;
-  }
-
-  .booklet-document-flow {
-    display: flex;
-    flex-direction: column;
-    gap: 32px;
-    width: 100%;
-  }
-
-  .booklet-page {
-    position: relative;
-    background: #ffffff;
-    box-shadow: 0 12px 35px rgba(0, 0, 0, 0.45);
-    border-radius: 6px;
-    overflow: hidden;
-    page-break-after: always;
-    break-after: page;
-    box-sizing: border-box;
-    width: 100%;
-    max-width: 1000px;
-    margin: 0 auto;
-    display: flex;
-    flex-direction: column;
-  }
-
-  .booklet-page-label-bar {
-    background: #181a20;
-    color: #94a3b8;
-    padding: 6px 12px;
-    font-size: 11px;
-    font-weight: 700;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-    flex-shrink: 0;
-  }
-
-  /* PAGE 1: SAMPUL (COVER) */
-  .booklet-cover-page {
-    background: #111827;
-    width: 100%;
-    overflow: hidden;
-  }
-
-  .sampul-page-container {
-    width: 100%;
-    aspect-ratio: 285 / 198;
-    position: relative;
-    background: #111827 url("/img/cover/cover_clean_template.png") no-repeat center center;
-    background-size: 100% 100%;
-    overflow: hidden;
-    user-select: text;
-    box-sizing: border-box;
-  }
-
-  .sampul-bg-img {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    object-fit: fill;
-    z-index: 1;
-    pointer-events: none;
-  }
-
-  .sampul-org-bar {
-    position: absolute;
-    top: 3.2%;
-    height: 9.8%;
-    left: 38%;
-    right: 8%;
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    text-align: right;
-    font-family: "Arial Narrow", "Helvetica Neue Condensed", Arial, sans-serif;
-    font-size: clamp(10px, 1.3vw, 13px);
-    font-weight: 800;
-    color: #ffffff;
-    line-height: 1;
-    letter-spacing: 0.02em;
-    text-transform: uppercase;
-    text-shadow: 0 2px 4px rgba(0, 0, 0, 0.8);
-    z-index: 10;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .sampul-logo-container {
-    position: absolute;
-    top: 15.5%;
-    right: 3.5%;
-    width: 28%;
-    height: 30%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 15;
-  }
-
-  .sampul-event-logo {
-    max-width: 100%;
-    max-height: 100%;
-    object-fit: contain;
-    filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.45));
-  }
-
-  .sampul-main-group {
-    position: absolute;
-    top: 66%;
-    left: 57.5%;
-    width: 39%;
-    transform: translateY(-50%);
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    box-sizing: border-box;
-    padding: 0;
-    z-index: 10;
-    gap: 4px;
-  }
-
-  .sampul-bagan-label {
-    font-family: "Oswald", "Arial Black", sans-serif;
-    font-size: clamp(20px, 2.7vw, 32px);
-    font-weight: 900;
-    color: #ffffff;
-    letter-spacing: 0.05em;
-    line-height: 1.05;
-    text-transform: uppercase;
-    text-shadow: 0 2px 8px rgba(0, 0, 0, 0.8);
-    margin: 0;
-  }
-
-  .sampul-tatami-title {
-    font-family: "Oswald", "Arial Black", sans-serif;
-    font-size: clamp(22px, 3.1vw, 36px);
-    font-weight: 900;
-    color: #ffffff;
-    letter-spacing: 0.03em;
-    line-height: 1.1;
-    text-transform: uppercase;
-    text-shadow: 0 2px 8px rgba(0, 0, 0, 0.85);
-    margin: 0 0 4px 0;
-  }
-
-  .sampul-event-title {
-    font-family: "Inter", Arial, sans-serif;
-    font-size: clamp(12px, 1.5vw, 17px);
-    font-weight: 800;
-    color: #facc15;
-    letter-spacing: 0.02em;
-    line-height: 1.2;
-    text-transform: uppercase;
-    text-shadow: 0 2px 6px rgba(0, 0, 0, 0.8);
-    margin: 0;
-  }
-
-  .sampul-event-dates {
-    font-family: "Inter", Arial, sans-serif;
-    font-size: clamp(10px, 1.2vw, 14px);
-    font-weight: 700;
-    color: #facc15;
-    letter-spacing: 0.03em;
-    line-height: 1.2;
-    text-transform: uppercase;
-    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
-    margin: 0;
-  }
-
-  .sampul-supported-by {
-    position: absolute;
-    top: 83%;
-    left: 80.5%;
-    font-family: "Calibri", "Inter", sans-serif;
-    font-size: clamp(8px, 0.9vw, 10px);
-    font-weight: 800;
-    color: #ffffff;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
-    z-index: 10;
-  }
-
-  /* PAGE 2: ROSTER PERTANDINGAN (ALL TATAMIS - 100% A4 PORTRAIT) */
-  .booklet-roster-page {
-    background: #ffffff;
-    padding: 0;
-    box-sizing: border-box;
-    width: 100%;
-    overflow: hidden;
-  }
-
-  .roster-page-container {
-    width: 210mm;
-    max-width: 100%;
-    aspect-ratio: 210 / 297;
-    margin: 0 auto;
-    background: #ffffff;
-    padding: 8mm 10mm;
-    box-sizing: border-box;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    overflow: hidden;
-  }
-
-  .roster-page-container .simple-roster-page {
-    width: 100%;
-    height: 100%;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    padding: 0;
-    min-height: 0;
-  }
-
-  .roster-page-container .simple-roster-day-section {
-    flex: 1 1 0%;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    margin-top: 2px;
-  }
-
-  .roster-page-container .simple-roster-table {
-    width: 100%;
-    height: 100%;
-    flex: 1;
-    border-collapse: collapse;
-    table-layout: fixed;
-  }
-
-  /* Roster layout helpers */
-
-  .roster-ishoma-row td {
-    background: #fef3c7 !important;
-    border: 1.5px dashed #d97706 !important;
-    padding: 3px 6px !important;
-  }
-
-  .roster-ishoma-cell {
-    text-align: center;
-    font-weight: 900;
-    color: #92400e;
-    font-size: 10px;
-  }
-
-  .roster-ishoma-bar {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    letter-spacing: 0.04em;
-  }
-
-  .roster-footer-ts {
-    font-size: 6.5px;
-    font-family: monospace;
-    color: #64748b;
-  }
-
-  /* BRACKET FOOTER */
-  .bracket-page-footer {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    border-top: 1.2px solid #111827;
-    padding-top: 3px;
-    margin-top: 3px;
-    height: 20px;
-    font-size: 7.5px;
-    box-sizing: border-box;
-    flex-shrink: 0;
-  }
-
-  .bracket-sig-block {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-  }
-
-  .bracket-sig-label {
-    font-weight: 800;
-    color: #111827;
-  }
-
-  .bracket-sig-dots {
-    color: #64748b;
-    letter-spacing: 1px;
-  }
-
-  .bracket-footer-brand {
-    font-family: monospace;
-    font-size: 6.5px;
-    color: #64748b;
-    text-align: center;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    max-width: 350px;
-  }
-
-  /* PAGE 3+: BAGAN PERTANDINGAN (1:1 BAGAN-DETAIL.HTML PRINT GEOMETRY) */
-  .booklet-bracket-page {
-    background: #ffffff;
-    padding: 0;
-    width: 100%;
-    box-sizing: border-box;
-    overflow: hidden;
-  }
-
-  .bracket-page-container.bracket-page-paper {
-    padding: 0;
-    display: flex;
-    justify-content: center;
-  }
-
-  .bracket-page-container {
-    width: 100%;
-    aspect-ratio: 285 / 198;
-    background: #ffffff;
-    box-sizing: border-box;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    padding: 8px 12px;
-  }
-
-  .bracket-print-header {
-    display: grid;
-    grid-template-columns: 140px 1fr 140px;
-    align-items: center;
-    padding: 0 4px 3px 4px;
-    border-bottom: 1.5px solid #111827;
-    margin-bottom: 3px;
-    height: 38px;
-    box-sizing: border-box;
-    flex-shrink: 0;
-  }
-
-  .bracket-print-logo-left {
-    display: flex;
-    align-items: center;
-    justify-content: flex-start;
-    height: 100%;
-  }
-
-  .bracket-print-logo-left img {
-    max-height: 34px;
-    width: auto;
-    max-width: 130px;
-    object-fit: contain;
-  }
-
-  .bracket-print-title {
-    text-align: center;
-    width: 100%;
-    margin: 0 auto;
-  }
-
-  .bracket-print-title p {
-    font-size: 8.5px;
-    color: #4b5563;
-    margin: 1px 0 0 0;
-    text-align: center;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .bracket-print-spacer {
-    width: 100%;
-    height: 100%;
-  }
-
-  .bracket-scroll-viewport {
-    background: #ffffff;
-    border: none;
-    padding: 0;
-    margin: 0;
-    min-height: 0;
-    height: 100%;
-    flex: 1 1 0%;
-    overflow: hidden;
-    width: 100%;
-    max-width: 100%;
-    box-sizing: border-box;
-  }
-
-  .booklet-bracket-outer {
-    padding: 0;
-    min-width: 0;
-    width: 100%;
-    height: 100%;
-    min-height: 0;
-    position: relative;
-    box-sizing: border-box;
-    overflow: hidden;
-  }
-
-  .bracket-svg {
-    position: absolute;
-    top: 0;
-    left: 0;
-    width: 100%;
-    height: 100%;
-    pointer-events: none;
-    overflow: visible;
-    display: block;
-    z-index: 1;
-  }
-
-  .bracket-grid {
-    display: flex;
-    flex-direction: row;
-    justify-content: space-between;
-    gap: 20px;
-    width: 100%;
-    height: 100%;
-    min-height: 0;
-    position: relative;
-    z-index: 2;
-  }
-
-  .bracket-grid.rounds-1,
-  .bracket-grid.is-single-round {
-    justify-content: center;
-    align-items: center;
-  }
-
-  .bracket-grid.rounds-2 {
-    justify-content: center;
-    gap: 48px;
-  }
-
-  .bracket-grid.rounds-3 {
-    justify-content: center;
-    gap: 24px;
-  }
-
-  .bracket-grid.rounds-4 {
-    justify-content: space-between;
-    gap: 14px;
-  }
-
-  .round-col {
-    display: flex;
-    flex-direction: column;
-    flex: 1 1 0;
-    min-width: 0;
-    max-width: none;
-    height: 100%;
-    position: relative;
-  }
-
-  .round-col.is-final {
-    flex: 1.15 1 0;
-    position: relative;
-    height: 100%;
-  }
-
-  .round-label {
-    color: #111827;
-    border-bottom: 1.2px solid #111827;
-    font-size: 8px;
-    font-weight: 800;
-    margin-bottom: 3px;
-    padding-bottom: 2px;
-    line-height: 1;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    font-family: var(--font-mono);
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-  }
-
-  .round-step {
-    background: #111827;
-    color: #ffffff;
-    border: 1px solid #111827;
-    width: 13px;
-    height: 13px;
-    border-radius: 9999px;
-    font-size: 6.5px;
-    font-weight: 800;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    font-family: monospace;
-  }
-
-  .round-step.is-final-step {
-    background: #111827;
-    border-color: #111827;
-  }
-
-  .round-matches {
-    display: flex;
-    flex-direction: column;
-    justify-content: space-around;
-    flex: 1;
-    gap: 2px;
-    height: 100%;
-    padding: 0;
-  }
-
-  .match {
-    background: #ffffff;
-    border: 1px solid #475569;
-    border-radius: 3px;
-    box-shadow: none;
-    margin: 0;
-    page-break-inside: avoid;
-    break-inside: avoid;
-    box-sizing: border-box;
-    overflow: hidden;
-  }
-
-  .match-header {
-    background: #f1f5f9;
-    color: #1e293b;
-    border-bottom: 1px solid #cbd5e1;
-    padding: 2px 6px;
-    font-size: 8px;
-    font-weight: 800;
-    line-height: 1.15;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-
-  .match-num {
-    color: #0f172a;
-    font-size: 8px;
-    font-weight: 800;
-    font-family: var(--font-mono);
-    text-transform: uppercase;
-  }
-
-  .player {
-    background: #ffffff;
-    min-height: 25px;
-    padding: 3px 6px;
-    gap: 5px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    box-sizing: border-box;
-  }
-
-  .player.is-winner {
-    background: #fef3c7 !important;
-    border-left: 3.5px solid #d97706 !important;
-  }
-
-  .player-side {
-    font-family: var(--font-mono);
-    font-size: 9px;
-    font-weight: 800;
-    letter-spacing: 0.02em;
-    text-transform: uppercase;
-    min-width: 28px;
-    padding: 2.5px 5px;
-    border-radius: 3px;
-    text-align: center;
-    line-height: 1;
-    color: #ffffff;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-  }
-
-  .player-side.aka {
-    background: #dc2626;
-    border: 0.5px solid #b91c1c;
-    color: #ffffff;
-  }
-
-  .player-side.ao {
-    background: #2563eb;
-    border: 0.5px solid #1d4ed8;
-    color: #ffffff;
-  }
-
-  .player-dojo-logo {
-    width: 24px;
-    height: 24px;
-    object-fit: contain;
-    flex-shrink: 0;
-    border-radius: 0;
-    background: transparent;
-  }
-
-  .player-info {
-    flex: 1;
-    min-width: 0;
-    line-height: 1.15;
-  }
-
-  .player-name {
-    color: #0f172a;
-    font-size: 10px;
-    font-weight: 800;
-    line-height: 1.2;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .player-name.empty {
-    color: #94a3b8 !important;
-    font-style: italic;
-  }
-
-  .player-sub {
-    color: #1e293b;
-    font-size: 8px;
-    font-weight: 600;
-    line-height: 1.15;
-    margin-top: 1px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .player-meta-extra {
-    margin-top: 1px;
-    display: flex;
-    gap: 3px;
-  }
-
-  .meta-kata {
-    font-size: 7.5px;
-    padding: 0.5px 3px;
-    border-radius: 2px;
-    border: 0.5px solid #94a3b8;
-    background: #f1f5f9;
-    color: #334155;
-    font-weight: 700;
-  }
-
-  .meta-kata.aka {
-    background: #fef2f2;
-    border-color: #fca5a5;
-    color: #991b1b;
-  }
-
-  .meta-kata.ao {
-    background: #eff6ff;
-    border-color: #93c5fd;
-    color: #1e40af;
-  }
-
-  .meta-vr-badge {
-    height: 12px;
-    font-size: 7px;
-    padding: 0 3px;
-    border-radius: 2px;
-    background: #2563eb;
-    color: #ffffff;
-    font-weight: 800;
-    margin-left: 3px;
-  }
-
-  .player-score-wrap {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 20px;
-    flex-shrink: 0;
-  }
-
-  .player-score {
-    background: #f8fafc;
-    color: #0f172a;
-    border: 1px solid #94a3b8;
-    height: 20px;
-    min-width: 20px;
-    font-size: 9.5px;
-    font-weight: 800;
-    padding: 0 3px;
-    border-radius: 3px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    font-family: var(--font-mono);
-  }
-
-  .player-score-small {
-    font-size: 7.5px;
-    color: #64748b;
-  }
-
-  .winner-crown {
-    color: #d97706;
-    margin-right: 2px;
-  }
-
-  .priority-star {
-    color: #d97706;
-    margin-right: 2px;
-  }
-
-  /* PODIUM CARD (1:1 BAGAN-DETAIL.HTML) */
-  .cal-final-podium-wrap {
-    position: absolute;
-    bottom: 0;
-    right: 0;
-    width: 100%;
-    z-index: 10;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 4px;
-    page-break-inside: avoid;
-    break-inside: avoid;
-  }
-
-  .cal-podium-brand {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    padding: 0 4px;
-    background: transparent;
-    border: none;
-    width: 100%;
-  }
-
-  .podium-brand-logo {
-    width: auto;
-    max-width: 130px;
-    height: auto;
-    max-height: 38px;
-    display: block;
-    object-fit: contain;
-  }
-
-  .cal-podium-card {
-    background: #ffffff;
-    border: 1.5px solid #d97706;
-    border-radius: 4px;
-    position: relative;
-    width: 100%;
-    margin-top: 0;
-    display: block;
-    overflow: hidden;
-    page-break-inside: avoid;
-    break-inside: avoid;
-  }
-
-  .cal-podium-header {
-    background: #fef3c7;
-    border-bottom: 1px solid #d97706;
-    padding: 2px 6px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-
-  .cal-podium-header-title {
-    color: #92400e;
-    font-size: 8.5px;
-    font-weight: 900;
-    letter-spacing: 0.02em;
-    display: flex;
-    align-items: center;
-    gap: 4px;
-  }
-
-  .cal-podium-body {
-    display: flex;
-    flex-direction: column;
-    padding: 2px 0;
-    background: #ffffff;
-  }
-
-  .cal-podium-row {
-    padding: 2.5px 6px;
-    border-bottom: 0.5px solid #f1f5f9;
-    gap: 6px;
-    display: flex;
-    align-items: center;
-  }
-
-  .cal-podium-row:last-child {
-    border-bottom: none;
-  }
-
-  .cal-podium-rank {
-    flex-shrink: 0;
-  }
-
-  .medal {
-    width: 14px;
-    height: 14px;
-    font-size: 7px;
-    font-weight: 800;
-    border-radius: 50%;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    font-family: var(--font-mono);
-    line-height: 1;
-  }
-
-  .medal.gold {
-    background: #fde047;
-    color: #854d0e;
-    border: 1px solid #ca8a04;
-  }
-
-  .medal.silver {
-    background: #e2e8f0;
-    color: #334155;
-    border: 1px solid #94a3b8;
-  }
-
-  .medal.bronze {
-    background: #fed7aa;
-    color: #9a3412;
-    border: 1px solid #f97316;
-  }
-
-  .cal-podium-meta {
-    flex: 1;
-    min-width: 0;
-    line-height: 1.15;
-  }
-
-  .cal-podium-name {
-    color: #0f172a;
-    font-size: 8.5px;
-    font-weight: 800;
-    line-height: 1.15;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .cal-podium-sub {
-    color: #1e293b;
-    font-size: 7.5px;
-    font-weight: 600;
-    line-height: 1.15;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .cal-podium-blank-line {
-    font-family: monospace;
-    font-size: 8px;
-    color: #64748b;
-    font-weight: 700;
-    line-height: 1.1;
-    letter-spacing: -0.5px;
-  }
-
-  .cal-podium-blank-sub {
-    font-family: monospace;
-    font-size: 7px;
-    color: #94a3b8;
-    font-weight: 600;
-    line-height: 1.1;
-    letter-spacing: -0.5px;
-  }
-
-  /* =========================================================
-     BODY.IS-PRINTING REFLOW STYLES (Enforces print geometry before window.print)
-     ========================================================= */
-  :global(body.is-printing) {
-    background: #ffffff !important;
-    color: #0f172a !important;
-  }
-
-  :global(body.is-printing .app-shell),
-  :global(body.is-printing .workspace-column),
-  :global(body.is-printing .main-content) {
-    overflow: visible !important;
-    height: auto !important;
-    position: static !important;
-    width: 100% !important;
-    max-width: 100% !important;
-    margin: 0 !important;
-    padding: 0 !important;
-    background: transparent !important;
-  }
-
-  :global(body.is-printing) .no-print,
-  :global(body.is-printing) .booklet-page-label-bar {
-    display: none !important;
-  }
-
-  :global(body.is-printing) .print-overlay-wrapper,
-  :global(body.is-printing) .print-page-box,
-  :global(body.is-printing) .booklet-preview-container,
-  :global(body.is-printing) .booklet-document-flow {
-    position: static !important;
-    overflow: visible !important;
-    height: auto !important;
-    width: 100% !important;
-    max-width: 100% !important;
-    padding: 0 !important;
-    margin: 0 !important;
-    display: block !important;
-    border: none !important;
-    box-shadow: none !important;
-    gap: 0 !important;
-  }
-
-  /* Page 1: Sampul */
-  :global(body.is-printing) .booklet-cover-page {
-    width: 100% !important;
-    max-width: 285mm !important;
-    height: 198mm !important;
-    max-height: 198mm !important;
-    margin: 0 auto !important;
-    padding: 0 !important;
-    overflow: hidden !important;
-    box-shadow: none !important;
-    box-sizing: border-box !important;
-    page-break-after: always !important;
-    break-after: page !important;
-    page-break-inside: avoid !important;
-    break-inside: avoid !important;
-  }
-
-  :global(body.is-printing) .booklet-cover-page .sampul-page-container {
-    width: 100% !important;
-    height: 100% !important;
-    max-height: 100% !important;
-    aspect-ratio: auto !important;
-    border-radius: 0 !important;
-    background: #111827 url("/img/cover/cover_clean_template.png") no-repeat center center !important;
-    background-size: 100% 100% !important;
-    overflow: hidden !important;
-    position: relative !important;
-    box-sizing: border-box !important;
-  }
-
-  :global(body.is-printing) .sampul-org-bar {
-    position: absolute !important;
-    top: 3.2% !important;
-    height: 9.8% !important;
-    left: 38% !important;
-    right: 8% !important;
-    display: flex !important;
-    align-items: center !important;
-    justify-content: flex-end !important;
-    text-align: right !important;
-    font-family: "Arial Narrow", "Helvetica Neue Condensed", Arial, sans-serif !important;
-    font-size: 11.5pt !important;
-    font-weight: 800 !important;
-    color: #ffffff !important;
-    line-height: 1 !important;
-    letter-spacing: 0.02em !important;
-    text-transform: uppercase !important;
-    text-shadow: none !important;
-    z-index: 10 !important;
-    white-space: nowrap !important;
-    overflow: hidden !important;
-    text-overflow: ellipsis !important;
-  }
-
-  :global(body.is-printing) .sampul-logo-container {
-    position: absolute !important;
-    top: 15.5% !important;
-    right: 3.5% !important;
-    width: 28% !important;
-    height: 30% !important;
-    display: flex !important;
-    align-items: center !important;
-    justify-content: center !important;
-    z-index: 10 !important;
-  }
-
-  :global(body.is-printing) .sampul-event-logo {
-    max-width: 100% !important;
-    max-height: 100% !important;
-    object-fit: contain !important;
-    filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.45)) !important;
-  }
-
-  :global(body.is-printing) .sampul-main-group {
-    position: absolute !important;
-    top: 66% !important;
-    left: 57.5% !important;
-    width: 39% !important;
-    transform: translateY(-50%) !important;
-    z-index: 10 !important;
-    display: flex !important;
-    flex-direction: column !important;
-    justify-content: center !important;
-    gap: 4px !important;
-  }
-
-  :global(body.is-printing) .sampul-bagan-label {
-    font-family: 'Roboto', 'Oswald', sans-serif !important;
-    font-size: 26pt !important;
-    font-weight: 900 !important;
-    color: #ffffff !important;
-    letter-spacing: 0.04em !important;
-    line-height: 1.1 !important;
-    text-transform: uppercase !important;
-    text-shadow: none !important;
-    margin: 0 !important;
-  }
-
-  :global(body.is-printing) .sampul-tatami-title {
-    font-family: 'Roboto', 'Oswald', sans-serif !important;
-    font-size: 26pt !important;
-    font-weight: 900 !important;
-    color: #ffffff !important;
-    letter-spacing: 0.03em !important;
-    line-height: 1.15 !important;
-    text-transform: uppercase !important;
-    text-shadow: none !important;
-    margin: 0 0 6px 0 !important;
-  }
-
-  :global(body.is-printing) .sampul-event-title {
-    font-family: 'Inter', Arial, sans-serif !important;
-    font-size: 13.5pt !important;
-    font-weight: 800 !important;
-    color: #facc15 !important;
-    line-height: 1.25 !important;
-    text-transform: uppercase !important;
-    text-shadow: none !important;
-    margin: 0 !important;
-  }
-
-  :global(body.is-printing) .sampul-event-dates {
-    font-family: 'Inter', Arial, sans-serif !important;
-    font-size: 11.5pt !important;
-    font-weight: 700 !important;
-    color: #facc15 !important;
-    line-height: 1.2 !important;
-    text-shadow: none !important;
-    margin: 0 !important;
-  }
-
-  :global(body.is-printing) .sampul-supported-by {
-    position: absolute !important;
-    top: 84.0% !important;
-    left: 81.0% !important;
-    font-family: 'Calibri', 'Inter', sans-serif !important;
-    font-size: 11pt !important;
-    font-weight: 800 !important;
-    color: #ffffff !important;
-    letter-spacing: 0.06em !important;
-    text-transform: uppercase !important;
-    text-shadow: none !important;
-    z-index: 10 !important;
-  }
-
-  /* Page 2: Roster (100% A4 Landscape 285mm x 198mm) */
-  :global(body.is-printing) .booklet-roster-page {
-    width: 100% !important;
-    max-width: 285mm !important;
-    height: 198mm !important;
-    max-height: 198mm !important;
-    margin: 0 auto !important;
-    padding: 4mm 6mm !important;
-    overflow: hidden !important;
-    display: flex !important;
-    flex-direction: column !important;
-    justify-content: space-between !important;
-    box-sizing: border-box !important;
-    box-shadow: none !important;
-    page-break-after: always !important;
-    break-after: page !important;
-    page-break-inside: avoid !important;
-    break-inside: avoid !important;
-  }
-
-  :global(body.is-printing) .booklet-roster-page .roster-page-container {
-    width: 100% !important;
-    height: 100% !important;
-    max-height: 100% !important;
-    margin: 0 auto !important;
-    border-radius: 0 !important;
-    box-sizing: border-box !important;
-    padding: 0 !important;
-    overflow: hidden !important;
-    display: flex !important;
-    flex-direction: column !important;
-    justify-content: space-between !important;
-  }
-
-  :global(body.is-printing) .simple-roster-day-section {
-    flex: 1 !important;
-    min-height: 0 !important;
-    display: flex !important;
-    flex-direction: column !important;
-    margin-top: 3px !important;
-  }
-
-  :global(body.is-printing) .simple-roster-table {
-    width: 100% !important;
-    height: 100% !important;
-    flex: 1 !important;
-    border-collapse: collapse !important;
-    border: 1.5px solid #111827 !important;
-    table-layout: fixed !important;
-  }
-
-  :global(body.is-printing) th.is-booklet-target-tatami {
-    background: #dbeafe !important;
-    border-top: 2.5px solid #1d4ed8 !important;
-  }
-
-  :global(body.is-printing) td.is-booklet-target-tatami {
-    background: #eff6ff !important;
-    font-weight: 600 !important;
-  }
-
-  :global(body.is-printing) .th-target-badge {
-    font-size: 7.5px !important;
-    font-weight: 800 !important;
-    background: #1d4ed8 !important;
-    color: #ffffff !important;
-    padding: 1px 4px !important;
-    border-radius: 2px !important;
-    margin-left: 4px !important;
-  }
-
-  /* Page 3+: Bagan (100% A4 Landscape 285mm x 198mm) */
-  :global(body.is-printing) .booklet-bracket-page {
-    width: 100% !important;
-    max-width: 285mm !important;
-    height: 198mm !important;
-    max-height: 198mm !important;
-    margin: 0 auto !important;
-    padding: 4mm 6mm !important;
-    overflow: hidden !important;
-    box-sizing: border-box !important;
-    box-shadow: none !important;
-    page-break-after: always !important;
-    break-after: page !important;
-    page-break-inside: avoid !important;
-    break-inside: avoid !important;
-  }
-
-  :global(body.is-printing) .booklet-bracket-page:last-child,
-  :global(body.is-printing) .booklet-page:last-child {
-    page-break-after: avoid !important;
-    break-after: avoid !important;
-  }
-
-  :global(body.is-printing) .bracket-page-container {
-    width: 100% !important;
-    height: 100% !important;
-    max-height: 100% !important;
-    margin: 0 auto !important;
-    padding: 0 !important;
-    box-sizing: border-box !important;
-    overflow: hidden !important;
-    display: flex !important;
-    flex-direction: column !important;
-  }
-
-  :global(body.is-printing) .bracket-print-header {
-    display: grid !important;
-    grid-template-columns: 180px 1fr 180px !important;
-    align-items: center !important;
-    padding: 0 4px 3px 4px !important;
-    border-bottom: 1.5px solid #111827 !important;
-    margin-bottom: 3px !important;
-    height: 42px !important;
-    box-sizing: border-box !important;
-    flex-shrink: 0 !important;
-  }
-
-  :global(body.is-printing) .bracket-scroll-viewport {
-    height: 154mm !important;
-    max-height: 154mm !important;
-    overflow: hidden !important;
-    width: 100% !important;
-    flex: 1 !important;
-  }
-
-  :global(body.is-printing) .booklet-bracket-outer {
-    height: 100% !important;
-    width: 100% !important;
-    overflow: hidden !important;
-    position: relative !important;
-    padding: 0 !important;
-  }
-
-  :global(body.is-printing) .bracket-grid {
-    display: flex !important;
-    flex-direction: row !important;
-    justify-content: space-between !important;
-    gap: 16px !important;
-    width: 100% !important;
-    height: 100% !important;
-    position: relative !important;
-    z-index: 2 !important;
-  }
-
-  :global(body.is-printing) .bracket-grid.rounds-1,
-  :global(body.is-printing) .bracket-grid.is-single-round {
-    justify-content: center !important;
-    align-items: center !important;
-  }
-
-  :global(body.is-printing) .bracket-grid.rounds-2 {
-    justify-content: center !important;
-    gap: 56px !important;
-  }
-
-  :global(body.is-printing) .bracket-grid.rounds-3 {
-    justify-content: center !important;
-    gap: 24px !important;
-  }
-
-  :global(body.is-printing) .bracket-grid.rounds-4 {
-    justify-content: space-between !important;
-    gap: 14px !important;
-  }
-
-  :global(body.is-printing) .round-col {
-    display: flex !important;
-    flex-direction: column !important;
-    flex: 1 1 0 !important;
-    min-width: 0 !important;
-    height: 100% !important;
-    position: relative !important;
-  }
-
-  :global(body.is-printing) .round-col.is-final {
-    flex: 1.15 1 0 !important;
-    height: 100% !important;
-    position: relative !important;
-  }
-
-  :global(body.is-printing) .round-matches {
-    display: flex !important;
-    flex-direction: column !important;
-    justify-content: space-around !important;
-    flex: 1 !important;
-    gap: 2px !important;
-    height: 100% !important;
-    padding: 0 !important;
-  }
-
-  :global(body.is-printing) .cal-final-podium-wrap {
-    position: absolute !important;
-    bottom: 0 !important;
-    right: 0 !important;
-    width: 100% !important;
-    max-width: 280px !important;
-    z-index: 5 !important;
-  }
-
-  :global(body.is-printing) .match {
-    background: #ffffff !important;
-    border: 1px solid #475569 !important;
-    border-radius: 4px !important;
-    box-shadow: none !important;
-    margin: 0 !important;
-    width: 100% !important;
-  }
-
-  :global(body.is-printing) .match-header {
-    background: #f1f5f9 !important;
-    color: #1e293b !important;
-    border-bottom: 1px solid #cbd5e1 !important;
-    padding: 2px 6px !important;
-    font-size: 8.5px !important;
-    font-weight: 800 !important;
-    display: flex !important;
-    align-items: center !important;
-    justify-content: space-between !important;
-  }
-
-  :global(body.is-printing) .player {
-    background: #ffffff !important;
-    min-height: 25px !important;
-    padding: 2.5px 5px !important;
-    gap: 5px !important;
-    display: flex !important;
-    flex-direction: row !important;
-    align-items: center !important;
-    flex-wrap: nowrap !important;
-  }
-
-  :global(body.is-printing) .player-side {
-    font-family: var(--font-mono) !important;
-    font-size: 8.5px !important;
-    font-weight: 800 !important;
-    letter-spacing: 0.02em !important;
-    text-transform: uppercase !important;
-    min-width: 26px !important;
-    padding: 2px 4px !important;
-    border-radius: 3px !important;
-    text-align: center !important;
-    line-height: 1 !important;
-    color: #ffffff !important;
-    display: inline-flex !important;
-    align-items: center !important;
-    justify-content: center !important;
-    flex-shrink: 0 !important;
-  }
-
-  :global(body.is-printing) .player-dojo-logo {
-    width: 20px !important;
-    height: 20px !important;
-    object-fit: contain !important;
-    border: none !important;
-    background: transparent !important;
-    flex-shrink: 0 !important;
-    padding: 0 !important;
-    border-radius: 0 !important;
-  }
-
-  :global(body.is-printing) .player-info {
-    flex: 1 1 0% !important;
-    min-width: 0 !important;
-    display: flex !important;
-    flex-direction: column !important;
-    justify-content: center !important;
-    overflow: hidden !important;
-    line-height: 1.15 !important;
-  }
-
-  :global(body.is-printing) .player-name {
-    color: #0f172a !important;
-    font-size: 10px !important;
-    font-weight: 800 !important;
-    line-height: 1.2 !important;
-    white-space: nowrap !important;
-    overflow: hidden !important;
-    text-overflow: ellipsis !important;
-  }
-
-  :global(body.is-printing) .player-sub {
-    color: #475569 !important;
-    font-size: 6.5px !important;
-    font-weight: 600 !important;
-    line-height: 1.15 !important;
-    letter-spacing: -0.015em !important;
-    white-space: nowrap !important;
-    overflow: hidden !important;
-    text-overflow: ellipsis !important;
-  }
-
-  :global(body.is-printing) .player-score-wrap {
-    flex-shrink: 0 !important;
-  }
-
-  :global(body.is-printing) .player-score {
-    background: #f8fafc !important;
-    color: #0f172a !important;
-    border: 1px solid #94a3b8 !important;
-    height: 20px !important;
-    min-width: 20px !important;
-    font-size: 9.5px !important;
-    font-weight: 800 !important;
-    padding: 0 3px !important;
-    border-radius: 3px !important;
-    display: inline-flex !important;
-    align-items: center !important;
-    justify-content: center !important;
   }
 
   /* PRINT ENGINE (@media print) */
@@ -5311,7 +2854,7 @@
       background: transparent !important;
     }
 
-    .no-print, .booklet-page-label-bar {
+    .no-print {
       display: none !important;
     }
 
@@ -5328,7 +2871,7 @@
       border: none !important;
     }
 
-    .print-page-box, .booklet-preview-container, .booklet-document-flow {
+    .print-page-box {
       position: static !important;
       overflow: visible !important;
       height: auto !important;
@@ -5340,7 +2883,6 @@
       padding: 0 !important;
       margin: 0 !important;
       display: block !important;
-      gap: 0 !important;
     }
 
     .print-page-box.roster-a4-sheet {
@@ -5362,701 +2904,6 @@
     .roster-a4-sheet :global(.simple-roster-table) {
       height: auto !important;
       flex: none !important;
-    }
-
-    /* Common Booklet Page Base */
-    .booklet-page {
-      width: 100% !important;
-      max-width: 285mm !important;
-      height: 198mm !important;
-      max-height: 198mm !important;
-      margin: 0 auto !important;
-      padding: 0 !important;
-      overflow: hidden !important;
-      box-sizing: border-box !important;
-      box-shadow: none !important;
-      border: none !important;
-      border-radius: 0 !important;
-      page-break-inside: avoid !important;
-      break-inside: avoid !important;
-      page-break-after: always !important;
-      break-after: page !important;
-    }
-    .booklet-page:last-child {
-      page-break-after: avoid !important;
-      break-after: avoid !important;
-    }
-
-    /* Page 1: Sampul */
-    .booklet-cover-page {
-      width: 100% !important;
-      max-width: 285mm !important;
-      height: 198mm !important;
-      max-height: 198mm !important;
-      margin: 0 auto !important;
-      padding: 0 !important;
-      overflow: hidden !important;
-      box-sizing: border-box !important;
-      page-break-after: always !important;
-      break-after: page !important;
-      page-break-inside: avoid !important;
-      break-inside: avoid !important;
-    }
-
-    .sampul-page-container {
-      width: 100% !important;
-      height: 100% !important;
-      max-height: 100% !important;
-      aspect-ratio: auto !important;
-      border-radius: 0 !important;
-      background: #111827 url("/img/cover/cover_clean_template.png") no-repeat center center !important;
-      background-size: 100% 100% !important;
-      overflow: hidden !important;
-      position: relative !important;
-      box-sizing: border-box !important;
-    }
-
-    .sampul-org-bar {
-      position: absolute !important;
-      top: 3.2% !important;
-      height: 9.8% !important;
-      left: 38% !important;
-      right: 8% !important;
-      display: flex !important;
-      align-items: center !important;
-      justify-content: flex-end !important;
-      text-align: right !important;
-      font-family: "Arial Narrow", "Helvetica Neue Condensed", Arial, sans-serif !important;
-      font-size: 11.5pt !important;
-      font-weight: 800 !important;
-      color: #ffffff !important;
-      line-height: 1 !important;
-      letter-spacing: 0.02em !important;
-      text-transform: uppercase !important;
-      text-shadow: none !important;
-      z-index: 10 !important;
-      white-space: nowrap !important;
-      overflow: hidden !important;
-      text-overflow: ellipsis !important;
-    }
-
-    .sampul-logo-container {
-      position: absolute !important;
-      top: 15.5% !important;
-      right: 3.5% !important;
-      width: 28% !important;
-      height: 30% !important;
-      display: flex !important;
-      align-items: center !important;
-      justify-content: center !important;
-      z-index: 10 !important;
-    }
-
-    .sampul-event-logo {
-      max-width: 100% !important;
-      max-height: 100% !important;
-      object-fit: contain !important;
-      filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.45)) !important;
-    }
-
-    .sampul-main-group {
-      position: absolute !important;
-      top: 66% !important;
-      left: 57.5% !important;
-      width: 39% !important;
-      transform: translateY(-50%) !important;
-      z-index: 10 !important;
-      display: flex !important;
-      flex-direction: column !important;
-      justify-content: center !important;
-      gap: 4px !important;
-    }
-
-    .sampul-bagan-label {
-      font-family: 'Roboto', 'Oswald', sans-serif !important;
-      font-size: 26pt !important;
-      font-weight: 900 !important;
-      color: #ffffff !important;
-      letter-spacing: 0.04em !important;
-      line-height: 1.1 !important;
-      text-transform: uppercase !important;
-      margin: 0 !important;
-    }
-
-    .sampul-tatami-title {
-      font-family: 'Roboto', 'Oswald', sans-serif !important;
-      font-size: 26pt !important;
-      font-weight: 900 !important;
-      color: #ffffff !important;
-      letter-spacing: 0.03em !important;
-      line-height: 1.15 !important;
-      text-transform: uppercase !important;
-      margin: 0 0 6px 0 !important;
-    }
-
-    .sampul-event-title {
-      font-family: 'Inter', Arial, sans-serif !important;
-      font-size: 13.5pt !important;
-      font-weight: 800 !important;
-      color: #facc15 !important;
-      line-height: 1.25 !important;
-      text-transform: uppercase !important;
-      margin: 0 !important;
-    }
-
-    .sampul-event-dates {
-      font-family: 'Inter', Arial, sans-serif !important;
-      font-size: 11.5pt !important;
-      font-weight: 700 !important;
-      color: #facc15 !important;
-      line-height: 1.2 !important;
-      margin: 0 !important;
-    }
-
-    .sampul-supported-by {
-      position: absolute !important;
-      top: 84.0% !important;
-      left: 81.0% !important;
-      font-family: 'Calibri', 'Inter', sans-serif !important;
-      font-size: 11pt !important;
-      font-weight: 800 !important;
-      color: #ffffff !important;
-      letter-spacing: 0.06em !important;
-      text-transform: uppercase !important;
-      z-index: 10 !important;
-    }
-
-    /* Page 2: Roster (100% A4 Portrait 210mm x 297mm) */
-    .booklet-roster-page {
-      page: roster-portrait !important;
-      width: 100% !important;
-      max-width: 210mm !important;
-      height: 297mm !important;
-      max-height: 297mm !important;
-      margin: 0 auto !important;
-      padding: 6mm 8mm !important;
-      overflow: hidden !important;
-      display: flex !important;
-      flex-direction: column !important;
-      justify-content: space-between !important;
-      box-sizing: border-box !important;
-      page-break-after: always !important;
-      break-after: page !important;
-      page-break-inside: avoid !important;
-      break-inside: avoid !important;
-    }
-
-    .roster-page-container {
-      width: 100% !important;
-      height: 100% !important;
-      max-height: 100% !important;
-      margin: 0 auto !important;
-      border-radius: 0 !important;
-      box-sizing: border-box !important;
-      padding: 0 !important;
-      overflow: hidden !important;
-      display: flex !important;
-      flex-direction: column !important;
-      justify-content: space-between !important;
-    }
-
-    .simple-roster-day-section {
-      flex: 1 !important;
-      min-height: 0 !important;
-      display: flex !important;
-      flex-direction: column !important;
-      margin-top: 3px !important;
-    }
-
-    .simple-roster-table {
-      width: 100% !important;
-      height: 100% !important;
-      flex: 1 !important;
-      border-collapse: collapse !important;
-      border: 1.5px solid #111827 !important;
-      table-layout: fixed !important;
-    }
-
-    th.is-booklet-target-tatami {
-      background: #dbeafe !important;
-      border-top: 2.5px solid #1d4ed8 !important;
-    }
-
-    td.is-booklet-target-tatami {
-      background: #eff6ff !important;
-      font-weight: 600 !important;
-    }
-
-    .th-target-badge {
-      font-size: 7.5px !important;
-      font-weight: 800 !important;
-      background: #1d4ed8 !important;
-      color: #ffffff !important;
-      padding: 1px 4px !important;
-      border-radius: 2px !important;
-      margin-left: 4px !important;
-    }
-
-    /* Page 3+: Bagan (100% A4 Landscape 285mm x 198mm) */
-    .booklet-bracket-page {
-      width: 100% !important;
-      max-width: 285mm !important;
-      height: 198mm !important;
-      max-height: 198mm !important;
-      margin: 0 auto !important;
-      padding: 4mm 6mm !important;
-      overflow: hidden !important;
-      box-sizing: border-box !important;
-      page-break-after: always !important;
-      break-after: page !important;
-      page-break-inside: avoid !important;
-      break-inside: avoid !important;
-    }
-
-    .booklet-bracket-page:last-child {
-      page-break-after: avoid !important;
-      break-after: avoid !important;
-    }
-
-    .bracket-page-container {
-      width: 100% !important;
-      height: 100% !important;
-      max-height: 100% !important;
-      margin: 0 auto !important;
-      overflow: hidden !important;
-      display: flex !important;
-      flex-direction: column !important;
-      box-sizing: border-box !important;
-      padding: 0 !important;
-    }
-
-    .bracket-print-header {
-      display: grid !important;
-      grid-template-columns: 180px 1fr 180px !important;
-      align-items: center !important;
-      padding: 0 4px 3px 4px !important;
-      border-bottom: 1.5px solid #111827 !important;
-      margin-bottom: 3px !important;
-      height: 42px !important;
-      box-sizing: border-box !important;
-      flex-shrink: 0 !important;
-    }
-
-    .bracket-print-logo-left {
-      display: flex !important;
-      align-items: center !important;
-      justify-content: flex-start !important;
-      height: 100% !important;
-    }
-
-    .bracket-print-logo-left img {
-      max-height: 40px !important;
-      width: auto !important;
-      max-width: 170px !important;
-      object-fit: contain !important;
-    }
-
-    .bracket-print-title {
-      text-align: center !important;
-      width: 100% !important;
-      margin: 0 auto !important;
-    }
-
-    .bracket-print-title p {
-      font-size: 9.5px !important;
-      color: #4b5563 !important;
-      margin: 2px 0 0 0 !important;
-      text-align: center !important;
-      white-space: nowrap !important;
-      overflow: hidden !important;
-      text-overflow: ellipsis !important;
-    }
-
-    .bracket-print-spacer {
-      width: 100% !important;
-      height: 100% !important;
-    }
-
-    .bracket-scroll-viewport {
-      background: #ffffff !important;
-      border: none !important;
-      padding: 0 !important;
-      margin: 0 !important;
-      min-height: 0 !important;
-      height: 154mm !important;
-      max-height: 154mm !important;
-      overflow: hidden !important;
-      width: 100% !important;
-      flex: 1 !important;
-    }
-
-    .booklet-bracket-outer {
-      padding: 0 !important;
-      min-width: 0 !important;
-      width: 100% !important;
-      height: 100% !important;
-      overflow: hidden !important;
-      position: relative !important;
-    }
-
-    .bracket-grid {
-      min-height: auto !important;
-      height: 100% !important;
-      display: flex !important;
-      flex-direction: row !important;
-      justify-content: space-between !important;
-      gap: 16px !important;
-      width: 100% !important;
-      position: relative !important;
-      z-index: 2 !important;
-    }
-
-    .bracket-grid.rounds-1,
-    .bracket-grid.is-single-round {
-      justify-content: center !important;
-      align-items: center !important;
-    }
-
-    .bracket-grid.rounds-2 {
-      justify-content: center !important;
-      gap: 56px !important;
-    }
-
-    .bracket-grid.rounds-3 {
-      justify-content: center !important;
-      gap: 24px !important;
-    }
-
-    .bracket-grid.rounds-4 {
-      justify-content: space-between !important;
-      gap: 14px !important;
-    }
-
-    .round-col {
-      display: flex !important;
-      flex-direction: column !important;
-      flex: 1 1 0 !important;
-      min-width: 0 !important;
-      height: 100% !important;
-      position: relative !important;
-    }
-
-    .round-col.is-final {
-      flex: 1.15 1 0 !important;
-      height: 100% !important;
-      position: relative !important;
-    }
-
-    .round-matches {
-      display: flex !important;
-      flex-direction: column !important;
-      justify-content: space-around !important;
-      flex: 1 !important;
-      gap: 2px !important;
-      height: 100% !important;
-      padding: 0 !important;
-    }
-
-    .match {
-      background: #ffffff !important;
-      border: 1px solid #475569 !important;
-      border-radius: 4px !important;
-      box-shadow: none !important;
-      margin: 0 !important;
-      width: 100% !important;
-      page-break-inside: avoid !important;
-      break-inside: avoid !important;
-    }
-
-    .match-header {
-      background: #f1f5f9 !important;
-      color: #1e293b !important;
-      border-bottom: 1px solid #cbd5e1 !important;
-      padding: 2px 6px !important;
-      font-size: 8.5px !important;
-      font-weight: 800 !important;
-      line-height: 1.15 !important;
-      display: flex !important;
-      align-items: center !important;
-      justify-content: space-between !important;
-    }
-
-    .match-num {
-      color: #0f172a !important;
-      font-size: 8.5px !important;
-      font-weight: 800 !important;
-      font-family: var(--font-mono) !important;
-      text-transform: uppercase !important;
-    }
-
-    .player {
-      background: #ffffff !important;
-      min-height: 25px !important;
-      padding: 2.5px 5px !important;
-      gap: 5px !important;
-      display: flex !important;
-      flex-direction: row !important;
-      align-items: center !important;
-      flex-wrap: nowrap !important;
-    }
-
-    .player.is-winner {
-      background: #fef3c7 !important;
-      border-left: 3.5px solid #d97706 !important;
-      -webkit-print-color-adjust: exact !important;
-      print-color-adjust: exact !important;
-    }
-
-    .player-side {
-      font-family: var(--font-mono) !important;
-      font-size: 8.5px !important;
-      font-weight: 800 !important;
-      letter-spacing: 0.02em !important;
-      text-transform: uppercase !important;
-      min-width: 26px !important;
-      padding: 2px 4px !important;
-      border-radius: 3px !important;
-      text-align: center !important;
-      line-height: 1 !important;
-      color: #ffffff !important;
-      display: inline-flex !important;
-      align-items: center !important;
-      justify-content: center !important;
-      flex-shrink: 0 !important;
-    }
-
-    .player-side.aka {
-      background: #dc2626 !important;
-      border: 0.5px solid #b91c1c !important;
-      color: #ffffff !important;
-    }
-
-    .player-side.ao {
-      background: #2563eb !important;
-      border: 0.5px solid #1d4ed8 !important;
-      color: #ffffff !important;
-    }
-
-    .player-dojo-logo {
-      width: 20px !important;
-      height: 20px !important;
-      object-fit: contain !important;
-      border: none !important;
-      background: transparent !important;
-      flex-shrink: 0 !important;
-      padding: 0 !important;
-      border-radius: 0 !important;
-    }
-
-    .player-info {
-      flex: 1 1 0% !important;
-      min-width: 0 !important;
-      display: flex !important;
-      flex-direction: column !important;
-      justify-content: center !important;
-      overflow: hidden !important;
-      line-height: 1.15 !important;
-    }
-
-    .player-name {
-      color: #0f172a !important;
-      font-size: 10px !important;
-      font-weight: 800 !important;
-      line-height: 1.2 !important;
-      white-space: nowrap !important;
-      overflow: hidden !important;
-      text-overflow: ellipsis !important;
-    }
-
-    .player-name.empty {
-      color: #94a3b8 !important;
-      font-style: italic !important;
-    }
-
-    .player-sub {
-      color: #475569 !important;
-      font-size: 6.5px !important;
-      font-weight: 600 !important;
-      line-height: 1.15 !important;
-      letter-spacing: -0.015em !important;
-      margin-top: 1px !important;
-      white-space: nowrap !important;
-      overflow: hidden !important;
-      text-overflow: ellipsis !important;
-    }
-
-    .player-score-wrap {
-      flex-shrink: 0 !important;
-    }
-
-    .player-meta-extra {
-      margin-top: 1px !important;
-      display: flex !important;
-      gap: 3px !important;
-    }
-
-    .meta-kata {
-      font-size: 7.5px !important;
-      padding: 0.5px 3px !important;
-      border-radius: 2px !important;
-      border-width: 0.5px !important;
-      border-style: solid !important;
-      line-height: 1 !important;
-      font-weight: 700 !important;
-      display: inline-block !important;
-    }
-
-    .meta-kata.aka {
-      background: #fef2f2 !important;
-      border-color: #fca5a5 !important;
-      color: #991b1b !important;
-    }
-
-    .meta-kata.ao {
-      background: #eff6ff !important;
-      border-color: #93c5fd !important;
-      color: #1e40af !important;
-    }
-
-    .player-score-wrap {
-      display: flex !important;
-      align-items: center !important;
-      justify-content: center !important;
-      min-width: 20px !important;
-    }
-
-    .player-score {
-      background: #f8fafc !important;
-      color: #0f172a !important;
-      border: 1px solid #94a3b8 !important;
-      height: 20px !important;
-      min-width: 20px !important;
-      font-size: 9.5px !important;
-      font-weight: 800 !important;
-      padding: 0 3px !important;
-      border-radius: 3px !important;
-      font-family: var(--font-mono) !important;
-      display: inline-flex !important;
-      align-items: center !important;
-      justify-content: center !important;
-    }
-
-    .player-score-small {
-      font-size: 7.5px !important;
-      color: #64748b !important;
-    }
-
-    .cal-final-podium-wrap {
-      position: absolute !important;
-      bottom: 0 !important;
-      right: 0 !important;
-      width: 100% !important;
-      max-width: 290px !important;
-      z-index: 10 !important;
-      display: flex !important;
-      flex-direction: column !important;
-      align-items: center !important;
-      gap: 4px !important;
-      visibility: visible !important;
-    }
-
-    .cal-podium-brand {
-      display: flex !important;
-      align-items: center !important;
-      justify-content: flex-end !important;
-      padding: 0 4px !important;
-      background: transparent !important;
-      border: none !important;
-      width: 100% !important;
-    }
-
-    .podium-brand-logo {
-      width: auto !important;
-      max-width: 130px !important;
-      height: auto !important;
-      max-height: 38px !important;
-      display: block !important;
-      object-fit: contain !important;
-    }
-
-    .cal-podium-card {
-      background: #ffffff !important;
-      border: 1.5px solid #d97706 !important;
-      border-radius: 4px !important;
-      width: 100% !important;
-      overflow: hidden !important;
-    }
-
-    .cal-podium-header {
-      background: #fef3c7 !important;
-      border-bottom: 1px solid #d97706 !important;
-      padding: 2px 6px !important;
-      display: flex !important;
-      align-items: center !important;
-      justify-content: space-between !important;
-    }
-
-    .cal-podium-header-title {
-      color: #92400e !important;
-      font-size: 8.5px !important;
-      font-weight: 900 !important;
-      display: flex !important;
-      align-items: center !important;
-      gap: 4px !important;
-    }
-
-    .cal-podium-body {
-      padding: 2px 0 !important;
-      background: #ffffff !important;
-    }
-
-    .cal-podium-row {
-      padding: 2.5px 6px !important;
-      border-bottom: 0.5px solid #f1f5f9 !important;
-      display: flex !important;
-      align-items: center !important;
-      gap: 6px !important;
-    }
-
-    .cal-podium-row:last-child {
-      border-bottom: none !important;
-    }
-
-    .cal-podium-rank {
-      flex-shrink: 0 !important;
-    }
-
-    .cal-podium-meta {
-      flex: 1 !important;
-      min-width: 0 !important;
-      line-height: 1.15 !important;
-    }
-
-    .cal-podium-name {
-      font-size: 8.5px !important;
-      font-weight: 800 !important;
-      color: #0f172a !important;
-      white-space: nowrap !important;
-      overflow: hidden !important;
-      text-overflow: ellipsis !important;
-    }
-
-    .cal-podium-sub {
-      font-size: 7.5px !important;
-      font-weight: 600 !important;
-      color: #1e293b !important;
-      white-space: nowrap !important;
-      overflow: hidden !important;
-      text-overflow: ellipsis !important;
-    }
-
-    .bracket-page-footer {
-      display: none !important;
-    }
-
-    :global(svg line) {
-      stroke: #09090b !important;
-      stroke-width: 1.5px !important;
     }
   }
 </style>

@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { invoke } from "$lib/api_client";
-  import type { SummaryJuaraResult, StandingItem } from "$lib/types";
+  import { subscribeBracketUpdates } from "$lib/liveSync";
+  import type { SummaryJuaraResult } from "$lib/types";
   import { printWithOrientation } from "$lib/print_helper";
   import { resolveMediaLogos } from "$lib/media_helper";
   import KlasemenMedaliPrintSheet from "./KlasemenMedaliPrintSheet.svelte";
@@ -30,6 +32,38 @@
       loadSummaryData();
     }
   });
+
+  // Auto-refresh standings when any match result updates over LAN / local save
+  onMount(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const unsub = subscribeBracketUpdates(() => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        loadSummaryData();
+      }, 350);
+    });
+    return () => {
+      unsub();
+      if (timer) clearTimeout(timer);
+    };
+  });
+
+  function formatMedalBadge(juara: string): string {
+    const j = (juara || "").toLowerCase();
+    if (j === "1") return "1";
+    if (j === "2") return "2";
+    if (j === "3a") return "3A";
+    if (j === "3b") return "3B";
+    return j.toUpperCase() || "3";
+  }
+
+  let hasAnyAwardedMedal = $derived(
+    (summaryData?.total_gold ?? 0) > 0 ||
+    (summaryData?.total_silver ?? 0) > 0 ||
+    (summaryData?.total_bronze ?? 0) > 0 ||
+    (summaryData?.total_uncounted ?? 0) > 0
+  );
 
   async function loadSummaryData() {
     if (!eventId) return;
@@ -111,7 +145,7 @@
   </style>
 </svelte:head>
 
-<div class="h-full flex flex-col p-6 select-none bg-[#14161b] text-zinc-200 overflow-y-auto font-sans print-sheet">
+<div class="h-full flex flex-col p-6 select-none bg-[#14161b] text-zinc-200 overflow-hidden font-sans print-sheet">
   <!-- Screen View (Hidden when printing) -->
   <div class="no-print flex-1 flex flex-col min-h-0">
     <!-- Header -->
@@ -120,15 +154,27 @@
         <h1 class="text-xl font-black tracking-tight text-white uppercase">Juara umum</h1>
         <p class="text-xs text-zinc-400 mt-1">Emas tanpa lawan tidak dihitung ke poin juara umum.</p>
       </div>
-      <button
-        type="button"
-        onclick={() => printWithOrientation("portrait", "8mm")}
-        class="h-9 px-3.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 hover:text-white font-semibold text-xs rounded-xl border border-white/[0.1] transition-colors flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-        title="Cetak klasemen medali (A4 portrait)"
-      >
-        <svg class="w-4 h-4 text-zinc-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4H7v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" /></svg>
-        <span>Cetak</span>
-      </button>
+      <div class="flex items-center gap-2">
+        <button
+          type="button"
+          onclick={loadSummaryData}
+          disabled={isLoading}
+          class="h-9 px-3 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 hover:text-white font-semibold text-xs rounded-xl border border-white/[0.1] transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          title="Muat ulang klasemen medali"
+        >
+          <svg class="w-3.5 h-3.5 text-zinc-400 {isLoading ? 'animate-spin' : ''}" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
+          <span>Muat ulang</span>
+        </button>
+        <button
+          type="button"
+          onclick={() => printWithOrientation("portrait", "8mm")}
+          class="h-9 px-3.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 hover:text-white font-semibold text-xs rounded-xl border border-white/[0.1] transition-colors flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+          title="Cetak klasemen medali (A4 portrait)"
+        >
+          <svg class="w-4 h-4 text-zinc-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4H7v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" /></svg>
+          <span>Cetak</span>
+        </button>
+      </div>
     </div>
 
   <!-- Medal tally -->
@@ -253,8 +299,8 @@
         Coba lagi
       </button>
     </div>
-  {:else if (summaryData?.total_gold ?? 0) === 0 && (summaryData?.total_silver ?? 0) === 0 && (summaryData?.total_bronze ?? 0) === 0}
-    <!-- Empty State: Zero Medals Awarded Yet -->
+  {:else if filterOnlyWithMedals && !hasAnyAwardedMedal}
+    <!-- Empty State: Zero Medals Awarded Yet (respects uncounted golds and "Hanya peraih medali" toggle) -->
     <div class="bg-[#181a20] border border-white/[0.08] rounded-2xl p-10 text-center text-zinc-400 my-auto max-w-lg mx-auto shadow-md">
       <div class="w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-center justify-center mx-auto mb-3">
         <svg class="w-7 h-7" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
@@ -415,8 +461,8 @@
                               2
                             </span>
                           {:else}
-                            <span class="w-6 h-6 rounded-lg bg-amber-700/20 text-amber-500 border border-amber-700/40 font-black font-mono text-xs flex items-center justify-center shadow-xs">
-                              3
+                            <span class="min-w-6 px-1 h-6 rounded-lg bg-amber-700/20 text-amber-500 border border-amber-700/40 font-black font-mono text-[11px] flex items-center justify-center shadow-xs">
+                              {formatMedalBadge(winner.juara)}
                             </span>
                           {/if}
                         </div>
@@ -436,9 +482,13 @@
 
                           <!-- STRICT DOMAIN RULE: Perguruan first, then Kontingen -->
                           <div class="text-xs text-zinc-400 truncate mt-1 select-text">
-                            <span class="text-zinc-200">{winner.utusan_nama}</span>
-                            <span class="text-zinc-600 mx-1" aria-hidden="true">·</span>
-                            <span>{winner.perguruan_nama}</span>
+                            {#if winner.perguruan_nama && winner.utusan_nama && winner.perguruan_nama !== winner.utusan_nama}
+                              <span class="text-zinc-200">{winner.perguruan_nama}</span>
+                              <span class="text-zinc-600 mx-1" aria-hidden="true">·</span>
+                              <span>{winner.utusan_nama}</span>
+                            {:else}
+                              <span class="text-zinc-200">{winner.perguruan_nama || winner.utusan_nama || "—"}</span>
+                            {/if}
                           </div>
 
                           <!-- Match Bracket Info -->

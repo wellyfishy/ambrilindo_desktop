@@ -181,7 +181,7 @@
         {#if !interactive || !clickable}
           <!-- paper: no screen status chips -->
         {:else if isEditMode}
-          <span class="text-[7.5px] font-black text-amber-300 bg-amber-500/20 border border-amber-500/40 px-1 py-0.2 rounded tracking-wide">
+          <span class="text-[7.5px] font-black text-amber-300 bg-amber-500/20 border border-amber-500/40 px-1 py-px rounded tracking-wide">
             EDIT
           </span>
         {:else if match.selesai}
@@ -190,7 +190,7 @@
           </span>
         {:else if liveSyncVersion >= 0 && isMatchLive(match.id, tatamis)}
           {@const liveTNum = getRunningTatamiForMatch(match.id, tatamis) || (tatamis?.find((t) => t.id === match.assigned_tatami_id || t.tatami_number === match.assigned_tatami_id)?.tatami_number ?? (match.assigned_tatami_id && match.assigned_tatami_id < 20 ? match.assigned_tatami_id : 1))}
-          <span class="text-[7.5px] font-black text-white bg-red-600 px-1 py-0.2 rounded tracking-wide animate-pulse shadow-xs">
+          <span class="text-[7.5px] font-black text-white bg-red-600 px-1 py-px rounded tracking-wide animate-pulse shadow-xs">
             LIVE T{liveTNum}
           </span>
         {/if}

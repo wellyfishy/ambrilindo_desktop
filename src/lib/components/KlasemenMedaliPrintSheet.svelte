@@ -165,11 +165,11 @@
                       <tr class="{k.rank === 1 ? 'bg-amber-50/70 font-bold' : (k.rank <= 3 ? 'bg-slate-50/70' : '')}">
                         <td class="px-2.5 py-1 text-center font-mono font-bold border-r border-slate-200">
                           {#if k.rank === 1}
-                            <span class="inline-block px-1.5 py-0.2 rounded bg-amber-500 text-slate-950 font-black text-[10px]">1</span>
+                            <span class="inline-block px-1.5 py-px rounded bg-amber-500 text-slate-950 font-black text-[10px]">1</span>
                           {:else if k.rank === 2}
-                            <span class="inline-block px-1.5 py-0.2 rounded bg-slate-300 text-slate-950 font-black text-[10px]">2</span>
+                            <span class="inline-block px-1.5 py-px rounded bg-slate-300 text-slate-950 font-black text-[10px]">2</span>
                           {:else if k.rank === 3}
-                            <span class="inline-block px-1.5 py-0.2 rounded bg-amber-700 text-white font-black text-[10px]">3</span>
+                            <span class="inline-block px-1.5 py-px rounded bg-amber-700 text-white font-black text-[10px]">3</span>
                           {:else}
                             <span class="font-bold text-slate-700">{k.rank}</span>
                           {/if}
@@ -316,11 +316,11 @@
                       <tr class="{p.rank === 1 ? 'bg-amber-50/70 font-bold' : (p.rank <= 3 ? 'bg-slate-50/70' : '')}">
                         <td class="px-2.5 py-1 text-center font-mono font-bold border-r border-slate-200">
                           {#if p.rank === 1}
-                            <span class="inline-block px-1.5 py-0.2 rounded bg-amber-500 text-slate-950 font-black text-[10px]">1</span>
+                            <span class="inline-block px-1.5 py-px rounded bg-amber-500 text-slate-950 font-black text-[10px]">1</span>
                           {:else if p.rank === 2}
-                            <span class="inline-block px-1.5 py-0.2 rounded bg-slate-300 text-slate-950 font-black text-[10px]">2</span>
+                            <span class="inline-block px-1.5 py-px rounded bg-slate-300 text-slate-950 font-black text-[10px]">2</span>
                           {:else if p.rank === 3}
-                            <span class="inline-block px-1.5 py-0.2 rounded bg-amber-700 text-white font-black text-[10px]">3</span>
+                            <span class="inline-block px-1.5 py-px rounded bg-amber-700 text-white font-black text-[10px]">3</span>
                           {:else}
                             <span class="font-bold text-slate-700">{p.rank}</span>
                           {/if}

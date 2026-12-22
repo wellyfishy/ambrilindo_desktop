@@ -214,7 +214,7 @@
           {selectedOption.label}
         </span>
         {#if selectedOption.badge}
-          <span class="text-[9.5px] font-mono px-1 py-0.2 rounded bg-white/[0.06] text-zinc-400 border border-white/[0.1] shrink-0">
+          <span class="text-[9.5px] font-mono px-1 py-px rounded bg-white/[0.06] text-zinc-400 border border-white/[0.1] shrink-0">
             {selectedOption.badge}
           </span>
         {/if}
@@ -324,7 +324,7 @@
 
               <div class="flex items-center space-x-1.5 shrink-0">
                 {#if opt.badge}
-                  <span class="text-[9px] font-mono font-bold px-1 py-0.2 rounded bg-white/[0.06] text-zinc-400 border border-white/[0.08]">
+                  <span class="text-[9px] font-mono font-bold px-1 py-px rounded bg-white/[0.06] text-zinc-400 border border-white/[0.08]">
                     {opt.badge}
                   </span>
                 {/if}

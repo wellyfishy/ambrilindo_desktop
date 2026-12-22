@@ -773,7 +773,7 @@ ${inlinedCss}
           <span class="text-xs font-black text-white tracking-tight uppercase truncate">
             {mode === "roster_bagan" ? `Roster Bagan${selectedGroup ? ` • ${groupTitle(selectedGroup)}` : ""}` : "Buku Hasil Turnamen"}
           </span>
-          <span class="text-[10px] font-mono px-1.5 py-0.2 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20">
+          <span class="text-[10px] font-mono px-1.5 py-px rounded bg-amber-500/10 text-amber-300 border border-amber-500/20">
             OFFICIAL
           </span>
         </div>

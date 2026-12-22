@@ -1261,7 +1261,7 @@ async fn qa_referchange_decides_bronze_of_main_bracket() {
     s.ok("generate_repechage_bracket", json!({ "mainBaganId": main_id })).await;
 
     let (rep_a, rep_b): (Option<i64>, Option<i64>) = sqlx::query_as(
-        "SELECT juara_3a_id, juara_3b_id FROM backend_bagan WHERE nomor_tanding_id = ? AND UPPER(nama_bagan) LIKE '%REFERCHANGE%'",
+        "SELECT juara_3a_id, juara_3b_id FROM backend_bagan WHERE nomor_tanding_id = ? AND (UPPER(nama_bagan) LIKE '%REFERCHANGE%' OR UPPER(nama_bagan) LIKE '%REPECHAGE%')",
     )
     .bind(nt)
     .fetch_one(&pool)

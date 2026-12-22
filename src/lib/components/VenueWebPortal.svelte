@@ -327,7 +327,7 @@
       <div>
         <div class="flex items-center space-x-2">
           <h1 class="text-sm sm:text-base font-black text-white tracking-wider uppercase">AMBRILINDO KARATE SYSTEM</h1>
-          <span class="px-1.5 py-0.2 rounded text-[10px] font-mono font-bold bg-white/[0.06] text-zinc-300 border border-white/[0.1]">
+          <span class="px-1.5 py-px rounded text-[10px] font-mono font-bold bg-white/[0.06] text-zinc-300 border border-white/[0.1]">
             v3.0
           </span>
         </div>

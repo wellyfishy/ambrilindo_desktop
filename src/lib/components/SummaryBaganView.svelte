@@ -1,6 +1,9 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { invoke } from "$lib/api_client";
-  import type { BaganDaysResult, SummaryBaganResult, SummaryBaganItem, SummaryBaganWinner } from "$lib/types";
+  import { subscribeBracketUpdates } from "$lib/liveSync";
+  import { isBobBaganName } from "$lib/bagan_helpers";
+  import type { BaganDaysResult, SummaryBaganResult, SummaryBaganItem } from "$lib/types";
   import { groupJuaraByDay } from "$lib/juaraDays";
   import { printWithOrientation } from "$lib/print_helper";
   import { resolveMediaLogos } from "$lib/media_helper";
@@ -27,12 +30,30 @@
   let filterType = $state<"all" | "kata" | "kumite">("all");
   let filterDivision = $state<"all" | "prestasi" | "festival" | "bob">("all");
   let filterStatus = $state<"all" | "completed" | "uncompleted">("all");
+  let filterDay = $state<string>("all");
 
   // Reactivity on eventId change
   $effect(() => {
     if (eventId) {
+      filterDay = "all";
       loadSummaryBagan();
     }
+  });
+
+  // Auto-refresh when any match result updates over LAN / local save
+  onMount(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const unsub = subscribeBracketUpdates(() => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        loadSummaryBagan();
+      }, 350);
+    });
+    return () => {
+      unsub();
+      if (timer) clearTimeout(timer);
+    };
   });
 
   async function loadSummaryBagan() {
@@ -70,7 +91,7 @@
   function getDivision(bagan: SummaryBaganItem): "festival" | "bob" | "prestasi" {
     const name = (bagan.nama_bagan || "").toUpperCase();
     if (name.includes("FESTIVAL")) return "festival";
-    if (name.includes("BOB") || name.includes("BEST OF THE BEST")) return "bob";
+    if (isBobBaganName(bagan.nama_bagan)) return "bob";
     return "prestasi";
   }
 
@@ -78,20 +99,33 @@
     return bagan.tipe_tanding === "1" || (bagan.nama_bagan || "").toUpperCase().includes("KATA");
   }
 
-  function getWinnerAffiliation(w?: SummaryBaganWinner): string {
-    if (!w) return "-";
-    if (w.perguruan_nama && w.utusan_nama) {
-      return `${w.perguruan_nama} • ${w.utusan_nama}`;
-    }
-    return w.perguruan_nama || w.utusan_nama || "-";
+  function formatMedalBadge(juara: string): string {
+    const j = (juara || "").toLowerCase();
+    if (j === "1") return "1";
+    if (j === "2") return "2";
+    if (j === "3a") return "3A";
+    if (j === "3b") return "3B";
+    return j.toUpperCase() || "3";
   }
+
+  /** Available day filter groups computed from all bagans in this event. */
+  let availableDayGroups = $derived.by(() => {
+    if (!summaryData?.bagans || !baganDays || (baganDays.days?.length ?? 0) === 0) return [];
+    return groupJuaraByDay(summaryData.bagans, baganDays).filter((g) => g.label);
+  });
 
   // Filtered bagans
   let filteredBagans = $derived.by(() => {
     if (!summaryData?.bagans) return [];
     const q = searchQuery.toLowerCase().trim();
 
-    return summaryData.bagans.filter((b) => {
+    let sourceBagans = summaryData.bagans;
+    if (filterDay !== "all" && availableDayGroups.length > 0) {
+      const targetGroup = availableDayGroups.find((g) => g.key === filterDay);
+      sourceBagans = targetGroup ? targetGroup.bagans : [];
+    }
+
+    return sourceBagans.filter((b) => {
       // 1. Division filter
       const div = getDivision(b);
       if (filterDivision === "prestasi" && div !== "prestasi") return false;
@@ -128,6 +162,7 @@
     filterType = "all";
     filterDivision = "all";
     filterStatus = "all";
+    filterDay = "all";
   }
 
   // Stat cards double as the status filter.
@@ -157,6 +192,16 @@
         <span class="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-white/[0.06] text-zinc-300 border border-white/[0.1] tabular-nums">{summaryData?.total_bagans ?? 0}</span>
       </div>
       <div class="flex items-center gap-2">
+        <button
+          type="button"
+          onclick={loadSummaryBagan}
+          disabled={isLoading}
+          class="h-9 px-3 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 hover:text-white font-semibold text-xs rounded-xl border border-white/[0.1] transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          title="Muat ulang daftar juara"
+        >
+          <svg class="w-3.5 h-3.5 text-zinc-400 {isLoading ? 'animate-spin' : ''}" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
+          <span>Muat ulang</span>
+        </button>
         {#if onOpenBobModal}
           <button
             type="button"
@@ -230,9 +275,24 @@
         </svg>
       </div>
 
+      <!-- Day Filter (when Jadwal days exist) -->
+      {#if availableDayGroups.length > 0}
+        <select
+          bind:value={filterDay}
+          aria-label="Filter hari pertandingan"
+          class="h-9 bg-[#181a20] border border-white/[0.1] hover:border-white/20 rounded-xl px-3 text-sm text-zinc-200 focus:outline-none focus:border-white transition-colors cursor-pointer"
+        >
+          <option value="all">Semua hari</option>
+          {#each availableDayGroups as dg (dg.key)}
+            <option value={dg.key}>{dg.label} ({dg.bagans.length})</option>
+          {/each}
+        </select>
+      {/if}
+
       <!-- Division Filter (Prestasi / Festival / BOB) -->
       <select
         bind:value={filterDivision}
+        aria-label="Filter divisi"
         class="h-9 bg-[#181a20] border border-white/[0.1] hover:border-white/20 rounded-xl px-3 text-sm text-zinc-200 focus:outline-none focus:border-white transition-colors cursor-pointer"
       >
         <option value="all">Semua divisi</option>
@@ -244,6 +304,7 @@
       <!-- Type Filter (Kata / Kumite) -->
       <select
         bind:value={filterType}
+        aria-label="Filter disiplin"
         class="h-9 bg-[#181a20] border border-white/[0.1] hover:border-white/20 rounded-xl px-3 text-sm text-zinc-200 focus:outline-none focus:border-white transition-colors cursor-pointer"
       >
         <option value="all">Kata dan kumite</option>
@@ -252,7 +313,7 @@
       </select>
 
       <!-- Clear Filter Button (if filtered) -->
-      {#if searchQuery || filterType !== "all" || filterDivision !== "all" || filterStatus !== "all"}
+      {#if searchQuery || filterType !== "all" || filterDivision !== "all" || filterStatus !== "all" || filterDay !== "all"}
         <button
           type="button"
           onclick={resetFilters}
@@ -318,8 +379,8 @@
     {:else}
       {#each groupJuaraByDay(filteredBagans, baganDays) as group, gi (group.key)}
       {#if group.label}
-        <!-- Day header -->
-        <div class="flex items-center gap-3 {gi > 0 ? 'mt-6' : ''} mb-3">
+        <!-- Sticky Day header -->
+        <div class="sticky top-0 z-10 bg-[#14161b]/95 backdrop-blur-xs py-2 flex items-center gap-3 {gi > 0 ? 'mt-5' : ''} mb-2">
           <h3 class="text-sm font-bold text-white">{group.label}</h3>
           <span class="flex-1 border-t border-white/[0.08]"></span>
           <span class="text-xs text-zinc-500">{group.bagans.length} kelas</span>
@@ -362,27 +423,24 @@
                   <div class="flex items-center justify-between p-1.5 sm:px-2 rounded-lg bg-white/[0.02] border border-white/[0.04] hover:bg-white/[0.05] transition-colors gap-2">
                     <!-- Left: Medal Badge + Logo + Athlete Name -->
                     <div class="flex items-center space-x-2 min-w-0">
-                      <!-- Medal Position Badge -->
+                      <!-- Medal Position Badge (1, 2, 3A, 3B) -->
                       {#if winner.juara === "1"}
-                        <div class="w-8 h-6 rounded bg-amber-400/20 text-amber-300 border border-amber-400/40 font-mono font-black text-xs flex items-center justify-center space-x-0.5 shrink-0 shadow-xs">
-                          <svg class="w-3 h-3 text-amber-400" fill="currentColor" viewBox="0 0 24 24">
+                        <div class="min-w-8 px-1.5 h-6 rounded bg-amber-400/20 text-amber-300 border border-amber-400/40 font-mono font-black text-xs flex items-center justify-center space-x-0.5 shrink-0 shadow-xs">
+                          <svg class="w-3 h-3 text-amber-400 shrink-0" fill="currentColor" viewBox="0 0 24 24">
                             <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
                           </svg>
-                          <span>1.</span>
+                          <span>1</span>
                         </div>
                       {:else if winner.juara === "2"}
-                        <div class="w-8 h-6 rounded bg-slate-300/15 text-slate-200 border border-slate-300/30 font-mono font-black text-xs flex items-center justify-center space-x-0.5 shrink-0 shadow-xs">
-                          <svg class="w-3 h-3 text-slate-300" fill="currentColor" viewBox="0 0 24 24">
+                        <div class="min-w-8 px-1.5 h-6 rounded bg-slate-300/15 text-slate-200 border border-slate-300/30 font-mono font-black text-xs flex items-center justify-center space-x-0.5 shrink-0 shadow-xs">
+                          <svg class="w-3 h-3 text-slate-300 shrink-0" fill="currentColor" viewBox="0 0 24 24">
                             <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
                           </svg>
-                          <span>2.</span>
+                          <span>2</span>
                         </div>
                       {:else}
-                        <div class="w-8 h-6 rounded bg-amber-700/20 text-amber-500 border border-amber-700/40 font-mono font-black text-xs flex items-center justify-center space-x-0.5 shrink-0 shadow-xs">
-                          <svg class="w-3 h-3 text-amber-500" fill="currentColor" viewBox="0 0 24 24">
-                            <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
-                          </svg>
-                          <span>3.</span>
+                        <div class="min-w-8 px-1.5 h-6 rounded bg-amber-700/20 text-amber-500 border border-amber-700/40 font-mono font-black text-[11px] flex items-center justify-center shrink-0 shadow-xs">
+                          <span>{formatMedalBadge(winner.juara)}</span>
                         </div>
                       {/if}
 
@@ -414,10 +472,12 @@
                       </div>
                     </div>
 
-                    <!-- Right: Affiliation (STRICT: Perguruan first, then Kontingen) -->
+                    <!-- Right: Affiliation (STRICT: Perguruan first, then Kontingen — matching print sheets) -->
                     <div class="shrink-0 text-right min-w-[140px] max-w-[220px]">
-                      <span class="text-xs text-zinc-200 truncate block select-text" title="{winner.utusan_nama} · {winner.perguruan_nama}">{winner.utusan_nama || "—"}</span>
-                      <span class="text-[11px] text-zinc-500 truncate block select-text">{winner.perguruan_nama || ""}</span>
+                      <span class="text-xs text-zinc-200 truncate block select-text" title="{[winner.perguruan_nama, winner.utusan_nama].filter(Boolean).join(' · ')}">{winner.perguruan_nama || winner.utusan_nama || "—"}</span>
+                      {#if winner.perguruan_nama && winner.utusan_nama && winner.perguruan_nama !== winner.utusan_nama}
+                        <span class="text-[11px] text-zinc-500 truncate block select-text">{winner.utusan_nama}</span>
+                      {/if}
                     </div>
                   </div>
                 {/each}

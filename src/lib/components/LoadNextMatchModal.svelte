@@ -12,6 +12,11 @@
     type DayFilterValue,
     type TatamiFilterValue,
   } from "$lib/baganFilter";
+  import {
+    buildOtherBaganScanCandidates,
+    isBaganCompleted,
+    sortOtherBagansByTatamiOrder,
+  } from "$lib/loadNextMatchHelpers";
   import type { BaganItem, BracketGroup, DetailBaganItem } from "$lib/types";
 
   export interface ProjectedWinnerAthlete {
@@ -51,6 +56,8 @@
     isCurrentSavedFinished: boolean;
     /** True when current match is a Kumite Beregu (team match) not yet finalized via Selesaikan Beregu. */
     isTeamUnfinished?: boolean;
+    /** True when the current non-team match is completely untouched (0-0, no timer/penalties/winner). */
+    isCurrentUntouched?: boolean;
     /** Current match summary for the unfinished warning banner. */
     currentSummary?: {
       akaName: string;
@@ -78,6 +85,7 @@
     hostUrl = "",
     isCurrentSavedFinished,
     isTeamUnfinished = false,
+    isCurrentUntouched = false,
     currentSummary = undefined,
     projectedWinner = null,
     isSubmitting = false,
@@ -317,7 +325,7 @@
           (b.kode || "").toLowerCase().includes(q)
       );
     }
-    return list;
+    return sortOtherBagansByTatamiOrder(list, tatamiBaganOrder, currentBaganId);
   });
 
   async function resolveLogosFor(m: DetailBaganItem | null | undefined) {
@@ -362,11 +370,20 @@
   let canSaveCurrent = $derived(
     isCurrentSavedFinished || (!isTeamUnfinished && !!currentSummary?.detectedWinnerSide)
   );
+  let canSwitchWithoutSave = $derived(
+    !isCurrentSavedFinished && !canSaveCurrent && isCurrentUntouched && !isTeamUnfinished
+  );
   let canConfirm = $derived(!!selected && !isSubmitting && canSaveCurrent);
+  let canConfirmWithoutSave = $derived(!!selected && !isSubmitting && canSwitchWithoutSave);
 
   async function handleConfirmClick() {
     if (!selected || !canConfirm) return;
     await onConfirm(selected.match.id, selected.baganId, !isCurrentSavedFinished);
+  }
+
+  async function handleSwitchWithoutSaveClick() {
+    if (!selected || !canConfirmWithoutSave) return;
+    await onConfirm(selected.match.id, selected.baganId, false);
   }
 
   function handleKeydown(e: KeyboardEvent) {
@@ -433,49 +450,24 @@
           fromOtherBagan: false,
         });
       } else if (allBagans.length > 1) {
-        // 2. If winner advances to a Final bagan (pool -> final), check that bagan FIRST!
-        const byId = new Map(allBagans.map((b) => [b.id, b]));
-        const candidates: BaganItem[] = [];
-        const added = new Set<number>([currentBaganId]);
+        // 2. Auto-switch to "Bagan Lain" when the current bagan has no remaining playable bouts.
+        activeTab = "other";
 
-        if (projectionTarget && projectionTarget.baganId !== currentBaganId) {
-          const finalB = byId.get(projectionTarget.baganId);
-          if (finalB && !isBaganLocked(finalB)) {
-            added.add(finalB.id);
-            candidates.push(finalB);
-          }
-        }
-
-        const curPos = orderedIds.indexOf(currentBaganId);
-        const tatamiOrder =
-          curPos >= 0
-            ? [...orderedIds.slice(curPos + 1), ...orderedIds.slice(0, curPos)]
-            : orderedIds;
-        for (const id of tatamiOrder) {
-          const b = byId.get(id);
-          if (b && !added.has(b.id) && !isBaganLocked(b)) {
-            added.add(b.id);
-            candidates.push(b);
-          }
-        }
-
-        const curAllIdx = allBagans.findIndex((b) => b.id === currentBaganId);
-        const fallbackOrder =
-          curAllIdx >= 0
-            ? [...allBagans.slice(curAllIdx + 1), ...allBagans.slice(0, curAllIdx)]
-            : allBagans;
-        for (const b of fallbackOrder) {
-          if (!added.has(b.id) && !isBaganLocked(b)) {
-            added.add(b.id);
-            candidates.push(b);
-          }
-        }
+        // Skip already-completed bagans when scanning candidates (keeping projected Final target first).
+        const candidates = buildOtherBaganScanCandidates(
+          allBagans,
+          orderedIds,
+          currentBaganId,
+          projectionTarget?.baganId ?? null,
+          isBaganLocked
+        );
 
         for (const cand of candidates.slice(0, 6)) {
           const rawRows = await loadBaganDetail(cand.id);
           const projectedRows = applyProjection(cand.id, rawRows);
           const nextBout = projectedRows.find((m) => isPlayableBout(m, projectedRows) && !m.selesai);
           if (nextBout) {
+            expandedBaganId = cand.id;
             selectCandidate({
               match: nextBout,
               baganId: cand.id,
@@ -500,11 +492,15 @@
 
 <div
   class="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs select-none font-sans"
-  role="dialog"
-  aria-modal="true"
-  aria-label="Load Next Match"
+  role="presentation"
+  onmousedown={(e) => { if (e.target === e.currentTarget && !isSubmitting) onClose(); }}
 >
-  <div class="bg-[#181a20] border border-white/10 rounded-2xl w-full max-w-2xl max-h-[88vh] flex flex-col shadow-2xl overflow-hidden">
+  <div
+    class="bg-[#181a20] border border-white/10 rounded-2xl w-full max-w-2xl max-h-[88vh] flex flex-col shadow-2xl overflow-hidden"
+    role="dialog"
+    aria-modal="true"
+    aria-label="Load Next Match"
+  >
     <!-- Header -->
     <div class="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
       <div class="flex items-center gap-2.5 min-w-0">
@@ -526,16 +522,18 @@
 
     <!-- Unfinished Match Warning Banner -->
     {#if !isCurrentSavedFinished}
-      <div class="px-5 py-3 border-b shrink-0 {canSaveCurrent ? 'bg-amber-500/10 border-amber-500/25' : 'bg-rose-500/10 border-rose-500/25'}">
+      <div class="px-5 py-3 border-b shrink-0 {canSaveCurrent ? 'bg-amber-500/10 border-amber-500/25' : canSwitchWithoutSave ? 'bg-sky-500/10 border-sky-500/25' : 'bg-rose-500/10 border-rose-500/25'}">
         <div class="flex items-start gap-2.5">
-          <svg class="w-4 h-4 mt-0.5 shrink-0 {canSaveCurrent ? 'text-amber-400' : 'text-rose-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+          <svg class="w-4 h-4 mt-0.5 shrink-0 {canSaveCurrent ? 'text-amber-400' : canSwitchWithoutSave ? 'text-sky-400' : 'text-rose-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
             <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
           </svg>
-          <div class="text-xs leading-relaxed {canSaveCurrent ? 'text-amber-200' : 'text-rose-200'}">
+          <div class="text-xs leading-relaxed {canSaveCurrent ? 'text-amber-200' : canSwitchWithoutSave ? 'text-sky-200' : 'text-rose-200'}">
             {#if isTeamUnfinished}
               <strong>Pertandingan beregu belum selesai</strong> (skor tim <span class="font-mono font-bold text-white">{currentSummary?.teamScoreText || "0 – 0"}</span>). Selesaikan dulu lewat tombol <strong>Selesaikan Beregu</strong> sebelum memuat partai berikutnya.
             {:else if canSaveCurrent}
               <strong>Partai saat ini belum disimpan</strong> ({currentSummary?.akaName} vs {currentSummary?.aoName} · skor <span class="font-mono font-bold text-white">{currentSummary?.scoreText}</span>, pemenang <strong class="text-white">{currentSummary?.detectedWinnerSide === "1" ? "AKA" : currentSummary?.detectedWinnerSide === "2" ? "AO" : "SERI"}</strong>). Hasil akan disimpan otomatis saat Anda klik <strong>Simpan &amp; Load Next Match</strong>.
+            {:else if canSwitchWithoutSave}
+              <strong>Partai saat ini belum dimulai</strong> ({currentSummary?.akaName} vs {currentSummary?.aoName} · skor masih <span class="font-mono font-bold text-white">0 – 0</span>). Anda bisa langsung memilih partai lain lewat tombol <strong>Pindah Tanpa Simpan</strong>.
             {:else}
               <strong>Partai saat ini belum selesai</strong> ({currentSummary?.akaName} vs {currentSummary?.aoName} · belum ada pemenang). Tentukan pemenang terlebih dahulu sebelum menyimpan &amp; memuat partai berikutnya.
             {/if}
@@ -781,7 +779,7 @@
                         ? 'bg-white text-black'
                         : 'text-zinc-400 hover:text-white'}"
                     >
-                      All Days
+                      Semua Hari
                     </button>
                     {#each dayOptions as d (d.dayId)}
                       <button
@@ -810,7 +808,7 @@
                         ? 'bg-white text-black'
                         : 'text-zinc-400 hover:text-white'}"
                     >
-                      All Tatami
+                      Semua Tatami
                     </button>
                     {#each tatamiOptions as t (t.tatamiNumber)}
                       <button
@@ -876,6 +874,9 @@
                     {#if locked}
                       <span class="text-amber-400">Lisensi</span>
                     {:else}
+                      {#if isBaganCompleted(b)}
+                        <span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">Selesai</span>
+                      {/if}
                       <span>{expanded ? "▲" : "▼"}</span>
                     {/if}
                   </div>
@@ -940,7 +941,7 @@
       </div>
     {/if}
 
-    <!-- Footer: ONLY Batal & Simpan & Load Next Match (or Load Next Match if already saved) -->
+    <!-- Footer: Batal & Simpan & Load Next Match (or Pindah Tanpa Simpan on untouched 0-0 bouts) -->
     <div class="px-5 py-3.5 bg-[#111215] border-t border-white/[0.08] flex items-center justify-end gap-2 shrink-0">
       <button
         type="button"
@@ -950,30 +951,45 @@
       >
         Batal
       </button>
-      <button
-        type="button"
-        onclick={handleConfirmClick}
-        disabled={!canConfirm}
-        title={!canSaveCurrent
-          ? isTeamUnfinished
-            ? "Selesaikan pertandingan beregu terlebih dahulu"
-            : "Tentukan pemenang partai saat ini terlebih dahulu"
-          : !selected
-          ? "Pilih partai berikutnya terlebih dahulu"
-          : ""}
-        class="h-9 px-4 font-bold text-xs rounded-xl shadow-md transition active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer {isCurrentSavedFinished
-          ? 'bg-white hover:bg-zinc-200 text-black'
-          : 'bg-emerald-600 hover:bg-emerald-500 text-white'}"
-      >
-        {#if isSubmitting}
-          <span>{isCurrentSavedFinished ? "Memuat..." : "Menyimpan & Memuat..."}</span>
-        {:else}
-          <span>{isCurrentSavedFinished ? "Load Next Match" : "Simpan & Load Next Match"}</span>
+      {#if canSwitchWithoutSave}
+        <button
+          type="button"
+          onclick={handleSwitchWithoutSaveClick}
+          disabled={!canConfirmWithoutSave}
+          title={!selected ? "Pilih partai berikutnya terlebih dahulu" : "Pindah langsung ke partai yang dipilih tanpa menyimpan partai kosong ini"}
+          class="h-9 px-4 bg-white hover:bg-zinc-200 text-black font-bold text-xs rounded-xl shadow-md transition active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer"
+        >
+          <span>{isSubmitting ? "Memuat..." : "Pindah Tanpa Simpan"}</span>
           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.4">
             <path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6" />
           </svg>
-        {/if}
-      </button>
+        </button>
+      {:else}
+        <button
+          type="button"
+          onclick={handleConfirmClick}
+          disabled={!canConfirm}
+          title={!canSaveCurrent
+            ? isTeamUnfinished
+              ? "Selesaikan pertandingan beregu terlebih dahulu"
+              : "Tentukan pemenang partai saat ini terlebih dahulu"
+            : !selected
+            ? "Pilih partai berikutnya terlebih dahulu"
+            : ""}
+          class="h-9 px-4 font-bold text-xs rounded-xl shadow-md transition active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer {isCurrentSavedFinished
+            ? 'bg-white hover:bg-zinc-200 text-black'
+            : 'bg-emerald-600 hover:bg-emerald-500 text-white'}"
+        >
+          {#if isSubmitting}
+            <span>{isCurrentSavedFinished ? "Memuat..." : "Menyimpan & Memuat..."}</span>
+          {:else}
+            <span>{isCurrentSavedFinished ? "Load Next Match" : "Simpan & Load Next Match"}</span>
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.4">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6" />
+            </svg>
+          {/if}
+        </button>
+      {/if}
     </div>
   </div>
 </div>

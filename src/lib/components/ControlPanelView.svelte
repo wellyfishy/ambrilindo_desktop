@@ -2424,6 +2424,17 @@
     return isMatchFinished && !isTimerRunning;
   });
 
+  let isCurrentMatchUntouched = $derived.by(() => {
+    if (isCurrentMatchFinishedForNext || teamMatchInfo?.is_team_match) return false;
+    if (isTimerRunning) return false;
+    if (matchWinner || detectedScreenWinner) return false;
+    if (akaScore > 0 || aoScore > 0 || akaSenshu || aoSenshu) return false;
+    if (hasJudgeInput || !!manualFlags) return false;
+    if (Object.values(akaPenalties).some(Boolean) || Object.values(aoPenalties).some(Boolean)) return false;
+    if (timerMs !== selectedPresetSeconds * 1000) return false;
+    return true;
+  });
+
   function detectEffectiveWinner(): string {
     let effectiveWinner = matchWinner || "";
     if (!effectiveWinner) {
@@ -3194,17 +3205,22 @@
 <!-- Shared by the kata and kumite timer rows -->
 {#snippet timerPresetSelect()}
   <!-- Time preset; remembered per discipline for the next match -->
-  <select
-    value={String(selectedPresetSeconds)}
-    onchange={(e) => selectTimerPreset(Number(e.currentTarget.value))}
-    class="h-9 px-2 bg-[#111216] border border-white/10 hover:border-white/20 text-zinc-200 text-xs font-mono font-bold rounded-lg outline-none cursor-pointer focus:border-[#5865f2]"
-    title="Preset waktu (diingat untuk partai berikutnya)"
-    aria-label="Preset waktu"
-  >
-    {#each TIMER_PRESETS.includes(selectedPresetSeconds) ? TIMER_PRESETS : [...TIMER_PRESETS, selectedPresetSeconds].sort((a, b) => a - b) as preset}
-      <option value={String(preset)} class="bg-[#181a20]">{formatPresetLabel(preset)}</option>
-    {/each}
-  </select>
+  <div class="relative inline-flex items-center">
+    <select
+      value={String(selectedPresetSeconds)}
+      onchange={(e) => selectTimerPreset(Number(e.currentTarget.value))}
+      class="h-9 pl-2.5 pr-6 py-0 bg-[#111216] border border-white/10 hover:border-white/20 text-zinc-200 text-xs font-mono font-bold leading-none rounded-lg outline-none cursor-pointer focus:border-[#5865f2] appearance-none"
+      title="Preset waktu (diingat untuk partai berikutnya)"
+      aria-label="Preset waktu"
+    >
+      {#each TIMER_PRESETS.includes(selectedPresetSeconds) ? TIMER_PRESETS : [...TIMER_PRESETS, selectedPresetSeconds].sort((a, b) => a - b) as preset}
+        <option value={String(preset)} class="bg-[#181a20]">{formatPresetLabel(preset)}</option>
+      {/each}
+    </select>
+    <svg class="w-3 h-3 text-zinc-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M19 9l-7 7-7-7" />
+    </svg>
+  </div>
 {/snippet}
 
 {#snippet timerSettingsButton()}
@@ -3941,17 +3957,22 @@
 
                   <!-- Bendera Selection for AKA (Ambrilindo Local standard) -->
                   <td class="py-2.5 px-2 text-center">
-                    <select
-                      value={akaBendera}
-                      onchange={(e) => handleAkaBenderaChange(e.currentTarget.value)}
-                      class="w-16 h-11 bg-[#111216] border-2 border-red-500/70 text-red-200 font-mono font-black text-xl text-center rounded-lg outline-none cursor-pointer focus:border-red-400 focus:ring-2 focus:ring-red-500/30 transition mx-auto block shadow-inner"
-                      title="Pilih jumlah bendera Sudut Merah (AKA)"
-                    >
-                      <option value="-" class="bg-[#181a20] text-zinc-400">-</option>
-                      {#each [0, ...judgeIdx.map((i) => i + 1)] as n (n)}
-                        <option value={String(n)} class="bg-[#181a20] text-white">{n}</option>
-                      {/each}
-                    </select>
+                    <div class="relative inline-flex items-center mx-auto">
+                      <select
+                        value={akaBendera}
+                        onchange={(e) => handleAkaBenderaChange(e.currentTarget.value)}
+                        class="w-16 h-11 pl-2 pr-5 bg-[#111216] border-2 border-red-500/70 text-red-200 font-mono font-black text-xl leading-none text-center rounded-lg outline-none cursor-pointer focus:border-red-400 focus:ring-2 focus:ring-red-500/30 transition shadow-inner appearance-none"
+                        title="Pilih jumlah bendera Sudut Merah (AKA)"
+                      >
+                        <option value="-" class="bg-[#181a20] text-zinc-400">-</option>
+                        {#each [0, ...judgeIdx.map((i) => i + 1)] as n (n)}
+                          <option value={String(n)} class="bg-[#181a20] text-white">{n}</option>
+                        {/each}
+                      </select>
+                      <svg class="w-3.5 h-3.5 text-red-300/75 pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M19 9l-7 7-7-7" />
+                      </svg>
+                    </div>
                   </td>
 
                   <!-- Total Points for AKA -->
@@ -5009,6 +5030,7 @@
     {hostUrl}
     isCurrentSavedFinished={isCurrentMatchFinishedForNext}
     isTeamUnfinished={!!teamMatchInfo?.is_team_match && !isCurrentMatchFinishedForNext}
+    isCurrentUntouched={isCurrentMatchUntouched}
     currentSummary={{
       akaName: match.atlet1_nama || "AKA",
       aoName: match.atlet2_nama || "AO",

@@ -178,6 +178,18 @@
     }
   }
 
+  function openCategoryBagan(categoryId: number, categoryName: string) {
+    const ofCategory = bagans.filter((b) => b.nomor_tanding_id === categoryId);
+    if (ofCategory.length === 0) {
+      showToast(`Nomor tanding "${categoryName}" belum memiliki bagan (belum di-drawing).`);
+      return;
+    }
+    const nonRepechage = ofCategory.filter((b) => !/REFERCHANGE|REPECHAGE/i.test(b.nama_bagan || ""));
+    const pool = nonRepechage.length > 0 ? nonRepechage : ofCategory;
+    const target = pool.find((b) => b.pool === 0) ?? pool[0];
+    guardedNavigate(() => openBaganById(target.id, target.nama_bagan || categoryName));
+  }
+
   async function handleDrawingFestivalComplete(opts?: { focusCategoryId?: number }) {
     drawingFestivalModal = false;
     if (selectedEventId) {
@@ -1015,6 +1027,7 @@
             eventName={activeEvent?.nama_event || ""}
             hostAddress={hostUrl}
             onShowToast={showToast}
+            onOpenCategoryBagan={openCategoryBagan}
           />
         {:else if activeChannel.type === "festival"}
           <!-- Festival Roster Maker View -->

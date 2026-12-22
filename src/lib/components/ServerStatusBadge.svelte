@@ -356,7 +356,7 @@
                         <div class="font-mono text-xs font-bold text-white flex items-center gap-1.5">
                           <span>{item.ip}</span>
                           {#if item.is_default}
-                            <span class="px-1.5 py-0.2 rounded text-[9px] font-sans font-bold bg-emerald-500/20 text-emerald-300">
+                            <span class="px-1.5 py-px rounded text-[9px] font-sans font-bold bg-emerald-500/20 text-emerald-300">
                               Default
                             </span>
                           {/if}

@@ -7,7 +7,7 @@
   import { page } from "$app/state";
   import { listen, emit } from "@tauri-apps/api/event";
   import { playFinishSound, unlockAudio } from "$lib/sounds";
-  import { isHostUi, getHostBaseUrl, setConnectionConfig } from "$lib/api_client";
+  import { isHostUi, getHostBaseUrl, setConnectionConfig, venueFetch } from "$lib/api_client";
   import { connectTatamiSocket, type TatamiSocket } from "$lib/liveSync";
   import ScoreboardDisplay from "$lib/components/ScoreboardDisplay.svelte";
   import PortalExitButton from "$lib/components/PortalExitButton.svelte";
@@ -50,7 +50,7 @@
     }
 
     // Initial HTTP fetch so a freshly opened board shows an ongoing match immediately
-    fetch(`${getHostBaseUrl()}/api/tatami/${tatamiNumber}/live-state?_t=${Date.now()}`, { cache: "no-store" })
+    venueFetch(`${getHostBaseUrl()}/api/tatami/${tatamiNumber}/live-state?_t=${Date.now()}`, { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
       .then((json) => {
         if (!destroyed && !hasLiveState && json?.data) {
