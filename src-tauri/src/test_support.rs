@@ -255,14 +255,16 @@ impl WebServer {
         stdout
     }
 
+    /// uvicorn with one worker, like the web's Dockerfile: `manage.py runserver` is WSGI (daphne
+    /// is not installed as an app any more) and never sends anything on the SSE streams.
     fn spawn_server(&mut self) {
-        let log = std::fs::File::create(self.dir.join("runserver.log")).expect("log file");
+        let log = std::fs::File::create(self.dir.join("server.log")).expect("log file");
         let child = self
-            .command(&["manage.py", "runserver", &format!("127.0.0.1:{}", self.port), "--noreload"])
+            .command(&["-m", "uvicorn", "ambrilindo_web.asgi:application", "--host", "127.0.0.1", "--port", &self.port.to_string()])
             .stdout(log.try_clone().unwrap())
             .stderr(log)
             .spawn()
-            .expect("start web runserver");
+            .expect("start web server");
         self.child = Some(child);
     }
 
@@ -282,7 +284,7 @@ impl WebServer {
     }
 
     pub fn log(&self) -> String {
-        std::fs::read_to_string(self.dir.join("runserver.log")).unwrap_or_default()
+        std::fs::read_to_string(self.dir.join("server.log")).unwrap_or_default()
     }
 
     /// Stops the web (to test the desktop while the web is unreachable).
@@ -399,6 +401,7 @@ fn web_env(c: &mut std::process::Command, db: &Path) {
         .env("SYNC_ALLOW_LEGACY_TOKEN", "true")
         .env("USE_S3", "false")
         .env("FONNTE_SEND_MESSAGES", "false")
+        .env("RESEND_API_KEY", "")
         .env("PYTHONUNBUFFERED", "1")
         .env("PYTHONIOENCODING", "utf-8")
         .env_remove("REDIS_URL");

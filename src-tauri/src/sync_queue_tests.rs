@@ -193,6 +193,112 @@ async fn row_saved_during_a_pass_is_sent_despite_another_held_event() {
     test_auth::set(None);
 }
 
+/// Starts a pass over a slow row with three rows waiting behind it, and returns once the slow
+/// row is being sent: (the pass, the waiting row ids, what the web received).
+async fn busy_pass(
+    pool: &SqlitePool,
+    path: &std::path::PathBuf,
+    event: i64,
+) -> (tokio::task::JoinHandle<Result<(usize, usize), String>>, Vec<i64>, Arc<Mutex<Vec<String>>>) {
+    let (web, seen) = fake_web().await;
+    SyncService::set_sync_config(Some(path), "custom", Some(web)).unwrap();
+    let slow = enqueue(pool, event, "api/result/", r#"{"k":"SLOW"}"#).await;
+    let mut waiting = Vec::new();
+    for k in ["w1", "w2", "w3"] {
+        waiting.push(enqueue(pool, event, "api/result/", &format!(r#"{{"k":"{k}"}}"#)).await);
+    }
+    let pass = {
+        let (pool, path) = (pool.clone(), path.clone());
+        tokio::spawn(async move { SyncService::process_sync_queue(&pool, Some(&path)).await })
+    };
+    for _ in 0..100 {
+        if status_of(pool, slow).await == "processing" {
+            return (pass, waiting, seen);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    panic!("the pass never started sending");
+}
+
+/// The server is changed while a pass is running: the rows still waiting go to the new server.
+/// Sent to the old one they would be marked synced and never reach the new one.
+#[tokio::test]
+async fn server_changed_during_a_pass_applies_to_the_waiting_rows() {
+    let _g = LOCK.lock().await;
+    let Some(t) = crate::test_support::real_db_copy().await else { return };
+    let pool = t.db.get_pool_cloned().unwrap();
+    test_auth::set(Some(test_auth::Mode::Legacy("test".into())));
+    let (a, _) = two_events(&pool).await;
+    let (pass, waiting, old_seen) = busy_pass(&pool, &t.path, a).await;
+
+    let (new_web, new_seen) = fake_web().await;
+    SyncService::set_sync_config(Some(&t.path), "custom", Some(new_web)).unwrap();
+    pass.await.unwrap().unwrap();
+
+    assert_eq!(old_seen.lock().unwrap().len(), 1, "the old server gets only the row already on its way");
+    let got = new_seen.lock().unwrap().clone();
+    assert!(got.len() == 3 && ["w1", "w2", "w3"].iter().zip(&got).all(|(k, b)| b.contains(k)), "the new server gets the rest, in order: {got:?}");
+    for id in waiting {
+        assert_eq!(status_of(&pool, id).await, "synced");
+    }
+    test_auth::set(None);
+}
+
+/// "Kirim otomatis" switched off while a pass is running: the waiting rows stay queued.
+/// "Kirim sekarang" pressed while that pass is still busy sends them all the same.
+#[tokio::test]
+async fn auto_send_off_stops_a_running_pass() {
+    let _g = LOCK.lock().await;
+    let Some(t) = crate::test_support::real_db_copy().await else { return };
+    let pool = t.db.get_pool_cloned().unwrap();
+    test_auth::set(Some(test_auth::Mode::Legacy("test".into())));
+    let (a, _) = two_events(&pool).await;
+
+    let (pass, waiting, seen) = busy_pass(&pool, &t.path, a).await;
+    SyncService::set_auto_send(Some(&t.path), false).unwrap();
+    pass.await.unwrap().unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 1, "nothing more is sent once the switch is off");
+    for id in &waiting {
+        assert_eq!(status_of(&pool, *id).await, "pending");
+    }
+    SyncService::send_now(&pool, Some(&t.path)).await.unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 4, "Kirim sekarang sends them with the switch off");
+
+    SyncService::set_auto_send(Some(&t.path), true).unwrap();
+    let (pass, waiting, seen) = busy_pass(&pool, &t.path, a).await;
+    SyncService::set_auto_send(Some(&t.path), false).unwrap();
+    SyncService::send_now(&pool, Some(&t.path)).await.unwrap(); // the pass is busy: it takes this over
+    pass.await.unwrap().unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 4, "Kirim sekarang is not lost to the running pass");
+    for id in &waiting {
+        assert_eq!(status_of(&pool, *id).await, "synced");
+    }
+
+    // That one "Kirim sekarang" does not switch automatic sending back on.
+    let later = enqueue(&pool, a, "api/result/", r#"{"k":"later"}"#).await;
+    SyncService::process_sync_queue(&pool, Some(&t.path)).await.unwrap();
+    assert_eq!(status_of(&pool, later).await, "pending");
+    test_auth::set(None);
+}
+
+/// The license goes away while a pass is running: the waiting rows are not sent with the old one.
+#[tokio::test]
+async fn credentials_removed_during_a_pass_stop_it() {
+    let _g = LOCK.lock().await;
+    let Some(t) = crate::test_support::real_db_copy().await else { return };
+    let pool = t.db.get_pool_cloned().unwrap();
+    test_auth::set(Some(test_auth::Mode::Legacy("test".into())));
+    let (a, _) = two_events(&pool).await;
+    let (pass, waiting, seen) = busy_pass(&pool, &t.path, a).await;
+    test_auth::set(Some(test_auth::Mode::None));
+    pass.await.unwrap().unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    for id in waiting {
+        assert_eq!(status_of(&pool, id).await, "pending");
+    }
+    test_auth::set(None);
+}
+
 #[tokio::test]
 async fn force_sync_supersedes_old_rows_but_keeps_latest_tatami_status() {
     let _g = LOCK.lock().await;
@@ -290,4 +396,73 @@ async fn generated_referchange_is_queued_for_the_web() {
     let res = s.ok("generate_repechage_bracket", json!({ "mainBaganId": main_id })).await;
     assert_eq!(push_rows().await.len(), n, "live sync off: nothing queued");
     assert!(res.to_string().contains("manual"), "operator told to send by hand: {res}");
+}
+
+/// The notes of what live sync missed live in the DB file, and a push clears only what was
+/// noted before it started.
+#[tokio::test]
+async fn unsent_notes_survive_a_restart_and_a_push_in_progress() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _g = LOCK.lock().await;
+    let Some(t) = crate::test_support::real_db_copy().await else { return };
+    let pool = t.db.get_pool_cloned().unwrap();
+    let path = Some(&t.path);
+    let (a, _) = two_events(&pool).await;
+    let (bagan, bouts): (i64, Vec<i64>) = {
+        let b: i64 = sqlx::query_scalar(
+            "SELECT b.id FROM backend_bagan b JOIN backend_detailbagan d ON d.bagan_id = b.id WHERE b.event_id = ? GROUP BY b.id HAVING COUNT(*) >= 2 LIMIT 1",
+        )
+        .bind(a)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        (b, sqlx::query_scalar("SELECT id FROM backend_detailbagan WHERE bagan_id = ? ORDER BY id LIMIT 2").bind(b).fetch_all(&pool).await.unwrap())
+    };
+    let note = |id: i64| {
+        let pool = pool.clone();
+        async move { SyncService::note_unsent(&mut pool.acquire().await.unwrap(), a, "partai", id, false).await }
+    };
+    note(bouts[0]).await;
+
+    // A second pool on the same file, as after a restart.
+    let again = SqlitePool::connect(&format!("sqlite://{}", t.path.display())).await.unwrap();
+    assert_eq!(SyncService::get_unsent_changes(&again, a).await.unwrap().results, 1, "kept in the DB");
+    again.close().await;
+
+    // The web answers a push of the bagan only after a second bout was noted.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    SyncService::set_sync_config(path, "custom", Some(url)).unwrap();
+    SyncService::set_event_mapping(path, a, 1, "Web", "custom").unwrap();
+    test_auth::set(Some(test_auth::Mode::Legacy("test".into())));
+    let web = async {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        note(bouts[1]).await;
+        let body = r#"{"status":"success","message":"ok"}"#;
+        // Read the whole request first, or closing the socket could reset the connection.
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 65536];
+        loop {
+            let n = sock.read(&mut chunk).await.unwrap();
+            buf.extend_from_slice(&chunk[..n]);
+            let text = String::from_utf8_lossy(&buf);
+            if let Some(head) = text.find("\r\n\r\n") {
+                let len: usize = text[..head]
+                    .lines()
+                    .find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap()))
+                    .unwrap_or(0);
+                if buf.len() >= head + 4 + len {
+                    break;
+                }
+            }
+            assert!(n > 0, "request ended early");
+        }
+        let resp = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+        sock.write_all(resp.as_bytes()).await.unwrap();
+    };
+    let (sent, ()) = tokio::join!(SyncService::push_bagan_to_hosted(&pool, path, a, Some(vec![bagan])), web);
+    test_auth::set(None);
+    sent.expect("push");
+    let left: Vec<i64> = sqlx::query_scalar("SELECT ref_id FROM ambrilindo_unsent WHERE event_id = ?").bind(a).fetch_all(&pool).await.unwrap();
+    assert_eq!(left, vec![bouts[1]], "only what was noted during the push stays");
 }

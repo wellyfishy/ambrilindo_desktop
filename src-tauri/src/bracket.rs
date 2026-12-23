@@ -111,18 +111,20 @@ pub fn slot_penalty(s1: &MatchSlot, s2: &MatchSlot) -> u64 {
 }
 
 /// Generates balanced slot assignments across halves and quadrants with uniform entropy.
-/// Direct replica of legacy generate_balanced_slots in Ambrilindo Local.
+/// Based on legacy generate_balanced_slots in Ambrilindo Local, plus rest time: bouts are
+/// played round by round, top to bottom, so an athlete who fights an extra opening bout is put
+/// low in their half and their next bout comes as late as possible (BYEs go to the top of each
+/// half). Halves still differ by at most one athlete, and who gets which slot stays random.
 pub fn generate_balanced_slots(n: usize, rng: &mut impl Rng) -> Vec<MatchSlot> {
     let n = n.min(16);
     let mut slots = Vec::with_capacity(n);
 
     // 1. Primary slots (at most 8)
     let n_primary = n.min(8);
-    let mut n_top = n_primary / 2;
-    let mut n_bot = n_primary - n_top;
-    if n_top != n_bot && rng.gen_bool(0.5) {
-        std::mem::swap(&mut n_top, &mut n_bot);
-    }
+    // An odd athlete goes to the bottom half: with 5 athletes the only quarterfinal then feeds
+    // the second semifinal, not the bout right after it.
+    let n_top = n_primary / 2;
+    let n_bot = n_primary - n_top;
 
     let mut q1 = n_top / 2;
     let mut q2 = n_top - q1;
@@ -166,21 +168,25 @@ pub fn generate_balanced_slots(n: usize, rng: &mut impl Rng) -> Vec<MatchSlot> {
     // 2. Secondary slots (when n > 8)
     let n_sec = if n > 8 { n - 8 } else { 0 };
     if n_sec > 0 {
+        // Up to 12 athletes: the round-1 bouts go to the lower quarter of each half (bottom half
+        // first). From 13 on every quarter has one, their winners already wait 3 bouts or more,
+        // so the rest is random and the very bottom slot can keep its BYE for seed 2.
+        let rest_first = n_sec <= 4;
         let mut sec_top = n_sec / 2;
         let mut sec_bot = n_sec - sec_top;
-        if sec_top != sec_bot && rng.gen_bool(0.5) {
+        if !rest_first && sec_top != sec_bot && rng.gen_bool(0.5) {
             std::mem::swap(&mut sec_top, &mut sec_bot);
         }
 
         let mut sq1 = sec_top / 2;
         let mut sq2 = sec_top - sq1;
-        if sq1 != sq2 && rng.gen_bool(0.5) {
+        if !rest_first && sq1 != sq2 && rng.gen_bool(0.5) {
             std::mem::swap(&mut sq1, &mut sq2);
         }
 
         let mut sq3 = sec_bot / 2;
         let mut sq4 = sec_bot - sq3;
-        if sq3 != sq4 && rng.gen_bool(0.5) {
+        if !rest_first && sq3 != sq4 && rng.gen_bool(0.5) {
             std::mem::swap(&mut sq3, &mut sq4);
         }
 
@@ -984,57 +990,161 @@ pub struct RoundRobinMatchSchedule {
     pub atlet2_id: i64,
 }
 
-/// Generates a balanced round-robin tournament schedule using the polygon/circle rotation method.
-/// Ensures every athlete plays every other athlete exactly once.
-/// Distributes matches across (N-1) rounds (if N is even) or N rounds (if N is odd).
+/// Bout order of the 7-athlete pools in the FORKI Kaltim round-robin workbook, as (AKA, AO)
+/// athlete numbers, 3 bouts per round. Kept as is so the app matches the printed sheet.
+const ROUND_ROBIN_7: [[(usize, usize); 3]; 7] = [
+    [(7, 6), (1, 3), (4, 2)],
+    [(7, 3), (4, 6), (1, 5)],
+    [(6, 3), (7, 2), (4, 5)],
+    [(6, 2), (1, 4), (3, 5)],
+    [(6, 1), (7, 5), (3, 2)],
+    [(6, 5), (7, 4), (2, 1)],
+    [(3, 4), (2, 5), (7, 1)],
+];
+
+/// Generates a round-robin schedule: every athlete meets every other athlete once, over N rounds
+/// (N odd, one athlete rests per round) or N-1 rounds (N even).
+/// Like the workbook, each athlete changes belt at most once, and nobody fights two bouts in a
+/// row (from 5 athletes up; with 3 or 4 it cannot be avoided).
 pub fn generate_round_robin_schedule(athlete_ids: &[i64]) -> Vec<RoundRobinMatchSchedule> {
     let n = athlete_ids.len();
     if n < 2 {
         return Vec::new();
     }
 
-    let mut list = athlete_ids.to_vec();
-    // If odd number of athletes, add a dummy BYE (represented by 0)
-    let is_odd = n % 2 != 0;
-    if is_odd {
-        list.push(0);
+    let rounds: Vec<Vec<(usize, usize)>> = if n == 7 {
+        ROUND_ROBIN_7.iter().map(|r| r.iter().map(|(aka, ao)| (aka - 1, ao - 1)).collect()).collect()
+    } else {
+        let mut rounds = round_robin_pairs(n);
+        assign_round_robin_belts(&mut rounds, n);
+        spread_round_robin_bouts(rounds)
+    };
+
+    rounds
+        .iter()
+        .enumerate()
+        .flat_map(|(r, bouts)| {
+            bouts.iter().enumerate().map(move |(i, (aka, ao))| RoundRobinMatchSchedule {
+                round: r as i32 + 1,
+                urutan: i as i32 + 1,
+                atlet1_id: athlete_ids[*aka],
+                atlet2_id: athlete_ids[*ao],
+            })
+        })
+        .collect()
+}
+
+/// Circle method: in round r the athletes at equal distance on both sides of r meet. With an even
+/// number, the last athlete meets the one who would rest.
+fn round_robin_pairs(n: usize) -> Vec<Vec<(usize, usize)>> {
+    let m = if n % 2 == 1 { n } else { n - 1 };
+    // With 5 athletes only this round order avoids two bouts in a row
+    let order: Vec<usize> = if n == 5 { vec![0, 2, 1, 3, 4] } else { (0..m).collect() };
+    order
+        .into_iter()
+        .map(|r| {
+            let mut bouts: Vec<(usize, usize)> = (1..=(m - 1) / 2).map(|k| ((r + k) % m, (r + m - k) % m)).collect();
+            if n % 2 == 0 {
+                bouts.push((r, n - 1));
+            }
+            bouts
+        })
+        .collect()
+}
+
+/// Orders every pair as (AKA, AO) so no athlete changes belt more than once. Very large pools stop
+/// the search early and simply alternate the corners.
+fn assign_round_robin_belts(rounds: &mut [Vec<(usize, usize)>], n: usize) {
+    #[derive(Clone, Copy, Default)]
+    struct Belt {
+        last_aka: Option<bool>,
+        changed: bool,
+    }
+    impl Belt {
+        /// State after a bout on this belt, or None when it would be a second change.
+        fn wear(self, aka: bool) -> Option<Belt> {
+            let change = self.last_aka.is_some_and(|last| last != aka);
+            (!(change && self.changed)).then_some(Belt { last_aka: Some(aka), changed: self.changed || change })
+        }
+    }
+    fn search(pairs: &[(usize, usize)], belts: &mut [Belt], out: &mut Vec<(usize, usize)>, budget: &mut u32) -> bool {
+        let Some(&(a, b)) = pairs.get(out.len()) else { return true };
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        let mut options: Vec<(usize, usize, Belt, Belt)> = [(a, b), (b, a)]
+            .into_iter()
+            .filter_map(|(aka, ao)| Some((aka, ao, belts[aka].wear(true)?, belts[ao].wear(false)?)))
+            .collect();
+        // Keep the current belts first
+        options.sort_by_key(|(aka, ao, x, y)| {
+            u8::from(x.changed != belts[*aka].changed) + u8::from(y.changed != belts[*ao].changed)
+        });
+        for (aka, ao, aka_belt, ao_belt) in options {
+            let before = (belts[aka], belts[ao]);
+            (belts[aka], belts[ao]) = (aka_belt, ao_belt);
+            out.push((aka, ao));
+            if search(pairs, belts, out, budget) {
+                return true;
+            }
+            out.pop();
+            (belts[aka], belts[ao]) = before;
+        }
+        false
     }
 
-    let total = list.len();
-    let rounds = total - 1;
-    let half = total / 2;
-
-    let mut schedule = Vec::new();
-
-    for r in 0..rounds {
-        let mut urutan_in_round = 1;
-        for i in 0..half {
-            let a = list[i];
-            let b = list[total - 1 - i];
-
-            // Only create match if neither participant is the dummy BYE
-            if a != 0 && b != 0 {
-                // Alternate home/away (aka/ao) so athletes have balanced colors
-                let (aka, ao) = if (r + i) % 2 == 0 { (a, b) } else { (b, a) };
-                schedule.push(RoundRobinMatchSchedule {
-                    round: (r + 1) as i32,
-                    urutan: urutan_in_round,
-                    atlet1_id: aka,
-                    atlet2_id: ao,
-                });
-                urutan_in_round += 1;
-            }
-        }
-
-        // Rotate elements, keeping list[0] fixed in place
-        if total > 1 {
-            if let Some(last) = list.pop() {
-                list.insert(1, last);
-            }
+    let pairs: Vec<(usize, usize)> = rounds.iter().flatten().copied().collect();
+    let mut out = Vec::with_capacity(pairs.len());
+    let found = search(&pairs, &mut vec![Belt::default(); n], &mut out, &mut 300_000);
+    for (i, bout) in rounds.iter_mut().flatten().enumerate() {
+        if found {
+            *bout = out[i];
+        } else if i % 2 == 1 {
+            *bout = (bout.1, bout.0);
         }
     }
+}
 
-    schedule
+/// Picks the first and last bout of each round so as few athletes as possible fight the last bout
+/// of one round and the first bout of the next.
+fn spread_round_robin_bouts(rounds: Vec<Vec<(usize, usize)>>) -> Vec<Vec<(usize, usize)>> {
+    let shared = |a: (usize, usize), b: (usize, usize)| {
+        usize::from(a.0 == b.0 || a.0 == b.1) + usize::from(a.1 == b.0 || a.1 == b.1)
+    };
+    // Best (cost, chosen (first, last) per round) for each possible last bout so far
+    let mut best: Vec<(usize, usize, Vec<(usize, usize)>)> = vec![(0, 0, Vec::new())];
+    for (r, bouts) in rounds.iter().enumerate() {
+        let mut next: Vec<(usize, usize, Vec<(usize, usize)>)> = Vec::new();
+        for last in 0..bouts.len() {
+            let candidate = (0..bouts.len())
+                .filter(|first| bouts.len() == 1 || *first != last)
+                .flat_map(|first| best.iter().map(move |b| (first, b)))
+                .map(|(first, (cost, prev_last, path))| {
+                    let extra = if r == 0 { 0 } else { shared(rounds[r - 1][*prev_last], bouts[first]) };
+                    (cost + extra, first, path)
+                })
+                .min_by_key(|(cost, first, _)| (*cost, *first));
+            if let Some((cost, first, path)) = candidate {
+                let mut path = path.clone();
+                path.push((first, last));
+                next.push((cost, last, path));
+            }
+        }
+        best = next;
+    }
+    let Some((_, _, path)) = best.into_iter().min_by_key(|(cost, last, _)| (*cost, *last)) else { return rounds };
+    rounds
+        .into_iter()
+        .zip(path)
+        .map(|(bouts, (first, last))| {
+            if bouts.len() == 1 {
+                return bouts;
+            }
+            let middle = (0..bouts.len()).filter(|i| *i != first && *i != last);
+            std::iter::once(first).chain(middle).chain(std::iter::once(last)).map(|i| bouts[i]).collect()
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1229,6 +1339,81 @@ mod tests {
         }
     }
 
+    /// Fewest bouts between an athlete's opening bout and their next one, playing round by
+    /// round and top to bottom (the marshalling queue order).
+    fn shortest_first_rest(r1_counts: &[usize; 8]) -> usize {
+        let mut athletes = r1_counts.to_vec();
+        let mut last_bout: Vec<Option<usize>> = vec![None; 8];
+        let mut played = 0;
+        for (m, n) in athletes.iter().enumerate() {
+            if *n == 2 {
+                last_bout[m] = Some(played);
+                played += 1;
+            }
+        }
+        while athletes.len() > 1 {
+            let mut next_last = Vec::new();
+            let mut shortest: Option<usize> = None;
+            for j in 0..athletes.len() / 2 {
+                let feeders = [last_bout[2 * j], last_bout[2 * j + 1]];
+                if athletes[2 * j] > 0 && athletes[2 * j + 1] > 0 {
+                    for f in feeders.into_iter().flatten() {
+                        let gap = played - f - 1;
+                        shortest = Some(shortest.map_or(gap, |s| s.min(gap)));
+                    }
+                    next_last.push(Some(played));
+                    played += 1;
+                } else {
+                    next_last.push(feeders[0].or(feeders[1]));
+                }
+            }
+            if let Some(s) = shortest {
+                return s;
+            }
+            athletes = athletes.chunks(2).map(|p| p[0] + p[1]).collect();
+            last_bout = next_last;
+        }
+        usize::MAX
+    }
+
+    #[test]
+    fn test_opening_bout_winners_get_rest() {
+        assert_eq!(shortest_first_rest(&[2, 1, 1, 1, 1, 2, 1, 1]), 1, "the layout this rule replaces");
+        let mut rng = rand::thread_rng();
+        for (n, rest) in [(5, 1), (6, 1), (7, 1), (8, 1), (9, 3), (10, 2), (11, 3), (12, 3), (13, 3), (14, 3), (15, 3), (16, 3)] {
+            for _ in 0..200 {
+                let mut counts = [0usize; 8];
+                for s in generate_balanced_slots(n, &mut rng) {
+                    counts[s.match_num as usize - 1] += 1;
+                }
+                assert!(shortest_first_rest(&counts) >= rest, "n={n}: {counts:?}");
+                let top: usize = counts[..4].iter().sum();
+                assert!(top.abs_diff(n - top) <= 1, "n={n}: halves out of balance {counts:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_opening_bouts_are_still_drawn_at_random() {
+        // 10 athletes, 2 opening bouts: each athlete plays one in 4 of 10 drawings.
+        let athletes: Vec<AthleteInput> = (1..=10).map(|i| athlete(i, &format!("K{i}"))).collect();
+        let runs = 1500;
+        let mut fights = [0usize; 10];
+        for _ in 0..runs {
+            let res = build_bracket_in_memory(&athletes, 1, false);
+            for m in res.matches[&1].values() {
+                if let (Some(a), Some(b)) = (m.atlet1_id, m.atlet2_id) {
+                    fights[a as usize - 1] += 1;
+                    fights[b as usize - 1] += 1;
+                }
+            }
+        }
+        for f in fights {
+            // 600 expected, standard deviation 19: this band is more than 6 of them wide
+            assert!((480..=720).contains(&f), "uneven drawing: {fights:?}");
+        }
+    }
+
     #[test]
     fn test_split_athletes_into_pools_parity() {
         let athletes: Vec<AthleteInput> = (1..=17)
@@ -1413,6 +1598,63 @@ mod tests {
         }
         assert_eq!(pairs4.len(), 6);
     }
+    /// Every pool size meets once per pair, changes belt at most once and, from 5 athletes up,
+    /// never fights two bouts in a row.
+    #[test]
+    fn round_robin_schedule_follows_the_belt_and_rest_rules() {
+        use super::*;
+        use std::collections::{HashMap, HashSet};
+
+        for n in 2..=12i64 {
+            let ids: Vec<i64> = (1..=n).collect();
+            let sched = generate_round_robin_schedule(&ids);
+            assert_eq!(sched.len() as i64, n * (n - 1) / 2, "bouts for {n}");
+            let pairs: HashSet<(i64, i64)> =
+                sched.iter().map(|m| (m.atlet1_id.min(m.atlet2_id), m.atlet1_id.max(m.atlet2_id))).collect();
+            assert_eq!(pairs.len(), sched.len(), "each pair once for {n}");
+            assert_eq!(sched.last().unwrap().round as i64, if n % 2 == 1 { n } else { n - 1 });
+
+            let mut per_round: HashMap<i32, HashSet<i64>> = HashMap::new();
+            let mut belts: HashMap<i64, Vec<bool>> = HashMap::new();
+            for m in &sched {
+                let seen = per_round.entry(m.round).or_default();
+                assert!(seen.insert(m.atlet1_id) && seen.insert(m.atlet2_id), "one bout per round for {n}");
+                belts.entry(m.atlet1_id).or_default().push(true);
+                belts.entry(m.atlet2_id).or_default().push(false);
+            }
+            for (id, worn) in &belts {
+                let changes = worn.windows(2).filter(|w| w[0] != w[1]).count();
+                assert!(changes <= 1, "athlete {id} of {n} changes belt {changes} times");
+            }
+            if n >= 5 {
+                for w in sched.windows(2) {
+                    let first = [w[0].atlet1_id, w[0].atlet2_id];
+                    assert!(
+                        !first.contains(&w[1].atlet1_id) && !first.contains(&w[1].atlet2_id),
+                        "two bouts in a row for {n}: {w:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The 7-athlete pool is the workbook's own bout list (sheet "Matriks Kumite -75 Putra").
+    #[test]
+    fn round_robin_schedule_of_seven_matches_the_workbook() {
+        use super::*;
+        let bouts: Vec<(i64, i64)> = generate_round_robin_schedule(&[1, 2, 3, 4, 5, 6, 7])
+            .iter()
+            .map(|m| (m.atlet1_id, m.atlet2_id))
+            .collect();
+        assert_eq!(
+            bouts,
+            [
+                (7, 6), (1, 3), (4, 2), (7, 3), (4, 6), (1, 5), (6, 3), (7, 2), (4, 5), (6, 2), (1, 4),
+                (3, 5), (6, 1), (7, 5), (3, 2), (6, 5), (7, 4), (2, 1), (3, 4), (2, 5), (7, 1)
+            ]
+        );
+    }
+
     #[test]
     fn test_dual_anti_bentrok_contingent_and_perguruan() {
         use super::*;

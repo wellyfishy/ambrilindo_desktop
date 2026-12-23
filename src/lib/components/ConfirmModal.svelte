@@ -23,6 +23,13 @@
     onCancel,
   }: Props = $props();
 
+  // Focus moves into the dialog (on the safe choice), so Enter or Space cannot press the
+  // control behind it again.
+  let cancelButton = $state<HTMLButtonElement | null>(null);
+  $effect(() => {
+    if (open) cancelButton?.focus();
+  });
+
   function handleKeydown(e: KeyboardEvent) {
     if (!open) return;
     if (e.key === "Escape" && !isLoading) {
@@ -44,6 +51,7 @@
     }}
     role="dialog"
     aria-modal="true"
+    aria-label={title}
     tabindex="-1"
   >
     <div
@@ -89,6 +97,7 @@
       <div class="flex items-center justify-end space-x-2.5 mt-6 pt-4 border-t border-white/[0.08]">
         <button
           type="button"
+          bind:this={cancelButton}
           onclick={onCancel}
           disabled={isLoading}
           class="h-9 px-4 bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300 font-semibold text-xs rounded-xl border border-white/[0.1] transition-all disabled:opacity-50 cursor-pointer"

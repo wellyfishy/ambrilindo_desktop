@@ -13,6 +13,11 @@ export const WAITING_TIMER_PRESETS: readonly WaitingTimerPreset[] = [
   { minutes: 3, durationMs: 180_000, label: "3m", boardLabel: "3 MENIT" },
 ] as const;
 
+/** Kumite medical time: whole minutes only (1, 2, 3). */
+export const MEDICAL_TIMER_PRESETS: readonly WaitingTimerPreset[] = WAITING_TIMER_PRESETS.filter((p) =>
+  Number.isInteger(p.minutes)
+);
+
 /** Formats countdown duration cleanly for scoreboard eyebrow labels ("35 DETIK", "1.5 MENIT", "3 MENIT"). */
 export function formatCountdownDurationLabel(durationMs: number): string {
   const safeMs = Math.max(0, Number(durationMs) || 0);

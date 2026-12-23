@@ -9,6 +9,9 @@ export interface LiveDraft {
   savedAt: number;
   akaScore: number;
   aoScore: number;
+  /** Missing in drafts written by an older version */
+  akaTechniques?: number[];
+  aoTechniques?: number[];
   akaSenshu: boolean;
   aoSenshu: boolean;
   akaPenalties: Record<string, boolean>;

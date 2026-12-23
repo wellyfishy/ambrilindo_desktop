@@ -28,8 +28,9 @@ struct Rig {
     db_path: PathBuf,
     pool: sqlx::SqlitePool,
     event_a: i64,
-    /// Queue rows above this id were made by the test (the copy holds old rows).
-    queue_base: i64,
+    /// Queue rows above this id are the ones a test looks at: not the copy's old rows, nor the
+    /// automatic bagan push of a drawing (`draw` checks that one itself).
+    queue_base: std::cell::Cell<i64>,
     kode_event: String,
 }
 
@@ -64,7 +65,7 @@ async fn rig() -> Option<Rig> {
         .await
         .unwrap();
     test_auth::set(Some(license(&web, "main")));
-    Some(Rig { web, desk, db_path, pool, event_a, queue_base, kode_event })
+    Some(Rig { web, desk, db_path, pool, event_a, queue_base: queue_base.into(), kode_event })
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -85,7 +86,7 @@ impl Rig {
         let rows: Vec<(i64, String, String, Option<String>, String)> = sqlx::query_as(
             "SELECT id, endpoint, status, last_error, payload FROM backend_syncqueue WHERE id > ? ORDER BY id",
         )
-        .bind(self.queue_base)
+        .bind(self.queue_base.get())
         .fetch_all(&self.pool)
         .await
         .unwrap();
@@ -103,6 +104,19 @@ impl Rig {
             let paused = SyncService::auth_status().blocked_reason.is_some() || !SyncService::active_event_blocks().is_empty();
             if q.iter().any(|r| r.status == "failed") && paused {
                 return q;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+        self.queue().await
+    }
+
+    /// Runs the queue like the worker until every row is sent, waiting out the back-off after a
+    /// refused head (2, 4, 8 … s), or gives up after 40 s.
+    async fn wait_sent(&self) -> Vec<QRow> {
+        for _ in 0..200 {
+            let _ = SyncService::process_sync_queue(&self.pool, Some(&self.db_path)).await;
+            if self.queue().await.iter().all(|r| r.status == "synced") {
+                break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
@@ -138,7 +152,17 @@ score1=x.score1, score2=x.score2, pemenang=x.pemenang, atlet1=x.atlet1_id, atlet
         self.draw(cat["id"].as_i64().unwrap()).await
     }
 
+    /// `fresh_bagan` drawn while live sync is off, so the web does not know its bouts.
+    async fn fresh_bagan_unsent(&self, lo: i64, hi: i64) -> Value {
+        SyncService::toggle_live_sync(&self.pool, EVENT, false).await.unwrap();
+        let bagan = self.fresh_bagan(lo, hi).await;
+        SyncService::toggle_live_sync(&self.pool, EVENT, true).await.unwrap();
+        bagan
+    }
+
     /// Manual-draws (or re-draws) one category with spread placement and returns its bagan.
+    /// With live sync on, drawing queues one push of the category: it is sent here and left out
+    /// of `queue()`, so tests see only the rows of what they do next. Off: nothing is queued.
     async fn draw(&self, cat_id: i64) -> Value {
         let athletes = ids(&self.desk.ok("get_manual_drawing_athletes", json!({ "categoryId": cat_id })).await);
         let slots: Vec<Value> = athletes
@@ -149,8 +173,15 @@ score1=x.score1, score2=x.score2, pemenang=x.pemenang, atlet1=x.atlet1_id, atlet
                 json!({ "atlet_id": id, "match_num": i / 2 + 1, "position": i % 2 + 1 })
             })
             .collect();
+        let live: bool = sqlx::query_scalar("SELECT is_live_sync_enabled FROM backend_event WHERE id = ?").bind(EVENT).fetch_one(&self.pool).await.unwrap();
+        let before = self.queue().await.len();
         self.desk.ok("execute_manual_drawing_bagan", json!({ "eventId": EVENT, "categoryId": cat_id, "slots": slots, "hasVr": true })).await;
-        // Drawing does not queue anything; keep the queue empty of unrelated rows anyway.
+        let made = self.drain().await.split_off(before);
+        let want: Vec<(String, String)> = if live { vec![("api/sync/push-bagan/".into(), "synced".into())] } else { vec![] };
+        assert_eq!(statuses(&made), want, "drawing pushes its category by itself, only with live sync on: {made:?}");
+        if let Some(push) = made.last() {
+            self.queue_base.set(push.id);
+        }
         bagans(&self.desk, EVENT).await.into_iter().find(|b| b["nomor_tanding_id"].as_i64() == Some(cat_id)).expect("new bagan")
     }
 
@@ -348,7 +379,9 @@ async fn web_e2e_b_bulk() {
     r.push(&bagan).await;
     b_sse.expect("bagan_updated", 15).await;
 
-    // B4 selected push never deletes; a full push prunes what the desktop no longer has.
+    // B4 selected push never deletes; a full push prunes what the desktop no longer has. Live
+    // sync is off from here on, so only the pushes below reach the web (deleting queues one too).
+    SyncService::toggle_live_sync(&r.pool, EVENT, false).await.unwrap();
     let before = r.web_py(&count_py)[0].as_i64().unwrap();
     // Delete one other category's bagans the way the app does (no results there).
     let (victim_cat, victim_count): (i64, i64) = sqlx::query_as(
@@ -385,7 +418,6 @@ async fn web_e2e_b_bulk() {
     assert_eq!(count_atlet().await, after_first, "B2 second pull creates no duplicates");
 
     // B5 force results (live sync off): the web gets every finished bout, the page reloads.
-    SyncService::toggle_live_sync(&r.pool, EVENT, false).await.unwrap();
     let m1 = r.next_playable(&bagan).await.unwrap();
     r.finish(&bagan, &m1).await;
     let m2 = r.next_playable(&bagan).await.unwrap();
@@ -595,7 +627,7 @@ async fn web_e2e_c_offline_keeps_fifo() {
     assert_eq!(w, json!([true, true, true]), "C8 web has every result");
 }
 
-/// C9: strict FIFO. A bout the web does not know yet (bagan not pushed, 404) holds the queue:
+/// C9: strict FIFO. A bout the web does not know yet (drawn with live sync off, 404) holds the queue:
 /// the row behind it is not sent first. After "Kirim bagan" both go, in order. "Lewati" is the
 /// way past a row the web will never accept.
 #[tokio::test]
@@ -605,7 +637,7 @@ async fn web_e2e_c_unknown_bout_holds_the_queue() {
     let Some(r) = rig().await else { return };
     let pushed = r.fresh_bagan(5, 8).await;
     r.push(&pushed).await;
-    let unpushed = r.fresh_bagan(9, 16).await;
+    let unpushed = r.fresh_bagan_unsent(9, 16).await;
     let m = r.next_playable(&unpushed).await.unwrap();
     r.finish(&unpushed, &m).await; // bagan not on the web yet
     let behind = r.next_playable(&pushed).await.unwrap();
@@ -620,11 +652,11 @@ async fn web_e2e_c_unknown_bout_holds_the_queue() {
     assert_eq!(r.web_py(&format!("print('J=' + json.dumps(d('{}')))", r.kode(pushed["id"].as_i64().unwrap(), behind["id"].as_i64().unwrap())))["selesai"], false, "C9 nothing jumped the queue");
 
     r.push(&unpushed).await;
-    let q = r.drain().await;
+    let q = r.wait_sent().await;
     assert!(q.iter().all(|x| x.status == "synced"), "C9 after Kirim bagan both are sent: {q:?}");
 
     // Lewati: a refused head is marked done without sending, the queue goes on.
-    let never = r.fresh_bagan(9, 16).await;
+    let never = r.fresh_bagan_unsent(9, 16).await;
     let m3 = r.next_playable(&never).await.unwrap();
     r.finish(&never, &m3).await;
     let behind2 = r.next_playable(&pushed).await.unwrap();
@@ -632,7 +664,7 @@ async fn web_e2e_c_unknown_bout_holds_the_queue() {
     let q = r.drain().await;
     let head = q.iter().find(|x| x.status == "failed").expect("C9 refused head").clone();
     SyncService::mark_item_synced(&r.pool, head.id).await.unwrap();
-    let q = r.drain().await;
+    let q = r.wait_sent().await;
     assert!(q.iter().all(|x| x.status == "synced"), "C9 after Lewati the queue went on: {q:?}");
 }
 
@@ -938,26 +970,29 @@ async fn web_e2e_f_web_errors_never_lose_results() {
     r.finish(&bagan, &m).await;
     let kode = r.kode(bagan["id"].as_i64().unwrap(), m["id"].as_i64().unwrap());
     let result_row = || async { r.queue().await.into_iter().filter(|x| x.endpoint == "api/result/" && x.payload.contains(&kode)).last().unwrap() };
+    let mut retries = 0i64;
     for _ in 0..40 {
-        let _ = SyncService::process_sync_queue(&r.pool, Some(&r.db_path)).await;
+        // "Kirim sekarang" skips the back-off, which would allow only 2 or 3 tries in this time.
+        let _ = SyncService::send_now(&r.pool, Some(&r.db_path)).await;
         let row = result_row().await;
-        let retries: i64 = sqlx::query_scalar("SELECT retry_count FROM backend_syncqueue WHERE id = ?").bind(row.id).fetch_one(&r.pool).await.unwrap();
+        retries = sqlx::query_scalar("SELECT retry_count FROM backend_syncqueue WHERE id = ?").bind(row.id).fetch_one(&r.pool).await.unwrap();
         if retries >= 8 {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     }
+    assert!(retries >= 8, "F1 the web was tried again and again: {retries}");
     let row = result_row().await;
     assert_eq!(row.status, "failed", "F1 after many 502 answers the result still waits: {row:?}");
     assert!(row.error.as_deref().unwrap_or("").contains("502"), "F1 error shown: {row:?}");
     SyncService::set_sync_config(Some(&r.db_path), "custom", Some(r.web.base.clone())).unwrap();
-    r.drain().await;
+    r.wait_sent().await;
     assert_eq!(result_row().await.status, "synced", "F1 sent once the web is back");
     let web = r.web_py(&format!("print('J=' + json.dumps(d('{kode}')))"));
     assert_eq!(web["selesai"], true, "F1 web has the result: {web}");
 
-    // F2: a bout of a bagan that was never pushed
-    let unpushed = r.fresh_bagan(5, 8).await;
+    // F2: a bout of a bagan that was never pushed (drawn with live sync off)
+    let unpushed = r.fresh_bagan_unsent(5, 8).await;
     let m2 = r.next_playable(&unpushed).await.unwrap();
     r.finish(&unpushed, &m2).await;
     let kode2 = r.kode(unpushed["id"].as_i64().unwrap(), m2["id"].as_i64().unwrap());
@@ -967,9 +1002,11 @@ async fn web_e2e_f_web_errors_never_lose_results() {
     let stats = SyncService::get_queue_stats(&r.pool, Some(EVENT)).await.unwrap();
     assert!(stats.failed_count >= 1, "F2 refused row counted under Gagal: {stats:?}");
     r.push(&unpushed).await;
-    r.drain().await;
+    r.wait_sent().await;
     let row2 = r.queue().await.into_iter().find(|x| x.id == row2.id).unwrap();
     assert_eq!(row2.status, "synced", "F2 refused row sent after the bagan was pushed: {row2:?}");
+    let web = r.web_py(&format!("print('J=' + json.dumps(d('{kode2}')))"));
+    assert_eq!(web["selesai"], true, "F2 web has the result: {web}");
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1063,6 +1100,46 @@ print('J=' + json.dumps(dict(selesai=x.selesai, pemenang=x.pemenang, slot=nx.atl
     r.drain().await;
     let restored = web_podium(&r, web_bagan);
     assert_eq!((restored[0].clone(), restored[1].clone()), (podium[0].clone(), podium[1].clone()), "G3 podium restored: {restored}");
+}
+
+/// G6 a kiken keeps the score 0-0; the web learns the reason from the live result, from
+/// "Kirim bagan" and from "Kirim ulang semua hasil", and marks the side that forfeited.
+#[tokio::test]
+#[ignore]
+async fn web_e2e_g_kiken_reason_reaches_the_web() {
+    let _g = E2E.lock().await;
+    let Some(r) = rig().await else { return };
+    let bagan = r.fresh_bagan(5, 8).await;
+    let bid = bagan["id"].as_i64().unwrap();
+    r.push(&bagan).await;
+    let m = r.next_playable(&bagan).await.expect("a playable bout");
+    let mid = m["id"].as_i64().unwrap();
+    let (code, body) = r
+        .desk
+        .cmd("save_match_result", json!({ "input": {
+            "match_id": mid, "bagan_id": bid, "score1": "0", "score2": "0", "scorekecil1": null, "scorekecil2": null,
+            "pemenang": "2", "kata1": null, "kata2": null, "vr1": false, "vr2": false, "hantei": false,
+            "selesai": true, "win_reason": "kiken",
+        } }))
+        .await;
+    assert_eq!(code, 200, "{body}");
+    r.drain().await;
+    let k = r.kode(bid, mid);
+    let read = || {
+        r.web_py(&format!(
+            "x = DetailBagan.objects.get(kode_realtime='{k}')\n\
+print('J=' + json.dumps([x.score1, x.score2, x.pemenang, x.win_reason, x.forfeit_aka, x.forfeit_ao]))"
+        ))
+    };
+    let forget = || r.web_py(&format!("DetailBagan.objects.filter(kode_realtime='{k}').update(win_reason=None)\nprint('J=1')"));
+    let want = json!(["0", "0", "2", "kiken", "KIKEN", ""]);
+    assert_eq!(read(), want, "live result");
+    forget();
+    r.push(&bagan).await;
+    assert_eq!(read(), want, "Kirim bagan");
+    forget();
+    SyncService::force_sync_results_to_hosted(&r.pool, Some(&r.db_path), EVENT).await.expect("force results");
+    assert_eq!(read(), want, "Kirim ulang semua hasil");
 }
 
 /// G4 "Kirim ulang semua hasil" after a 2-pool and a 4-pool category were played offline:
@@ -1219,6 +1296,222 @@ async fn web_e2e_h_push_prunes_only_desktop_brackets() {
     assert_eq!(exists(&r, format!("event_id={ev}, kode='{new_kode}'")), true, "H3 re-drawn bracket on the web");
     assert_eq!(exists(&r, format!("event_id={ev}, kode='{old_kode}'")), false, "H3 old bracket removed from the web");
     assert_eq!(exists(&r, format!("pk={web_made}")), true, "H3 web-made bracket kept by a partial push");
+}
+
+/// H5: with live sync on, drawing a category puts its bracket on the web without "Kirim bagan".
+#[tokio::test]
+#[ignore]
+async fn web_e2e_h_drawing_reaches_the_web_by_itself() {
+    let _g = E2E.lock().await;
+    let Some(r) = rig().await else { return };
+    let bagan = r.fresh_bagan(5, 8).await;
+    let bouts = details(&r.desk, bagan["id"].as_i64().unwrap()).await.len();
+    let web = r.web_py(&format!(
+        "print('J=' + json.dumps([DetailBagan.objects.filter(bagan=b).count() for b in Bagan.objects.filter(event_id={}, kode='{}')]))",
+        r.event_a,
+        bagan["kode"].as_str().unwrap()
+    ));
+    assert_eq!(web, json!([bouts]), "H5 the drawn bracket and its bouts are on the web");
+}
+
+/// H6: with live sync on, deleting brackets on the desktop removes exactly those from the web:
+/// a whole category, or one festival bracket whose siblings stay. Brackets of other categories
+/// and brackets made on the web are never touched.
+#[tokio::test]
+#[ignore]
+async fn web_e2e_h_deleted_brackets_leave_the_web() {
+    let _g = E2E.lock().await;
+    let Some(r) = rig().await else { return };
+    let ev = r.event_a;
+    let kode = |b: &Value| b["kode"].as_str().unwrap().to_string();
+    let kept = r.fresh_bagan(5, 8).await; // another category, still on the desktop
+
+    let fest = make_category(&r.desk, EVENT, "E2E FESTIVAL KATA HAPUS", 40).await;
+    r.desk.ok("execute_drawing_festival_bagan", json!({ "eventId": EVENT, "categoryIds": [fest], "shuffleType": "both" })).await;
+    let brackets = category_bagans(&r.desk, EVENT, fest).await;
+    assert!(brackets.len() >= 2, "a festival category with siblings: {brackets:?}");
+    r.drain().await;
+    let web_made: i64 = r
+        .web_py(&format!(
+            "nt = Bagan.objects.get(event_id={ev}, kode='{}').nomor_tanding\n\
+b = Bagan.objects.create(event_id={ev}, nomor_tanding=nt, nama_bagan='DIBUAT DI WEB')\nprint('J=' + json.dumps(b.pk))",
+            kode(&brackets[0])
+        ))
+        .as_i64()
+        .unwrap();
+    let on_web = |r: &Rig| {
+        r.web_py(&format!(
+            "print('J=' + json.dumps([sorted(Bagan.objects.filter(event_id={ev}).exclude(kode=None).values_list('kode', flat=True)), \
+Bagan.objects.filter(pk={web_made}).exists()]))"
+        ))
+    };
+    let expect = |bs: &[&Value]| {
+        let mut k: Vec<String> = bs.iter().map(|b| kode(b)).collect();
+        k.sort();
+        json!([k, true])
+    };
+    let mut all: Vec<&Value> = brackets.iter().collect();
+    all.push(&kept);
+    assert_eq!(on_web(&r), expect(&all), "H6 everything drawn is on the web");
+
+    r.desk.ok("delete_single_bagan", json!({ "baganId": brackets[0]["id"] })).await;
+    let q = r.drain().await;
+    assert!(q.iter().all(|x| x.status == "synced"), "H6 sent: {:?}", statuses(&q));
+    assert_eq!(on_web(&r), expect(&all[1..]), "H6 only the deleted festival bracket is gone");
+
+    r.desk.ok("delete_category_bagans", json!({ "eventId": EVENT, "categoryId": fest })).await;
+    let q = r.drain().await;
+    assert!(q.iter().all(|x| x.status == "synced"), "H6 sent: {:?}", statuses(&q));
+    assert_eq!(on_web(&r), expect(&[&kept]), "H6 the category's brackets are gone, the rest stays");
+}
+
+/// H7: with live sync on, "Hapus semua festival" and "Hapus semua bagan" empty the web too, but
+/// keep brackets made there. (The LAN refuses both commands: they are called as the app does.)
+#[tokio::test]
+#[ignore]
+async fn web_e2e_h_delete_all_reaches_the_web() {
+    let _g = E2E.lock().await;
+    let Some(r) = rig().await else { return };
+    let ev = r.event_a;
+    let fest = make_category(&r.desk, EVENT, "E2E FESTIVAL KATA SEMUA", 40).await;
+    r.desk.ok("execute_drawing_festival_bagan", json!({ "eventId": EVENT, "categoryIds": [fest], "shuffleType": "both" })).await;
+    r.drain().await;
+    SyncService::push_bagan_to_hosted(&r.pool, Some(&r.db_path), EVENT, None).await.expect("H7 full push");
+    r.web_py(&format!(
+        "nt = Bagan.objects.filter(event_id={ev}, kode__startswith='F').first().nomor_tanding\n\
+b = Bagan.objects.create(event_id={ev}, nomor_tanding=nt, nama_bagan='DIBUAT DI WEB')\nprint('J=' + json.dumps(b.pk))"
+    ));
+    // [desktop festival, desktop other, web-made]
+    let counts = |r: &Rig| {
+        let v = r.web_py(&format!(
+            "q = Bagan.objects.filter(event_id={ev})\n\
+print('J=' + json.dumps([q.filter(kode__startswith='F').count(), q.exclude(kode=None).exclude(kode__startswith='F').count(), q.filter(kode=None).count()]))"
+        ));
+        [0, 1, 2].map(|i| v[i].as_i64().unwrap())
+    };
+    let [festival, other, _] = counts(&r);
+    assert!(festival >= 2 && other >= 2, "H7 both kinds on the web: {festival} {other}");
+
+    let db = r.desk.state.db_snapshot().await;
+    db.delete_all_festival_bagans_and_queue(EVENT).await.expect("H7 delete festival");
+    let q = r.drain().await;
+    assert!(q.iter().all(|x| x.status == "synced"), "H7 sent: {:?}", statuses(&q));
+    assert_eq!(counts(&r), [0, other, 1], "H7 only the festival brackets are gone");
+
+    db.delete_all_bagans_and_queue(EVENT).await.expect("H7 delete all");
+    let q = r.drain().await;
+    assert!(q.iter().all(|x| x.status == "synced"), "H7 sent: {:?}", statuses(&q));
+    assert_eq!(counts(&r), [0, 0, 1], "H7 every desktop bracket is gone, the web-made one stays");
+}
+
+/// H8: a deletion still waiting in the queue never removes brackets drawn later and sent by hand.
+#[tokio::test]
+#[ignore]
+async fn web_e2e_h_waiting_deletion_keeps_newer_brackets() {
+    let _g = E2E.lock().await;
+    let Some(r) = rig().await else { return };
+    let ev = r.event_a;
+    let old = r.fresh_bagan(5, 8).await;
+    SyncService::set_auto_send(Some(&r.db_path), false).unwrap();
+    r.desk.state.db_snapshot().await.delete_all_bagans_and_queue(EVENT).await.expect("H8 delete all");
+
+    // Redrawn with live sync off, so no queued push would bring the bracket back.
+    SyncService::toggle_live_sync(&r.pool, EVENT, false).await.unwrap();
+    let cat = old["nomor_tanding_id"].as_i64().unwrap();
+    r.desk.ok("execute_drawing_bagan", json!({ "eventId": EVENT, "categoryIds": [cat], "shuffleType": "random" })).await;
+    SyncService::push_bagan_to_hosted(&r.pool, Some(&r.db_path), EVENT, None).await.expect("H8 Kirim bagan");
+    let count = |r: &Rig| r.web_py(&format!("print('J=' + json.dumps(Bagan.objects.filter(event_id={ev}).count()))"));
+    let sent = count(&r);
+    assert!(sent.as_i64().unwrap() >= 1);
+
+    SyncService::toggle_live_sync(&r.pool, EVENT, true).await.unwrap();
+    SyncService::send_now(&r.pool, Some(&r.db_path)).await.unwrap();
+    let q = r.queue().await;
+    assert!(!q.is_empty() && q.iter().all(|x| x.status == "synced"), "H8 the deletion was sent: {:?}", statuses(&q));
+    assert_eq!(count(&r), sent, "H8 the newer brackets stay on the web");
+
+    // Redrawn with live sync on while the deletion waits: the kode is reused by another category,
+    // and the web ends with that bracket alone, none of the old one's bouts left in it.
+    let other = make_category(&r.desk, EVENT, "E2E KUMITE PENGGANTI", 3).await;
+    r.desk.state.db_snapshot().await.delete_all_bagans_and_queue(EVENT).await.expect("H8 delete again");
+    r.desk.ok("execute_drawing_bagan", json!({ "eventId": EVENT, "categoryIds": [other], "shuffleType": "random" })).await;
+    let new = category_bagans(&r.desk, EVENT, other).await;
+    let bouts = details(&r.desk, new[0]["id"].as_i64().unwrap()).await.len();
+    SyncService::send_now(&r.pool, Some(&r.db_path)).await.unwrap();
+    let web = r.web_py(&format!(
+        "print('J=' + json.dumps([[b.nama_bagan, b.kode, DetailBagan.objects.filter(bagan=b).count()] for b in Bagan.objects.filter(event_id={ev})]))"
+    ));
+    assert_eq!(web, json!([["E2E KUMITE PENGGANTI", new[0]["kode"], bouts]]), "H8 only the new bracket is on the web");
+}
+
+/// H9: what happened while live sync was off is counted, is not replayed when it is turned on,
+/// and reaches the web with one "Kirim ulang semua hasil".
+#[tokio::test]
+#[ignore]
+async fn web_e2e_h_changes_while_live_sync_was_off() {
+    let _g = E2E.lock().await;
+    let Some(r) = rig().await else { return };
+    let ev = r.event_a;
+    let unsent = || async {
+        let u = SyncService::get_unsent_changes(&r.pool, EVENT).await.unwrap();
+        (u.results, u.categories)
+    };
+    let finished = |b: &Value| {
+        r.web_py(&format!("print('J=' + json.dumps(DetailBagan.objects.filter(bagan__event_id={ev}, bagan__kode={}, selesai=True).count()))", b["kode"]))
+            .as_i64()
+            .unwrap()
+    };
+    let bagan = r.fresh_bagan(9, 16).await;
+    let m = r.next_playable(&bagan).await.unwrap();
+    r.finish(&bagan, &m).await;
+    r.drain().await;
+    assert_eq!(unsent().await, (0, 0), "H9 live sync on: nothing is missed");
+    assert_eq!(finished(&bagan), 1);
+
+    // Off: two results (one saved twice) and a newly drawn category.
+    SyncService::toggle_live_sync(&r.pool, EVENT, false).await.unwrap();
+    let m1 = r.next_playable(&bagan).await.unwrap();
+    r.finish(&bagan, &m1).await;
+    r.finish(&bagan, &m1).await;
+    let m2 = r.next_playable(&bagan).await.unwrap();
+    r.finish(&bagan, &m2).await;
+    let cat = make_category(&r.desk, EVENT, "E2E KUMITE SAAT MATI", 5).await;
+    r.desk.ok("execute_drawing_bagan", json!({ "eventId": EVENT, "categoryIds": [cat], "shuffleType": "random" })).await;
+    let new = category_bagans(&r.desk, EVENT, cat).await.remove(0);
+    assert_eq!(unsent().await, (2, 1), "H9 two results and one category");
+
+    // A selected push settles its own bouts only.
+    r.push(&new).await;
+    assert_eq!(unsent().await, (2, 0), "H9 the pushed category is settled");
+
+    // On again: still missed, nothing replayed, until the operator says so.
+    SyncService::toggle_live_sync(&r.pool, EVENT, true).await.unwrap();
+    let n = r.queue().await.len();
+    r.drain().await;
+    assert_eq!(r.queue().await.len(), n, "H9 turning it on queues nothing");
+    assert_eq!((unsent().await, finished(&bagan)), ((2, 0), 1), "H9 declining keeps the reminder");
+    SyncService::force_sync_results_to_hosted(&r.pool, Some(&r.db_path), EVENT).await.expect("H9 send");
+    assert_eq!((unsent().await, finished(&bagan)), ((0, 0), 3), "H9 the web has every result");
+
+    // Offline push: the notes stay.
+    SyncService::toggle_live_sync(&r.pool, EVENT, false).await.unwrap();
+    let m3 = r.next_playable(&bagan).await.unwrap();
+    r.finish(&bagan, &m3).await;
+    SyncService::set_sync_config(Some(&r.db_path), "custom", Some("http://127.0.0.1:9".into())).unwrap();
+    SyncService::set_event_mapping(Some(&r.db_path), EVENT, ev, "E2E Event A", "custom").unwrap();
+    assert!(SyncService::force_sync_results_to_hosted(&r.pool, Some(&r.db_path), EVENT).await.is_err());
+    assert_eq!(unsent().await, (1, 0), "H9 a failed push clears nothing");
+    SyncService::set_sync_config(Some(&r.db_path), "custom", Some(r.web.base.clone())).unwrap();
+
+    // Every bracket deleted while off: "kirim" empties the web too, though there is nothing to push.
+    r.desk.state.db_snapshot().await.delete_all_bagans_and_queue(EVENT).await.unwrap();
+    assert_eq!(unsent().await.0, 0, "H9 results of deleted brackets are not counted");
+    SyncService::toggle_live_sync(&r.pool, EVENT, true).await.unwrap();
+    SyncService::force_sync_results_to_hosted(&r.pool, Some(&r.db_path), EVENT).await.expect("H9 send the deletion");
+    let q = r.drain().await;
+    assert!(q.iter().all(|x| x.status == "synced"), "H9 sent: {:?}", statuses(&q));
+    assert_eq!(r.web_py(&format!("print('J=' + json.dumps(Bagan.objects.filter(event_id={ev}).exclude(kode=None).count()))")), json!(0));
+    assert_eq!(unsent().await, (0, 0));
 }
 
 /// #10: the referchange decides the bronze after the final. Its result reaches the web podium

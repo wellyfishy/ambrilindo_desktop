@@ -160,6 +160,108 @@ pub struct HealthStatus {
     pub version: String,
     pub port: u16,
     pub local_ip: String,
+    // Added for "Gabung ke laptop lain". Optional: hosts on an older version do not send them.
+    #[serde(default)]
+    pub device_name: Option<String>,
+    #[serde(default)]
+    pub event_id: Option<i64>,
+    #[serde(default)]
+    pub event_name: Option<String>,
+    #[serde(default)]
+    pub pin_required: bool,
+}
+
+/// The event open on this host's screen, reported by `/api/health` so a joining laptop
+/// opens the same one. Kept in memory: health is polled often and must not touch the DB.
+static HOST_EVENT: std::sync::RwLock<Option<(i64, String)>> = std::sync::RwLock::new(None);
+
+pub fn set_host_event(event: Option<(i64, String)>) {
+    if let Ok(mut guard) = HOST_EVENT.write() {
+        *guard = event;
+    }
+}
+
+/// Another laptop on the network that is running Ambrilindo as the main laptop.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FoundHost {
+    pub ip: String,
+    pub url: String,
+    pub device_name: Option<String>,
+    pub event_id: Option<i64>,
+    pub event_name: Option<String>,
+    pub pin_required: bool,
+}
+
+/// Every address worth asking: `hints` (hosts joined before) first, then the /24 around
+/// each of this laptop's own addresses. Own, loopback and link-local addresses are skipped.
+fn host_candidates(own: &[Ipv4Addr], hints: &[Ipv4Addr]) -> Vec<Ipv4Addr> {
+    let mut seen = std::collections::HashSet::new();
+    let mut list = Vec::new();
+    let around = own
+        .iter()
+        .filter(|ip| !ip.is_loopback() && !ip.is_link_local())
+        .flat_map(|ip| {
+            let [a, b, c, _] = ip.octets();
+            (1..=254u8).map(move |d| Ipv4Addr::new(a, b, c, d))
+        });
+    for ip in hints.iter().copied().chain(around) {
+        if !own.contains(&ip) && !ip.is_loopback() && !ip.is_unspecified() && seen.insert(ip) {
+            list.push(ip);
+        }
+    }
+    list
+}
+
+/// Asks each candidate for `/api/health`, many at a time, and returns the ones that are
+/// Ambrilindo hosts, in candidate order. Silent addresses cost one connect timeout.
+async fn probe_hosts(candidates: Vec<Ipv4Addr>, port: u16) -> Vec<FoundHost> {
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_millis(2000))
+        .build()
+    else {
+        return Vec::new();
+    };
+    let slots = Arc::new(tokio::sync::Semaphore::new(256));
+    let mut tasks = tokio::task::JoinSet::new();
+    for (order, ip) in candidates.into_iter().enumerate() {
+        let (client, slots) = (client.clone(), slots.clone());
+        tasks.spawn(async move {
+            let _slot = slots.acquire_owned().await.ok()?;
+            let connect = tokio::net::TcpStream::connect((ip, port));
+            tokio::time::timeout(std::time::Duration::from_millis(900), connect).await.ok()?.ok()?;
+            let url = format!("http://{ip}:{port}");
+            let resp = client.get(format!("{url}/api/health")).send().await.ok()?;
+            let health = resp.json::<HealthStatus>().await.ok()?;
+            if health.status != "ok" || !health.app.starts_with("Ambrilindo") {
+                return None;
+            }
+            Some((order, FoundHost {
+                ip: ip.to_string(),
+                url,
+                device_name: health.device_name,
+                event_id: health.event_id,
+                event_name: health.event_name,
+                pin_required: health.pin_required,
+            }))
+        });
+    }
+    let mut found = Vec::new();
+    while let Some(done) = tasks.join_next().await {
+        if let Ok(Some(host)) = done {
+            found.push(host);
+        }
+    }
+    found.sort_by_key(|(order, _)| *order);
+    found.into_iter().map(|(_, host)| host).collect()
+}
+
+/// Looks for main laptops on the networks this laptop is connected to. Venue Wi-Fi larger
+/// than a /24, or one that isolates its clients, can hide a host: the typed address stays.
+pub async fn find_hosts(hints: Vec<String>) -> Vec<FoundHost> {
+    let own: Vec<Ipv4Addr> = get_available_ips().iter().filter_map(|i| i.ip.parse().ok()).collect();
+    let hints: Vec<Ipv4Addr> = hints.iter().filter_map(|h| h.trim().parse().ok()).collect();
+    probe_hosts(host_candidates(&own, &hints), DEFAULT_PORT).await
 }
 
 pub fn get_local_ip() -> String {
@@ -218,7 +320,8 @@ pub fn get_network_info_with_ip(custom_ip: Option<&str>) -> NetworkInfo {
     let default_ip = get_local_ip();
 
     let selected_ip = if let Some(ip) = custom_ip {
-        if !ip.trim().is_empty() {
+        // "0.0.0.0" means every network, not an address another device can open
+        if !ip.trim().is_empty() && ip.trim() != "0.0.0.0" {
             ip.trim().to_string()
         } else {
             default_ip
@@ -421,12 +524,17 @@ async fn ip_availability_api() -> impl IntoResponse {
 }
 
 async fn health_check() -> Json<HealthStatus> {
+    let event = HOST_EVENT.read().ok().and_then(|guard| guard.clone());
     Json(HealthStatus {
         status: "ok".into(),
         app: "Ambrilindo Desktop".into(),
         version: "3.0.0".into(),
         port: DEFAULT_PORT,
         local_ip: get_local_ip(),
+        device_name: Some(crate::license::device_name()),
+        event_id: event.as_ref().map(|(id, _)| *id),
+        event_name: event.map(|(_, name)| name),
+        pin_required: get_venue_pin().is_some(),
     })
 }
 
@@ -792,6 +900,53 @@ mod ws_routing_tests {
         );
 
         handle.abort();
+    }
+
+    #[test]
+    fn host_candidates_cover_each_network_once_without_own_addresses() {
+        let ip = |s: &str| s.parse::<Ipv4Addr>().unwrap();
+        let own = [ip("192.168.1.7"), ip("192.168.1.9"), ip("10.0.0.4"), ip("169.254.3.3"), ip("127.0.0.1")];
+        let list = host_candidates(&own, &[ip("172.16.0.5"), ip("192.168.1.20"), ip("192.168.1.7")]);
+        assert_eq!(&list[..2], &[ip("172.16.0.5"), ip("192.168.1.20")], "known hosts are asked first");
+        assert_eq!(list.len(), 1 + 252 + 253);
+        assert!(own.iter().all(|o| !list.contains(o)));
+        assert!(!list.iter().any(|c| c.is_link_local()));
+    }
+
+    #[tokio::test]
+    async fn probe_finds_hosts_and_ignores_other_servers() {
+        async fn serve(ip: &str, port: u16, body: serde_json::Value) -> (u16, tokio::task::JoinHandle<()>) {
+            let app = Router::new().route("/api/health", get(move || async move { Json(body) }));
+            let listener = tokio::net::TcpListener::bind((ip, port)).await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            (port, tokio::spawn(async move { let _ = axum::serve(listener, app).await; }))
+        }
+        // An older version: none of the newer fields
+        let old = serde_json::json!({ "status": "ok", "app": "Ambrilindo Desktop", "version": "3.0.0", "port": 8000, "local_ip": "x" });
+        let mut new = old.clone();
+        new["device_name"] = "PANITIA-1".into();
+        new["event_id"] = 17.into();
+        new["event_name"] = "Porprov".into();
+        let mut other = old.clone();
+        other["app"] = "Something else".into();
+
+        let (port, a) = serve("127.0.0.1", 0, new).await;
+        let (_, b) = serve("127.0.0.2", port, old).await;
+        let (_, c) = serve("127.0.0.3", port, other).await;
+        let list = ["127.0.0.4", "127.0.0.3", "127.0.0.2", "127.0.0.1"].map(|s| s.parse().unwrap()).to_vec();
+        let found = probe_hosts(list, port).await;
+        for t in [a, b, c] { t.abort(); }
+
+        assert_eq!(found.iter().map(|h| h.ip.as_str()).collect::<Vec<_>>(), ["127.0.0.2", "127.0.0.1"]);
+        assert_eq!(found[0].event_name, None);
+        assert_eq!((found[1].event_id, found[1].event_name.as_deref()), (Some(17), Some("Porprov")));
+        assert_eq!(found[1].device_name.as_deref(), Some("PANITIA-1"));
+    }
+
+    #[test]
+    fn all_networks_choice_never_ends_up_in_the_qr_address() {
+        assert!(!get_network_info_with_ip(Some("0.0.0.0")).server_url.contains("0.0.0.0"));
+        assert_eq!(get_network_info_with_ip(Some("192.168.1.7")).server_url, "http://192.168.1.7:8000");
     }
 
     #[test]
@@ -1805,13 +1960,14 @@ async fn delete_category_bagans_api(
 ) -> impl IntoResponse {
     let db = state.db_snapshot().await;
     let ev_id = payload.event_id;
-    let res = db.delete_category_bagans(ev_id, payload.category_id, payload.force).await;
+    let cat_id = payload.category_id;
+    let res = db.delete_category_bagans(ev_id, cat_id, payload.force).await;
     let (pool_opt, db_path_opt) = (db.get_pool_cloned(), db.get_active_db_path_cloned());
     drop(db);
     match res {
         Ok(()) => {
             if let Some(ref pool) = pool_opt {
-                crate::sync::SyncService::queue_prune_deleted_bagans(pool, db_path_opt.as_ref(), ev_id).await;
+                crate::sync::SyncService::queue_prune_deleted_bagans(pool, db_path_opt.as_ref(), ev_id, &[cat_id]).await;
             }
             perform_match_save_effects(&state, pool_opt, db_path_opt).await;
             (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response()
@@ -2567,7 +2723,7 @@ async fn dispatch_command_api(
                     let (pool_opt, db_path_opt) = (db.get_pool_cloned(), db.get_active_db_path_cloned());
                     drop(db);
                     if let Some(ref pool) = pool_opt {
-                        crate::sync::SyncService::queue_prune_deleted_bagans(pool, db_path_opt.as_ref(), ev_id).await;
+                        crate::sync::SyncService::queue_prune_deleted_bagans(pool, db_path_opt.as_ref(), ev_id, &[cat_id]).await;
                     }
                     perform_match_save_effects(&state, pool_opt, db_path_opt).await;
                     (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response()
@@ -2578,12 +2734,16 @@ async fn dispatch_command_api(
         "delete_single_bagan" => {
             let bagan_id = match required_id(&payload, &["baganId", "bagan_id"]) { Ok(v) => v, Err(r) => return r };
             let force = payload.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+            let category = match db.get_pool_cloned() {
+                Some(pool) => crate::sync::SyncService::category_of(&pool, bagan_id).await,
+                None => None,
+            };
             match db.delete_single_bagan(bagan_id, force).await {
-                Ok(ev_id_opt) => {
+                Ok(_) => {
                     let (pool_opt, db_path_opt) = (db.get_pool_cloned(), db.get_active_db_path_cloned());
                     drop(db);
-                    if let (Some(pool), Some(ev_id)) = (&pool_opt, ev_id_opt) {
-                        crate::sync::SyncService::queue_prune_deleted_bagans(pool, db_path_opt.as_ref(), ev_id).await;
+                    if let (Some(pool), Some((ev_id, cat_id))) = (&pool_opt, category) {
+                        crate::sync::SyncService::queue_prune_deleted_bagans(pool, db_path_opt.as_ref(), ev_id, &[cat_id]).await;
                     }
                     perform_match_save_effects(&state, pool_opt, db_path_opt).await;
                     (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response()
@@ -2650,6 +2810,23 @@ async fn dispatch_command_api(
             let b_id = match required_id(&payload, &["baganId", "bagan_id", "id"]) { Ok(v) => v, Err(r) => return r };
             match db.get_round_robin_data(b_id).await {
                 Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
+                Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
+            }
+        },
+        "set_round_robin_tiebreak" => {
+            let b_id = match required_id(&payload, &["baganId", "bagan_id", "id"]) { Ok(v) => v, Err(r) => return r };
+            let athlete_ids: Vec<i64> = payload
+                .get("athleteIds")
+                .or_else(|| payload.get("athlete_ids"))
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            match db.set_round_robin_tiebreak(b_id, athlete_ids).await {
+                Ok(v) => {
+                    let (pool_opt, db_path_opt) = (db.get_pool_cloned(), db.get_active_db_path_cloned());
+                    drop(db);
+                    perform_match_save_effects(&state, pool_opt, db_path_opt).await;
+                    (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response()
+                },
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
             }
         },
@@ -4148,6 +4325,10 @@ pub fn build_live_state_from_match(tatami_num: i64, m: &crate::models::EnrichedD
     build_live_state_from_bout(tatami_num, m, false, 1, 0)
 }
 
+fn is_round_robin_name(name: Option<&str>) -> bool {
+    name.unwrap_or_default().to_uppercase().replace(['-', '_'], " ").contains("ROUND ROBIN")
+}
+
 pub fn build_live_state_from_bout(
     tatami_num: i64,
     m: &crate::models::EnrichedDetailBagan,
@@ -4167,7 +4348,13 @@ pub fn build_live_state_from_bout(
         "matchId": m.id,
         "baganId": m.bagan_id,
         "category": m.nama_bagan.as_deref().unwrap_or(""),
-        "round": m.round.map(|r| if r == 4 { "PARTAI FINAL".to_string() } else if r == 3 { "SEMIFINAL".to_string() } else { format!("BABAK {}", r) }).unwrap_or_default(),
+        "round": m.round.map(|r| match r {
+            // Every round of a round robin is equal: no semifinal or final (same text as getRoundTitle)
+            _ if is_round_robin_name(m.nama_bagan.as_deref()) => format!("ROUND ROBIN · BABAK {r}"),
+            4 => "PARTAI FINAL".to_string(),
+            3 => "SEMIFINAL".to_string(),
+            _ => format!("BABAK {r}"),
+        }).unwrap_or_default(),
         "matchNumber": m.urutan.unwrap_or(1),
         // Kata by its category, like the frontend's isKataCategory: a kata bout whose kata is
         // not chosen yet is still kata (tablets otherwise show "Partai Ini Adalah Kumite").

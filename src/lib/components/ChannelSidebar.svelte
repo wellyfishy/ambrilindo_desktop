@@ -574,6 +574,26 @@
   }
 </script>
 
+<!-- One compact row of the Bagan and Festival lists: code, name, then progress ring (+ live tatami, group count).
+     Kata/Kumite is not repeated: the bagan name already says it. -->
+{#snippet baganRow(code: string, name: string, isActive: boolean, finished: number, total: number, hasPodium: boolean, runningTatamis: number[], groupCount: number | null)}
+  <span class="shrink-0 min-w-[32px] text-center font-mono text-[10px] font-bold px-1 py-[3px] leading-none rounded bg-black/35 text-white border border-white/[0.16]">
+    {code}
+  </span>
+  <span class="flex-1 min-w-0 line-clamp-3 leading-tight break-words {isActive ? 'font-bold' : 'font-medium'}">{name}</span>
+  <span class="shrink-0 flex flex-col items-end gap-0.5 text-[10px] leading-none">
+    <span class="flex items-center gap-1">
+      {#each runningTatamis as tNum}
+        <span class="font-bold text-amber-200" title="Sedang main di Tatami {tNum}" aria-label="Sedang main di Tatami {tNum}">T{tNum}</span>
+      {/each}
+      <BaganCompletionRing {finished} {total} completedFallback={hasPodium} isLive={runningTatamis.length > 0} size={15} />
+    </span>
+    {#if groupCount !== null}
+      <span class="text-white/75">{groupCount} Grup</span>
+    {/if}
+  </span>
+{/snippet}
+
 <!-- The role menu says "ESC untuk tutup"; make it true (also closes the scoreboard flyout). -->
 <svelte:window
   onkeydown={(e) => {
@@ -1030,10 +1050,9 @@
           </div>
         {/if}
 
-        <div class="mt-1.5 space-y-1">
+        <div class="mt-1.5 space-y-0.5">
           {#if filteredOpenBagans.length > 0}
             {#each filteredOpenBagans as bagan}
-              {@const isKata = String(bagan.tipe_tanding) === '1'}
               {@const isActive = activeChannel.type === 'bagan' && activeChannel.id === bagan.id}
               {@const baganCode = bagan.kode || String(bagan.id).padStart(3, '0')}
               {@const runningTatamis = liveSyncVersion >= 0 ? getLiveTatamisForBagan(bagan.id, tatamis) : []}
@@ -1051,36 +1070,9 @@
                     subtitle: `Bagan [${baganCode}]`,
                   })}
                 title={`[${baganCode}] ${bagan.nama_bagan || `bagan-${bagan.id}`}${progressHint}`}
-                class="w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg border text-[13px] font-medium text-white transition text-left group {baganRowClasses(progressStatus, isActive)}"
+                class="w-full flex items-center gap-2 pl-1.5 pr-2 py-1 rounded-md border text-[12.5px] text-white transition text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 {baganRowClasses(progressStatus, isActive)}"
               >
-                <!-- Left Column: Bagan Code Badge + Circular Completion Meter -->
-                <div class="flex flex-col items-center gap-1.5 shrink-0 pt-[2px] min-w-[36px]">
-                  <span class="w-full text-center font-mono text-[10px] font-bold px-1.5 py-[3px] leading-none rounded tracking-wider bg-black/35 text-white border border-white/[0.16]">
-                    {baganCode}
-                  </span>
-                  <BaganCompletionRing
-                    finished={finishedMatches}
-                    total={totalMatches}
-                    completedFallback={hasPodium}
-                    isLive={runningTatamis.length > 0}
-                    size={16}
-                  />
-                </div>
-
-                <div class="flex-1 min-w-0">
-                  <span class="line-clamp-2 leading-snug break-words block text-white {isActive ? 'font-bold' : 'font-medium'}">
-                    {bagan.nama_bagan || `bagan-${bagan.id}`}
-                  </span>
-                  <div class="mt-1 flex items-center gap-1.5 flex-wrap text-[11px] leading-tight">
-                    <span class="text-white/75">{isKata ? "Kata" : "Kumite"}</span>
-                    {#each runningTatamis as tNum}
-                      <span class="inline-flex items-center gap-1 text-amber-200 font-semibold">
-                        <span class="w-1.5 h-1.5 rounded-full bg-amber-400" aria-hidden="true"></span>
-                        Tatami {tNum}
-                      </span>
-                    {/each}
-                  </div>
-                </div>
+                {@render baganRow(baganCode, bagan.nama_bagan || `bagan-${bagan.id}`, isActive, finishedMatches, totalMatches, hasPodium, runningTatamis, null)}
               </button>
             {/each}
           {:else}
@@ -1191,10 +1183,9 @@
           </div>
         {/if}
 
-        <div class="mt-1.5 space-y-1">
+        <div class="mt-1.5 space-y-0.5">
           {#if filteredFestivalBagans.length > 0}
             {#each filteredFestivalBagans as bagan}
-              {@const isKata = String(bagan.tipe_tanding) === '1'}
               {@const isActive = activeChannel.type === 'bagan' && activeChannel.id === bagan.id}
               {@const baganCode = bagan.kode || String(bagan.id).padStart(3, '0')}
               {@const poolCount = bagan.pool || 1}
@@ -1213,42 +1204,9 @@
                     subtitle: `Bagan Festival [${baganCode}] · ${poolCount} Grup`,
                   })}
                 title={`[${baganCode}] ${bagan.nama_bagan || `festival-${bagan.id}`} (${poolCount} Grup)${progressHint}`}
-                class="w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg border text-[13px] font-medium text-white transition text-left group {baganRowClasses(progressStatus, isActive)}"
+                class="w-full flex items-center gap-2 pl-1.5 pr-2 py-1 rounded-md border text-[12.5px] text-white transition text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 {baganRowClasses(progressStatus, isActive)}"
               >
-                <!-- Left Column: Bagan Code Badge + Circular Completion Meter -->
-                <div class="flex flex-col items-center gap-1.5 shrink-0 pt-[2px] min-w-[36px]">
-                  <span class="w-full text-center font-mono text-[10px] font-bold px-1.5 py-[3px] leading-none rounded tracking-wider bg-black/35 text-white border border-white/[0.16]">
-                    {baganCode}
-                  </span>
-                  <BaganCompletionRing
-                    finished={finishedMatches}
-                    total={totalMatches}
-                    completedFallback={hasPodium}
-                    isLive={runningTatamis.length > 0}
-                    size={16}
-                  />
-                </div>
-
-                <!-- Title & Group Tag -->
-                <div class="flex-1 min-w-0">
-                  <span class="line-clamp-2 leading-snug break-words block text-white {isActive ? 'font-bold' : 'font-medium'}">
-                    {bagan.nama_bagan || `festival-${bagan.id}`}
-                  </span>
-                  <div class="mt-1 flex items-center gap-1.5 flex-wrap text-[11px] leading-tight">
-                    <span class="text-[9px] font-mono px-1.5 py-0.5 leading-none rounded bg-black/30 text-white/90 border border-white/[0.14]">
-                      {poolCount} Grup
-                    </span>
-                    <span class="text-white/75">
-                      {isKata ? 'Kata' : 'Kumite'}
-                    </span>
-                    {#each runningTatamis as tNum}
-                      <span class="inline-flex items-center gap-1 text-amber-200 font-semibold">
-                        <span class="w-1.5 h-1.5 rounded-full bg-amber-400" aria-hidden="true"></span>
-                        Tatami {tNum}
-                      </span>
-                    {/each}
-                  </div>
-                </div>
+                {@render baganRow(baganCode, bagan.nama_bagan || `festival-${bagan.id}`, isActive, finishedMatches, totalMatches, hasPodium, runningTatamis, poolCount)}
               </button>
             {/each}
           {:else}

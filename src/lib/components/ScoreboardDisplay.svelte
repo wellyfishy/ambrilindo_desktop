@@ -9,8 +9,10 @@
   import { startTicker, type Ticker } from "$lib/ticker";
   import { getHostBaseUrl } from "$lib/api_client";
   import { JUDGE_KEYS } from "$lib/judgeSticks";
+  import { KUMITE_MAX_LEAD } from "$lib/kumiteRules";
   import { formatCountdownDurationLabel } from "$lib/waitingTimer";
   import type { TeamResultBannerPayload } from "$lib/teamKumite";
+  import { boardSides, boardViewFromPayload, DEFAULT_BOARD_VIEW, showsSide, type BoardSide, type BoardView } from "$lib/boardLayout";
   import "@fontsource/oswald/500.css";
   import "@fontsource/oswald/700.css";
   import { fly, fade } from "svelte/transition";
@@ -18,7 +20,9 @@
 
   // Winner banner reveal: AKA wipes down from the top (its card), AO wipes up
   // from the bottom, a draw opens from the centre. Closing plays it in reverse.
-  function wipe(node: Element, { from = "top", duration = 750 }: { from?: "top" | "bottom" | "center"; duration?: number } = {}) {
+  // On the split board it wipes in from the winner's own side (left / right).
+  type WipeFrom = "top" | "bottom" | "left" | "right" | "center";
+  function wipe(node: Element, { from = "top", duration = 750 }: { from?: WipeFrom; duration?: number } = {}) {
     return {
       duration,
       easing: cubicInOut,
@@ -27,6 +31,8 @@
         const clip =
           from === "top" ? `inset(0 0 ${r}% 0)` :
           from === "bottom" ? `inset(${r}% 0 0 0)` :
+          from === "left" ? `inset(0 ${r}% 0 0)` :
+          from === "right" ? `inset(0 0 0 ${r}%)` :
           `inset(0 ${r / 2}% 0 ${r / 2}%)`;
         return `clip-path: ${clip};`;
       },
@@ -147,6 +153,48 @@
     if (data) untrack(() => applyLiveState(data));
   });
 
+  // Corner placement, chosen on the control panel: AKA above AO, or side by side
+  // (AO left, AKA right, swappable). The cards keep their DOM order and only change
+  // place through at-left / at-right, so a swap never replays the score animations.
+  let boardView = $state.raw<BoardView>(DEFAULT_BOARD_VIEW);
+  // Solo (one corner only) is drawn as a split half grown to the full width.
+  let solo = $derived(boardView.solo);
+  let isSplit = $derived(boardView.layout === "split" || solo !== null);
+  let sides = $derived(boardSides(boardView));
+  const placeOf = (side: BoardSide) => (side === sides[0] ? "at-left" : "at-right");
+  // Draw banner: same order as the cards on the board
+  let drawSides = $derived<[BoardSide, BoardSide]>(isSplit ? sides : ["aka", "ao"]);
+  const winnerWipeFrom = (side: BoardSide): WipeFrom =>
+    isSplit ? (side === sides[0] ? "left" : "right") : side === "aka" ? "top" : "bottom";
+
+  // Swap: both halves glide across to their new side
+  let rootEl = $state<HTMLElement>();
+  let animatedView: BoardView = DEFAULT_BOARD_VIEW;
+  $effect(() => {
+    const prev = animatedView;
+    animatedView = boardView;
+    if (!rootEl || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (prev.solo !== boardView.solo) {
+      // To or from one corner: what is on the board now comes in from its own side
+      for (const el of rootEl.querySelectorAll<HTMLElement>(".sp-card, .sp-deck-side")) {
+        const from = el.classList.contains("at-left") ? "-14%" : "14%";
+        el.animate([{ transform: `translateX(${from})`, opacity: 0 }, { transform: "none", opacity: 1 }], {
+          duration: 420,
+          easing: "cubic-bezier(0.16, 1, 0.3, 1)",
+        });
+      }
+      return;
+    }
+    if (boardView.solo || prev.layout !== "split" || boardView.layout !== "split" || prev.swapped === boardView.swapped) return;
+    for (const el of rootEl.querySelectorAll<HTMLElement>(".sp-card, .sp-deck-side")) {
+      const from = el.classList.contains("at-left") ? "100%" : "-100%";
+      el.animate([{ transform: `translateX(${from})` }, { transform: "none" }], {
+        duration: 620,
+        easing: "cubic-bezier(0.65, 0, 0.35, 1)",
+      });
+    }
+  });
+
   // Match information state — starts in clean standby until a live match arrives
   let hasActiveMatch = $state(false);
   let eventName = $state("");
@@ -173,7 +221,7 @@
   let stickCheck = $state<{ tested: string[]; last: string | null } | null>(null);
   let stickCheckView = $derived(stickCheck ?? { tested: [], last: null });
 
-  // kind "kata" = preparation (35 s), "medis" = kumite medical / injury time (3 min), "waiting" = neutral waiting timer (1–3 min)
+  // kind "kata" = preparation (35 s), "medis" = kumite medical / injury time (1–3 min), "waiting" = neutral waiting timer (1–3 min)
   type PrepInfo = { id: number; side: "aka" | "ao" | "neutral"; kind: "kata" | "medis" | "waiting"; durationMs: number };
   let prep = $state<PrepInfo | null>(null);
   // Last countdown shown, so the pop up keeps its content while it closes
@@ -239,7 +287,7 @@
     const hs = Math.floor((ms % 1000) / 10);
     return { sec: String(s).padStart(2, "0"), hs: String(hs).padStart(2, "0") };
   });
-  // Medical time is long: shown as M:SS (rounded up, so it starts at 3:00)
+  // Medical time is long: shown as M:SS (rounded up, so 3 minutes start at 3:00)
   let prepClock = $derived.by(() => {
     const s = Math.max(0, Math.ceil(prepRemainingMs / 1000));
     return { min: String(Math.floor(s / 60)), sec: String(s % 60).padStart(2, "0") };
@@ -278,12 +326,13 @@
     if (currentBanner) lastBanner = currentBanner;
     return currentBanner ?? lastBanner;
   });
-  // Columns to draw: AO on the left, AKA on the right (as in Ambrilindo Local)
+  // Columns to draw: AO on the left, AKA on the right (as in Ambrilindo Local),
+  // or following the cards on a swapped split board
   let bannerEntries = $derived.by((): ScoreboardBannerEntry[] => {
     const b = bannerView;
     if (!b) return [];
     const list = Array.isArray(b.entries) && b.entries.length > 0 ? b.entries : [b];
-    return [...list].sort((x, y) => (x.side === y.side ? 0 : x.side === "ao" ? -1 : 1));
+    return [...list].sort((x, y) => (x.side === y.side ? 0 : x.side === sides[0] ? -1 : 1));
   });
   let bannerDismissTimer: any = null;
 
@@ -307,7 +356,8 @@
   let bannerColumns = $derived.by((): BannerColumn[] => {
     const scores = currentBanner ? bannerEntries : [];
     const cols: BannerColumn[] = [];
-    for (const side of ["ao", "aka"] as const) {
+    for (const side of sides) {
+      if (!showsSide(boardView, side)) continue;
       const entry = scores.find((e) => e.side === side);
       const vr = vrRequests[side];
       if (entry) cols.push({ key: `score-${side}`, side, kind: "score", entry });
@@ -507,10 +557,15 @@
   let aoShownScore = $derived(isKata ? aoTotalPoints : aoScore);
   let showJudgePanel = $derived(isKata && showKataScoreOverlay);
 
-  // Kumite: an 8-point lead ends the bout (same rule as KUMITE_MAX_LEAD on the control
-  // panel). The leader's score blinks and the end buzzer sounds once, as at 00.00.
-  const KUMITE_MAX_LEAD = 8;
-  let gapWinner = $derived.by((): "aka" | "ao" | null => {
+  // Kumite: the winner's score blinks until the winner banner covers it. The winner is the
+  // control panel's (hansoku and the operator beat the score), never worked out here.
+  let blinkSide = $derived.by((): BoardSide | null => {
+    if (isKata || isMatchFinished) return null;
+    return matchWinner === "1" ? "aka" : matchWinner === "2" ? "ao" : null;
+  });
+
+  // An 8-point lead ends the bout: the end buzzer sounds once, as at 00.00.
+  let gapLeader = $derived.by((): "aka" | "ao" | null => {
     if (isKata) return null;
     if (akaScore - aoScore >= KUMITE_MAX_LEAD) return "aka";
     if (aoScore - akaScore >= KUMITE_MAX_LEAD) return "ao";
@@ -520,7 +575,7 @@
   let suppressGapBuzzer = true;
   let hasHydrated = false;
   $effect(() => {
-    const w = gapWinner;
+    const w = gapLeader;
     if (w && w !== gapBuzzedFor && !isMatchFinished && !suppressGapBuzzer) {
       playEndBuzzer();
     }
@@ -669,6 +724,9 @@
 
     if (incomingMatchId !== null) shownMatchId = incomingMatchId;
     if (data.tatami) tatamiNumber = Number(data.tatami);
+    boardView = boardViewFromPayload(data, boardView);
+    // A board that just opened takes its placement at once, without the swap glide
+    if (!hasHydrated) animatedView = boardView;
     const wasJudgePanel = isKata && showKataScoreOverlay;
     const wasTotalVisible = showKataTotal && !holdKataTotal;
     if (data.category !== undefined) categoryName = String(data.category ?? "");
@@ -908,6 +966,55 @@
 })}
   {@const scoreVisible = !isKata || (showKataTotal && !holdKataTotal)}
   {@const shownValue = scoreVisible ? c.score : 0}
+  {#if isSplit}
+    <!-- Half of the split board: identity on top, a giant score below. Colour follows
+         the corner, everything else mirrors with the side it stands on. -->
+    <section class="sp-card is-{c.side} {placeOf(c.side)}" class:is-win={blinkSide === c.side}>
+      <div class="sp-rail" aria-hidden="true">{c.label}</div>
+      <div class="sp-main">
+        <div class="sp-head">
+          <div class="sp-logo">
+            <img
+              src={formatLogoUrl(c.logo)}
+              alt="Logo {c.label}"
+              onerror={(e) => { (e.currentTarget as HTMLImageElement).src = "/img/idn-flag.png"; }}
+            />
+          </div>
+          <div class="sp-id">
+            {#if isTeamMatch && c.teamName}
+              <div class="sp-team" use:fitText={c.teamName}>{formatTeamTag(c.teamName)}</div>
+            {/if}
+            <h1 class="sp-name" use:fitTwoLines={c.name}>{c.name}</h1>
+            <p class="sp-club" use:fitText={c.club}>{c.club}</p>
+            {#if showJudgePanel && c.kataName}
+              <p class="sp-kata" use:fitText={c.kataName}>{c.kataName}</p>
+            {/if}
+          </div>
+        </div>
+        <div class="sp-body">
+          {#if !isKata}
+            <!-- Fixed slots, so the score never moves when a mark comes or goes -->
+            <div class="sp-marks">
+              <span class="sp-senshu" class:is-on={c.senshu} title="Senshu" aria-hidden={!c.senshu}>S</span>
+              {#if vrEnabled}
+                <img
+                  class="sp-vr"
+                  class:is-used={c.side === "aka" ? akaVrUsed : aoVrUsed}
+                  src="/img/vr-{c.side}.png"
+                  alt="VR"
+                />
+              {/if}
+            </div>
+          {/if}
+          <div class="sp-score">
+            {#key shownValue}
+              <span class="sp-score-val" class:is-kata={isKata}>{shownValue}</span>
+            {/key}
+          </div>
+        </div>
+      </div>
+    </section>
+  {:else}
   <section
     class="sb-card sb-card-{c.side}"
     class:is-kata={isKata}
@@ -966,7 +1073,7 @@
 
     <div
       class="sb-score-box"
-      class:is-gap-win={gapWinner === c.side}
+      class:is-win={blinkSide === c.side}
     >
       {#if !isKata && c.senshu}
         <span class="sb-senshu" title="Senshu">S</span>
@@ -976,10 +1083,18 @@
       {/key}
     </div>
   </section>
+  {/if}
+{/snippet}
+
+<!-- Oswald has no tabular figures ("1" is much narrower than "0"), so every
+     character sits in a fixed-width cell; otherwise the timer would change
+     width and shift sideways on every tick. -->
+{#snippet timerDigits()}
+  <span class="sb-timer-digits">{#each timerFormatted.mmss.split("") as ch}<span class={ch === ":" ? "sb-tsep" : "sb-tdig"}>{ch}</span>{/each}<span class="sb-timer-ms"><span class="sb-tsep">.</span>{#each timerFormatted.msStr.split("") as ch}<span class="sb-tdig">{ch}</span>{/each}</span></span>
 {/snippet}
 
 <div class="sb-frame" bind:clientHeight={frameHeight}>
-<div class="sb-root">
+<div class="sb-root" class:is-split={isSplit} class:is-solo={solo !== null} bind:this={rootEl}>
   <!-- ==================== CLEAN NEUTRAL STANDBY SCREEN (before any live match opens) ==================== -->
   {#if !hasActiveMatch}
     <div class="sb-standby" role="status" aria-live="polite">
@@ -1036,13 +1151,17 @@
           {tr.reason === "no_bouts" ? "TIDAK ADA PARTAI" : "SKOR & SKOR KECIL IMBANG"}
         </div>
         <div class="sb-draw-names" in:fly|global={riseIn(2)} out:fade|global={{ duration: 180 }}>
-          <span class="sb-draw-chip aka">{tr.akaName || "TIM AKA"}</span>
-          <span class="sb-draw-score">{tr.akaWins} – {tr.aoWins}</span>
-          <span class="sb-draw-chip ao">{tr.aoName || "TIM AO"}</span>
+          {#each drawSides as side, i (side)}
+            {#if i === 1}
+              <span class="sb-draw-score">{drawSides.map((d) => (d === "aka" ? tr.akaWins : tr.aoWins)).join(" – ")}</span>
+            {/if}
+            {@const teamName = side === "aka" ? tr.akaName || "TIM AKA" : tr.aoName || "TIM AO"}
+            <div class="sb-draw-chip {side}"><span class="sb-draw-name" use:fitTwoLines={teamName}>{teamName}</span></div>
+          {/each}
         </div>
         {#if tr.totalBouts > 0}
           <div class="sb-team-small-summary" in:fly|global={riseIn(2)} out:fade|global={{ duration: 180 }}>
-            SKOR KECIL · AKA {tr.akaPoints} – {tr.aoPoints} AO
+            SKOR KECIL · {drawSides[0].toUpperCase()} {drawSides.map((d) => (d === "aka" ? tr.akaPoints : tr.aoPoints)).join(" – ")} {drawSides[1].toUpperCase()}
           </div>
         {/if}
         <div class="sb-winner-foot" in:fly|global={riseIn(3)} out:fade|global={{ duration: 180 }}>
@@ -1061,7 +1180,7 @@
       <div
         class="sb-winner sb-winner-{akaWon ? 'aka' : 'ao'} sb-winner-team"
         role="status"
-        transition:wipe|global={{ from: akaWon ? "top" : "bottom", duration: 750 }}
+        transition:wipe|global={{ from: winnerWipeFrom(akaWon ? "aka" : "ao"), duration: 750 }}
       >
         <div class="sb-winner-shine" aria-hidden="true"></div>
 
@@ -1124,13 +1243,17 @@
         <div class="sb-winner-ribbon" in:fly|global={riseIn(0)} out:fade|global={{ duration: winnerInstant ? 0 : 180 }}>HIKIWAKE</div>
         <div class="sb-draw-title" in:fly|global={riseIn(1)} out:fade|global={{ duration: winnerInstant ? 0 : 180 }}>SERI</div>
         <div class="sb-draw-names" in:fly|global={riseIn(2)} out:fade|global={{ duration: winnerInstant ? 0 : 180 }}>
-          <span class="sb-draw-chip aka">{akaName}</span>
-          {#if winnerScoreVisible}
-            <span class="sb-draw-score">{akaShownScore} – {aoShownScore}</span>
-          {:else}
-            <span class="sb-draw-vs">VS</span>
-          {/if}
-          <span class="sb-draw-chip ao">{aoName}</span>
+          {#each drawSides as side, i (side)}
+            {#if i === 1}
+              {#if winnerScoreVisible}
+                <span class="sb-draw-score">{drawSides.map((d) => (d === "aka" ? akaShownScore : aoShownScore)).join(" – ")}</span>
+              {:else}
+                <span class="sb-draw-vs">VS</span>
+              {/if}
+            {/if}
+            {@const name = side === "aka" ? akaName : aoName}
+            <div class="sb-draw-chip {side}"><span class="sb-draw-name" use:fitTwoLines={name}>{name}</span></div>
+          {/each}
         </div>
         <div class="sb-winner-foot" in:fly|global={riseIn(3)} out:fade|global={{ duration: winnerInstant ? 0 : 180 }}>
           {categoryName} · {matchRound} · PARTAI {matchNumber}
@@ -1140,7 +1263,7 @@
       <div
         class="sb-winner sb-winner-{winnerInfo.side}"
         role="status"
-        transition:wipe|global={{ from: winnerView === "1" ? "top" : "bottom", duration: winnerInstant ? 0 : 750 }}
+        transition:wipe|global={{ from: winnerWipeFrom(winnerView === "1" ? "aka" : "ao"), duration: winnerInstant ? 0 : 750 }}
       >
         <div class="sb-winner-shine" aria-hidden="true"></div>
 
@@ -1226,7 +1349,7 @@
     </div>
   {/if}
 
-  <!-- ==================== COUNTDOWN POP UP: KATA PREPARATION (35 s) / MEDICAL TIME (3 min) ==================== -->
+  <!-- ==================== COUNTDOWN POP UP: KATA PREPARATION (35 s) / MEDICAL TIME (1–3 min) ==================== -->
   {#if prep && prep.kind !== "waiting"}
     {@const timeUp = prepRemainingMs <= 0}
     <div
@@ -1297,7 +1420,7 @@
       <!-- Scores and Video Review share one banner: one column per corner -->
       <div
         class="sb-banner-overlay"
-        class:is-dual={bannerColumns.length > 1}
+        class:is-dual={solo === null && (isSplit || bannerColumns.length > 1)}
         role="alert"
         aria-live="assertive"
         transition:bannerPop|global={{ duration: 280 }}
@@ -1306,7 +1429,7 @@
           {#if col.kind === "score"}
             {@const entry = col.entry}
             <div
-              class="sb-banner-col is-{entry.side}"
+              class="sb-banner-col is-{entry.side} {placeOf(entry.side)}"
               class:has-flags={(entry.judges ?? 0) > 0}
               in:bannerPop={{ duration: 280 }}
             >
@@ -1316,7 +1439,7 @@
                 <span>{entry.side === "aka" ? akaName : aoName}</span>
               </div>
               <div class="sb-banner-title">{entry.title}</div>
-              <div class="sb-banner-subtitle">{entry.subtitle}</div>
+              <div class="sb-banner-subtitle" use:fitText={entry.subtitle}>{entry.subtitle}</div>
               {#if (entry.judges ?? 0) > 0}
                 <!-- One flag per judge who called this point -->
                 <div class="sb-banner-flags">
@@ -1337,7 +1460,7 @@
           {:else}
             {@const vr = col.vr}
             <!-- Video Review: same banner as a score -->
-            <div class="sb-banner-col sb-vr-col is-{vr.side} is-vr-{vr.status}" in:bannerPop={{ duration: 280 }}>
+            <div class="sb-banner-col sb-vr-col is-{vr.side} {placeOf(vr.side)} is-vr-{vr.status}" in:bannerPop={{ duration: 280 }}>
               <div class="sb-banner-side-badge">
                 <span>{vr.side === "aka" ? "AKA" : "AO"}</span>
                 <span class="sb-banner-side-sep">/</span>
@@ -1361,6 +1484,7 @@
       </div>
     {/if}
 
+    {#if showsSide(boardView, "aka")}
     {@render combatantCard({
       side: "aka",
       label: "AKA",
@@ -1374,6 +1498,7 @@
       penalties: akaPenalties,
       teamName: teamAkaName,
     })}
+    {/if}
 
     <!-- Kata judge scores sit between AKA and AO (the timer footer gives up its
          space, kata is not timed). The slot is always in the grid so its row can
@@ -1384,19 +1509,25 @@
       <div class="sb-judges" aria-label="Skor juri" style="--jcount: {judgeCount}">
         {#each judgeDecisions as decision, idx}
           <div class="sb-judge-pod" style="--i: {idx}">
-            <div class="sb-jscore aka" class:leading={decision === "aka"}>
-              {akaJudgeScores[idx]?.trim() || "–"}
-            </div>
+            <!-- Solo: no comparison with the corner that is not on the board -->
+            {#if showsSide(boardView, "aka")}
+              <div class="sb-jscore aka {placeOf('aka')}" class:leading={solo !== null || decision === "aka"}>
+                {akaJudgeScores[idx]?.trim() || "–"}
+              </div>
+            {/if}
             <div class="sb-jlabel">JURI {idx + 1}</div>
-            <div class="sb-jscore ao" class:leading={decision === "ao"}>
-              {aoJudgeScores[idx]?.trim() || "–"}
-            </div>
+            {#if showsSide(boardView, "ao")}
+              <div class="sb-jscore ao {placeOf('ao')}" class:leading={solo !== null || decision === "ao"}>
+                {aoJudgeScores[idx]?.trim() || "–"}
+              </div>
+            {/if}
           </div>
         {/each}
       </div>
     {/if}
     </div>
 
+    {#if showsSide(boardView, "ao")}
     {@render combatantCard({
       side: "ao",
       label: "AO",
@@ -1410,10 +1541,54 @@
       penalties: aoPenalties,
       teamName: teamAoName,
     })}
+    {/if}
+
+    {#if isSplit && solo === null}
+      <!-- On the seam: the team score (beregu), otherwise the Ambrilindo mark -->
+      <div class="sp-core" class:is-hidden={bannerColumns.length > 0} class:is-team={isTeamMatch}>
+        {#if isTeamMatch}
+          <div class="sp-core-label">{totalBouts === 0 ? "0 PARTAI" : `PARTAI ${activeBoutRound}/${totalBouts}`}</div>
+          <div class="sp-core-score">
+            {#each sides as side (side)}
+              <span class="sp-core-num is-{side}">{side === "aka" ? teamAkaScore : teamAoScore}</span>
+            {/each}
+          </div>
+          <div class="sp-core-label">POIN {sides.map((d) => (d === "aka" ? teamAkaPoints : teamAoPoints)).join(" – ")}</div>
+        {:else}
+          <img src="/img/ambrilindo-mark.png" alt="Ambrilindo" />
+        {/if}
+      </div>
+    {/if}
   </main>
   </div>
 
   <!-- ==================== FOOTER: TIMER (hidden while the kata judges show) ==================== -->
+  {#if isSplit}
+  <footer class="sp-deck" class:is-collapsed={showJudgePanel} aria-hidden={showJudgePanel}>
+    {#each (["aka", "ao"] as const).filter((s) => showsSide(boardView, s)) as side (side)}
+      {@const penalties = (side === "aka" ? akaPenalties : aoPenalties) as Record<string, boolean>}
+      {@const kataName = side === "aka" ? akaKataName : aoKataName}
+      <div class="sp-deck-side is-{side} {placeOf(side)}">
+        {#if !isKata}
+          <div class="sp-lamps" aria-label="Penalti {side.toUpperCase()}">
+            {#each ["c1", "c2", "c3", "hc", "h"] as penalty}
+              <div class="sp-lamp" class:is-active={penalties[penalty]}><span>{penalty.toUpperCase()}</span></div>
+            {/each}
+          </div>
+        {:else if kataName}
+          <div class="sp-deck-kata" use:fitTwoLines={kataName}>{kataName}</div>
+        {/if}
+      </div>
+    {/each}
+    <div
+      class="sp-timer {solo ? placeOf(solo) : ''}"
+      class:is-running={isTimerRunning}
+      class:is-warning={isTimerRunning && timerMs <= 15000 && timerMs > 0}
+    >
+      {@render timerDigits()}
+    </div>
+  </footer>
+  {:else}
   <footer class="sb-footer" class:is-collapsed={showJudgePanel} aria-hidden={showJudgePanel}>
       <div class="sb-footer-left">
         <img src="/img/ambrilindo-logo-dark.png" alt="Ambrilindo" class="sb-sponsor-brand" />
@@ -1424,10 +1599,7 @@
         class:is-running={isTimerRunning}
         class:is-warning={isTimerRunning && timerMs <= 15000 && timerMs > 0}
       >
-        <!-- Oswald has no tabular figures ("1" is much narrower than "0"), so every
-             character sits in a fixed-width cell; otherwise the timer would change
-             width and shift sideways on every tick. -->
-        <span class="sb-timer-digits">{#each timerFormatted.mmss.split("") as ch}<span class={ch === ":" ? "sb-tsep" : "sb-tdig"}>{ch}</span>{/each}<span class="sb-timer-ms"><span class="sb-tsep">.</span>{#each timerFormatted.msStr.split("") as ch}<span class="sb-tdig">{ch}</span>{/each}</span></span>
+        {@render timerDigits()}
       </div>
 
       <div class="sb-footer-right">
@@ -1446,6 +1618,7 @@
         {/if}
       </div>
   </footer>
+  {/if}
 
 </div>
 
@@ -1979,31 +2152,37 @@
   color: var(--sb-white);
 }
 
+/* Both names get the same width, so a long one never squeezes the other */
 .sb-draw-names {
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: stretch;
   gap: 3cqh;
-  max-width: 100%;
 }
 
 .sb-draw-chip {
   min-width: 0;
-  font-size: 6cqh;
-  font-weight: 700;
-  line-height: 1;
-  padding: 1.4cqh 3cqh;
+  display: flex;
+  align-items: center;
+  padding: 1.4cqh 2.4cqh;
   border-radius: 1.2cqh;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+}
+/* Up to two lines before the text shrinks (fitTwoLines) */
+.sb-draw-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 6.6cqh;
+  font-weight: 700;
+  line-height: 1.08;
+  text-wrap: balance;
 }
 .sb-draw-chip.aka { background-color: var(--sb-aka); }
 .sb-draw-chip.ao { background-color: var(--sb-ao); }
 
 .sb-draw-vs,
 .sb-draw-score {
-  flex-shrink: 0;
+  align-self: center;
   font-size: 9cqh;
   font-weight: 700;
   line-height: 1;
@@ -2014,6 +2193,11 @@
 .sb-winner-team {
   z-index: 66;
 }
+/* The team draw has two more rows than a bout draw */
+.sb-winner-draw.sb-winner-team { gap: 1.5cqh; padding-block: 2cqh; }
+.sb-winner-draw.sb-winner-team > * { flex-shrink: 0; }
+.sb-winner-draw.sb-winner-team .sb-draw-title { font-size: 14cqh; }
+.sb-winner-draw.sb-winner-team .sb-draw-name { font-size: 6cqh; }
 .sb-team-reason-pill {
   font-size: 4.4cqh;
   font-weight: 700;
@@ -2366,11 +2550,11 @@
   overflow: hidden;
 }
 
-/* 8-point lead: the winner's number blinks hard until the bout changes */
-.sb-score-box.is-gap-win .sb-score-val {
-  animation: sbGapBlink 0.5s steps(1, end) infinite;
+/* The winner's number blinks hard until the winner banner covers it */
+.sb-score-box.is-win .sb-score-val {
+  animation: sbWinBlink 0.5s steps(1, end) infinite;
 }
-@keyframes sbGapBlink {
+@keyframes sbWinBlink {
   0% { opacity: 1; }
   50% { opacity: 0.08; }
 }
@@ -2650,6 +2834,7 @@
 }
 
 .sb-banner-subtitle {
+  max-width: 100%;
   font-size: 22cqh;
   font-weight: 700;
   line-height: 0.95;
@@ -2967,15 +3152,431 @@
   text-transform: uppercase;
 }
 
+/* ==================== SPLIT BOARD (side by side) ====================
+   Two full colour fields meet on a slanted seam; the timer sits between the
+   penalty lamps below. Colour comes from is-aka / is-ao, placement and mirroring
+   from at-left / at-right. A half is only ~89cqh wide on a 16:9 screen, so widths
+   are capped in cqw as well and a 4:3 projector still fits. */
+.sb-root.is-split {
+  --sp-slant: 7cqh;
+  --sp-seam: 0.7cqh;
+  --sp-deck-h: 25cqh;
+}
+.is-split .is-aka { --c: var(--sb-aka); --c-lite: #e3203f; --c-deep: var(--sb-aka-deep); --c-night: #3d050e; }
+.is-split .is-ao { --c: var(--sb-ao); --c-lite: #1f5ae0; --c-deep: var(--sb-ao-deep); --c-night: #04133d; }
+
+.is-split .sb-arena {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) 0cqh;
+  padding: 0;
+}
+/* The judges open exactly where the deck folds away, so the halves stay put */
+.is-split .sb-arena.has-judges { grid-template-rows: minmax(0, 1fr) var(--sp-deck-h); }
+.is-split .sb-judges-slot { grid-row: 2; grid-column: 1 / -1; }
+
+/* Each half (and its banner) reaches past the middle by half the slant */
+.sp-card,
+.is-split .sb-banner-col {
+  grid-row: 1;
+  --reach: calc((var(--sp-seam) - var(--sp-slant)) / 2);
+}
+.sp-card.at-left,
+.is-split .sb-banner-col.at-left {
+  grid-column: 1;
+  margin-right: var(--reach);
+  clip-path: polygon(0 0, 100% 0, calc(100% - var(--sp-slant)) 100%, 0 100%);
+}
+.sp-card.at-right,
+.is-split .sb-banner-col.at-right {
+  grid-column: 2;
+  margin-left: var(--reach);
+  clip-path: polygon(var(--sp-slant) 0, 100% 0, 100% 100%, 0 100%);
+}
+
+.sp-card {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+  background: radial-gradient(95% 85% at 50% 66%, var(--c-lite) 0%, var(--c) 48%, var(--c-deep) 100%);
+}
+.sp-card.at-right { flex-direction: row-reverse; }
+/* Faint light bands parallel to the seam, strongest near it */
+.sp-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: repeating-linear-gradient(95.7deg, rgba(255, 255, 255, 0.055) 0 5cqh, transparent 5cqh 13cqh);
+}
+.sp-card.at-left::before { mask-image: linear-gradient(90deg, transparent 25%, #000); }
+.sp-card.at-right::before { mask-image: linear-gradient(270deg, transparent 25%, #000); }
+
+/* AO / AKA strip on the outer edge */
+.sp-rail {
+  position: relative;
+  flex: none;
+  width: 8cqh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  writing-mode: vertical-rl;
+  background-color: var(--c-deep);
+  font-family: var(--sb-display);
+  font-weight: 700;
+  font-size: 6.4cqh;
+  letter-spacing: 0.8cqh;
+  line-height: 1;
+}
+.sp-card.at-left .sp-rail { transform: rotate(180deg); }
+
+.sp-main {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 2.4cqh 2.4cqh 0;
+}
+
+.sp-head {
+  flex: none;
+  height: 23cqh;
+  display: flex;
+  align-items: center;
+  gap: 2.2cqh;
+}
+.sp-card.at-left .sp-head { padding-right: calc(var(--sp-slant) * 0.6); }
+.sp-card.at-right .sp-head { flex-direction: row-reverse; padding-left: calc(var(--sp-slant) * 0.9); }
+
+.sp-logo {
+  flex: none;
+  width: min(18cqh, 10.2cqw);
+  aspect-ratio: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.2cqh;
+  border-radius: 1.6cqh;
+  background-color: rgba(0, 0, 0, 0.26);
+}
+.sp-logo img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 0.6cqh; }
+
+.sp-id {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.8cqh;
+  font-family: var(--sb-display);
+  text-transform: uppercase;
+}
+.sp-card.at-right .sp-id { text-align: right; }
+.sp-team,
+.sp-club,
+.sp-kata {
+  margin: 0;
+  line-height: 1.1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sp-team { font-size: 3.4cqh; font-weight: 500; color: rgba(255, 255, 255, 0.85); }
+.sp-name {
+  margin: 0;
+  font-size: 8.4cqh;
+  font-weight: 700;
+  line-height: 1.04;
+  text-wrap: balance;
+  color: var(--sb-white);
+}
+.sp-club { font-size: 4.8cqh; font-weight: 500; color: rgba(255, 255, 255, 0.9); }
+.sp-kata { font-size: 4.8cqh; font-weight: 700; color: var(--sb-gold); }
+/* An extra line above or below the name: the name gives up a little */
+.sp-team ~ .sp-name,
+.sp-name:has(~ .sp-kata) { font-size: 7cqh; }
+
+.sp-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+}
+.sp-card.at-right .sp-body { flex-direction: row-reverse; }
+
+/* Senshu and the VR card, on the outer side of the score */
+.sp-marks {
+  flex: none;
+  width: 11cqh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2.4cqh;
+}
+.sp-senshu {
+  width: 11cqh;
+  height: 11cqh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  background-color: var(--sb-gold);
+  color: var(--sb-ink);
+  font-family: var(--sb-display);
+  font-weight: 700;
+  font-size: 7.6cqh;
+  line-height: 1;
+  opacity: 0;
+  transform: scale(0.6);
+  transition: opacity 0.2s ease, transform 0.35s cubic-bezier(0.2, 1.4, 0.4, 1);
+}
+.sp-senshu.is-on { opacity: 1; transform: none; }
+.sp-vr {
+  width: 11cqh;
+  height: 11cqh;
+  object-fit: contain;
+  filter: drop-shadow(0 0 1.2cqh rgba(255, 255, 255, 0.45));
+  transition: opacity 0.25s ease, transform 0.25s ease;
+}
+.sp-vr.is-used { opacity: 0; transform: scale(0.8); }
+
+.sp-score {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+/* Clear of the plate on the seam */
+.sp-card.at-left .sp-score { padding-right: 9cqh; }
+.sp-card.at-right .sp-score { padding-left: 9cqh; }
+.sp-score-val {
+  font-family: var(--sb-display);
+  font-weight: 700;
+  font-size: min(46cqh, 26cqw);
+  line-height: 0.85;
+  /* Oswald's digits sit low in their line box; this centres them optically */
+  margin-top: -0.09em;
+  color: var(--sb-white);
+  text-shadow: 0 1cqh 3cqh rgba(0, 0, 0, 0.32);
+  animation: sbScorePop 0.35s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.sp-score-val.is-kata { animation-duration: 0.7s; }
+.sp-card.is-win .sp-score-val { animation: sbWinBlink 0.5s steps(1, end) infinite; }
+
+/* Beregu: the plate is wider, so the score gives it room (more so on 4:3) */
+.sb-arena:has(.sp-core.is-team) .sp-card.at-left .sp-score { padding-right: 13cqh; }
+.sb-arena:has(.sp-core.is-team) .sp-card.at-right .sp-score { padding-left: 13cqh; }
+.sb-arena:has(.sp-core.is-team) .sp-score-val { font-size: min(43cqh, 24.5cqw); }
+@container (max-aspect-ratio: 8/5) {
+  .sb-arena:has(.sp-core.is-team) .sp-score-val { font-size: 19cqw; }
+}
+
+/* Plate on the seam */
+.sp-core {
+  position: absolute;
+  z-index: 5;
+  left: 50%;
+  top: calc((100cqh - 6cqh - var(--sp-deck-h)) * 0.66);
+  transform: translate(-50%, -50%);
+  width: 15cqh;
+  height: 15cqh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  background-color: var(--sb-bar-bg);
+  font-family: var(--sb-display);
+  transition: opacity 0.2s ease;
+}
+.sp-core.is-hidden { opacity: 0; }
+.sp-core img { width: 66%; height: 66%; object-fit: contain; }
+.sp-core.is-team {
+  width: auto;
+  height: auto;
+  gap: 1.2cqh;
+  padding: 1.6cqh;
+  border-radius: 2cqh;
+}
+.sp-core-label { font-size: 3.2cqh; font-weight: 700; line-height: 1; color: var(--sb-gold); white-space: nowrap; }
+.sp-core-score { display: flex; gap: 0.6cqh; }
+.sp-core-num {
+  min-width: 11cqh;
+  padding: 0.6cqh 1cqh 1cqh;
+  border-radius: 1.2cqh;
+  background-color: var(--c);
+  font-size: 14cqh;
+  font-weight: 700;
+  line-height: 1;
+  text-align: center;
+}
+
+/* Deck: penalties (kumite) or kata name on each side of the timer */
+.sp-deck {
+  flex: none;
+  height: var(--sp-deck-h);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  overflow: hidden;
+  background-color: var(--sb-bar-bg);
+  transition: height 0.8s cubic-bezier(0.65, 0, 0.35, 1);
+}
+.sp-deck.is-collapsed { height: 0; }
+.sp-deck-side {
+  grid-row: 1;
+  min-width: 0;
+  height: var(--sp-deck-h);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 2.4cqh;
+  background: linear-gradient(180deg, var(--c-deep) 0%, var(--c-night) 100%);
+}
+/* Runs under the slanted ends of the timer */
+.sp-deck-side.at-left { grid-column: 1; margin-right: -4cqh; padding-right: 4cqh; }
+.sp-deck-side.at-right { grid-column: 3; margin-left: -4cqh; padding-left: 4cqh; }
+
+.sp-lamps { width: 100%; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0.9cqh; }
+.sp-lamp {
+  height: 13cqh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 1cqh;
+  border: 0.35cqh solid rgba(255, 255, 255, 0.26);
+  background-color: rgba(0, 0, 0, 0.22);
+  color: rgba(255, 255, 255, 0.55);
+  font-family: var(--sb-display);
+  font-weight: 700;
+  font-size: min(5.6cqh, 3.2cqw);
+  line-height: 1;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+.sp-lamp.is-active { background-color: var(--sb-gold); border-color: var(--sb-gold); color: var(--sb-ink); }
+
+.sp-deck-kata {
+  width: 100%;
+  font-family: var(--sb-display);
+  font-weight: 700;
+  font-size: 7.4cqh;
+  line-height: 1.08;
+  text-align: center;
+  text-transform: uppercase;
+  text-wrap: balance;
+  color: var(--sb-gold);
+}
+
+.sp-timer {
+  grid-row: 1;
+  grid-column: 2;
+  position: relative;
+  z-index: 1;
+  height: var(--sp-deck-h);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 6cqh;
+  background-color: #000;
+  clip-path: polygon(4cqh 0, calc(100% - 4cqh) 0, 100% 100%, 0 100%);
+}
+.sp-timer::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1.1cqh;
+  background-color: rgba(255, 255, 255, 0.28);
+}
+.sp-timer .sb-timer-digits { font-size: min(22cqh, 12.4cqw); }
+.sp-timer.is-running::before { background-color: var(--sb-gold); }
+.sp-timer.is-running .sb-timer-digits { color: var(--sb-gold); }
+.sp-timer.is-warning { background-color: #2b0808; }
+.sp-timer.is-warning::before { background-color: var(--sb-warn); }
+.sp-timer.is-warning .sb-timer-digits { color: var(--sb-warn); animation: sbTimerAlert 0.7s infinite alternate; }
+
+/* Point / VR banner: covers only its own half, the opponent stays in view */
+.is-split .sb-banner-overlay { inset: 0; gap: 0; }
+.is-split .sb-banner-col {
+  border-radius: 0;
+  padding: 2cqh 8cqh;
+  background: radial-gradient(90% 80% at 50% 50%, var(--c-lite) 0%, var(--c) 50%, var(--c-deep) 100%);
+}
+.is-split .sb-banner-overlay.is-dual .sb-banner-title { font-size: 9cqh; }
+.is-split .sb-banner-overlay.is-dual .sb-banner-subtitle { font-size: 17cqh; }
+.is-split .sb-banner-overlay.is-dual .has-flags .sb-banner-subtitle { font-size: 15cqh; }
+.is-split .sb-banner-overlay.is-dual .has-flags .sb-banner-flags { margin-top: 1.6cqh; }
+.is-split .sb-banner-overlay.is-dual .sb-vr-col .sb-banner-subtitle { font-size: 13cqh; }
+.is-split .sb-banner-overlay.is-dual .sb-vr-request { font-size: 6cqh; }
+.is-split .sb-hantei { inset: 0; border-radius: 0; }
+
+/* Kata judges: both scores side by side under the judge's number */
+.is-split .sb-judges { min-height: var(--sp-deck-h); padding: 1.6cqh 2cqh; background-color: var(--sb-bar-bg); }
+.is-split .sb-judge-pod {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 1.2cqh 0.6cqh;
+}
+.is-split .sb-jlabel { grid-row: 1; grid-column: 1 / -1; font-size: 4cqh; }
+.is-split .sb-jscore { grid-row: 2; font-size: calc(min(8.4cqh, 4.7cqw) * 5 / max(var(--jcount), 5)); }
+.is-split .sb-jscore.at-left { grid-column: 1; }
+.is-split .sb-jscore.at-right { grid-column: 2; }
+
+/* ==================== SOLO (one corner fills the board) ====================
+   The split half without its seam: identity on the corner's own side, the score on
+   the other. at-left / at-right still mirror it, so AO and AKA stand where they do
+   on the split board. */
+.is-solo .sp-card,
+.is-solo .sb-banner-overlay .sb-banner-col { grid-column: 1 / -1; margin: 0; clip-path: none; }
+.is-solo .sb-banner-overlay { grid-template-columns: minmax(0, 1fr); }
+.is-solo .sp-rail { width: 11cqh; font-size: 9cqh; letter-spacing: 1.2cqh; }
+.is-solo .sp-main { flex-direction: row; align-items: stretch; gap: 3cqh; padding: 2.4cqh 4cqh; }
+.is-solo .sp-card.at-right .sp-main { flex-direction: row-reverse; }
+
+.is-solo .sp-card .sp-head {
+  flex: 1.15 1 0;
+  min-width: 0;
+  height: auto;
+  flex-direction: column;
+  justify-content: center;
+  align-items: stretch;
+  gap: 2.6cqh;
+  padding: 0;
+}
+.is-solo .sp-logo { width: min(20cqh, 13cqw); align-self: flex-start; }
+.is-solo .sp-card.at-right .sp-logo { align-self: flex-end; }
+.is-solo .sp-id { flex: none; gap: 1cqh; }
+.is-solo .sp-team { font-size: 4.6cqh; }
+.is-solo .sp-name { font-size: min(12.5cqh, 8cqw); }
+.is-solo .sp-club,
+.is-solo .sp-kata { font-size: min(6.6cqh, 4.4cqw); }
+.is-solo .sp-head:has(.sp-team, .sp-kata) .sp-logo { width: min(15cqh, 10cqw); }
+.is-solo .sp-head:has(.sp-team, .sp-kata) .sp-name { font-size: min(10.5cqh, 7cqw); }
+
+.is-solo .sp-body { flex: 1 1 0; min-width: 0; }
+.is-solo .sp-card .sp-score { padding: 0; }
+.is-solo .sp-score-val { font-size: min(58cqh, 33cqw); }
+
+/* One side of the deck, the timer runs to the opposite edge */
+.is-solo .sp-deck { grid-template-columns: minmax(0, 1fr) auto; }
+.is-solo .sp-deck:has(.sp-timer.at-right) { grid-template-columns: auto minmax(0, 1fr); }
+.is-solo .sp-deck-side.at-right { grid-column: 2; }
+.is-solo .sp-timer.at-left { grid-column: 2; clip-path: polygon(4cqh 0, 100% 0, 100% 100%, 0 100%); }
+.is-solo .sp-timer.at-right { grid-column: 1; clip-path: polygon(0 0, calc(100% - 4cqh) 0, 100% 100%, 0 100%); }
+.is-solo .sp-deck-kata { font-size: 9cqh; }
+
+.is-solo .sb-judge-pod .sb-jscore { grid-column: 1 / -1; font-size: calc(min(12cqh, 7cqw) * 5 / max(var(--jcount), 5)); }
+
 @media (prefers-reduced-motion: reduce) {
   .sb-root * {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
-  /* A signal, not decoration: keep the 8-point blink and the VR card pulse on venue PCs
+  /* A signal, not decoration: keep the winner blink and the VR card pulse on venue PCs
      with animations turned off */
-  .sb-root .sb-score-box.is-gap-win .sb-score-val {
+  .sb-root .sb-score-box.is-win .sb-score-val,
+  .sb-root .sp-card.is-win .sp-score-val {
     animation-duration: 0.5s !important;
     animation-iteration-count: infinite !important;
   }

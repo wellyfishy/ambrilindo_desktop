@@ -258,6 +258,14 @@ pub struct EnrichedDetailBagan {
     #[serde(default)]
     #[sqlx(default)]
     pub win_reason: Option<String>,
+    /// Kumite techniques of each corner in the order scored, as a JSON array of point values
+    /// (1 Yuko, 2 Waza-ari, 3 Ippon). Empty on bouts scored before this was recorded.
+    #[serde(default)]
+    #[sqlx(default)]
+    pub techniques1: Option<String>,
+    #[serde(default)]
+    #[sqlx(default)]
+    pub techniques2: Option<String>,
     /// Whether the parent bracket has Video Review active (filled by live tatami queries)
     #[serde(default)]
     #[sqlx(default)]
@@ -816,6 +824,11 @@ pub struct SaveMatchInput {
     pub penalties2: Option<String>,
     #[serde(default)]
     pub win_reason: Option<String>,
+    /// Kumite techniques per corner, JSON array of 1 / 2 / 3 ("" = cleared, None = leave unchanged)
+    #[serde(default)]
+    pub techniques1: Option<String>,
+    #[serde(default)]
+    pub techniques2: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1363,7 +1376,7 @@ pub struct RepechageResult {
 }
 
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RoundRobinAthleteStanding {
     pub athlete_id: i64,
     pub athlete_name: String,
@@ -1379,9 +1392,26 @@ pub struct RoundRobinAthleteStanding {
     pub points_diff: i32,
     pub standings_points: f32,
     pub rank: i32,
+    /// Points earned against the athletes with the same standings points (0 when alone)
+    pub head_to_head: i32,
+    pub yuko_for: i32,
+    pub waza_for: i32,
+    pub ippon_for: i32,
+    pub yuko_against: i32,
+    pub waza_against: i32,
+    pub ippon_against: i32,
+    /// Finished bouts whose techniques were recorded; below `played`, the counts are partial
+    pub technique_bouts: i32,
+    /// Belt of each bout in playing order ("AKA" / "AO")
+    pub belt_sequence: Vec<String>,
+    pub belt_changes: i32,
+    /// Same number = equal on every ranking rule; None when the rules separate the athlete
+    pub tie_group: Option<i32>,
+    /// The operator already decided the order of this tie group
+    pub tie_decided: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RoundRobinMatrixCell {
     pub match_id: Option<i64>,
     pub round: i32,
@@ -1394,6 +1424,12 @@ pub struct RoundRobinMatrixCell {
     pub row_score: Option<String>,
     pub col_score: Option<String>,
     pub row_result: Option<String>,
+    /// Standings points the row athlete got from this bout (3 / 1 / 0), None until finished
+    pub row_points: Option<i32>,
+    /// Belt of the row athlete in this bout: "AKA" | "AO"
+    pub row_belt: Option<String>,
+    /// Bout number in playing order (1 = first bout of the bracket)
+    pub bout_number: i32,
     pub assigned_tatami_id: Option<i64>,
 }
 
@@ -1409,6 +1445,10 @@ pub struct RoundRobinData {
     pub total_matches: usize,
     pub finished_matches: usize,
     pub is_completed: bool,
+    /// All bouts are done but a tie on every rule still decides a medal: the operator must order it
+    pub needs_tiebreak: bool,
+    pub is_kata: bool,
+    pub total_rounds: i32,
     pub podium: BaganPodium,
 }
 

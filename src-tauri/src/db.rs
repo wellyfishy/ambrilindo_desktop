@@ -20,7 +20,7 @@ use crate::models::{
     TimetableRow, UpdateMatchAthletesInput, Utusan,
     AssignBoutAthletesInput, TeamBoutItem, TeamCandidateAthlete, TeamMatchInfo,
     RepechageInfo, RepechageResult,
-    RoundRobinAthleteStanding, RoundRobinData, RoundRobinMatrixCell,
+    RoundRobinData,
     AssignWasitTatamiInput, AutoAssignPanelInput, EnrichedWasit, EnrichedWasitTatami, SaveWasitInput,
     TatamiPanelOverview, WasitImportRow, WasitImportPreview, WasitImportSummary, BoutWasit, BoutPanel, BoutSeatInput,
     BoutApprovalState, BoutStatusRow, ApprovalQueue, ApprovalQueueItem, ApprovalLogItem, EventRefereeSettings, RevisionNotice, RefereeBusy,
@@ -135,6 +135,7 @@ impl DatabaseManager {
         info!("Database mounted: {:?} (Media: {:?})", path, media_dir);
 
         let _ = crate::sync::SyncService::ensure_sync_queue_table(&pool).await;
+        crate::sync::SyncService::ensure_unsent_table(&pool).await;
         Self::ensure_performance_indexes(&pool).await;
         Self::ensure_bagan_layout_column(&pool).await;
         Self::ensure_bagan_kind_columns(&pool).await;
@@ -217,6 +218,8 @@ impl DatabaseManager {
         for (col, ddl) in [
             ("bagan_kind", "ALTER TABLE backend_bagan ADD COLUMN bagan_kind TEXT"),
             ("pool_index", "ALTER TABLE backend_bagan ADD COLUMN pool_index INTEGER"),
+            // Order the operator gave to round-robin athletes no rule separates (JSON ids, best first)
+            ("rr_tiebreak", "ALTER TABLE backend_bagan ADD COLUMN rr_tiebreak TEXT"),
         ] {
             let has_col: bool = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM pragma_table_info('backend_bagan') WHERE name = ?",
@@ -261,7 +264,7 @@ impl DatabaseManager {
 
     /// Ensures WKF Kumite persisted metadata columns exist on `backend_detailbagan`.
     async fn ensure_detailbagan_wkf_columns(pool: &Pool<Sqlite>) {
-        for col in ["senshu", "penalties1", "penalties2", "win_reason"] {
+        for col in ["senshu", "penalties1", "penalties2", "win_reason", "techniques1", "techniques2"] {
             let has_col: bool = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM pragma_table_info('backend_detailbagan') WHERE name = ?",
             )
@@ -1751,7 +1754,7 @@ impl DatabaseManager {
                 "SELECT d.bagan_id, d.round, d.urutan, d.atlet1_id, d.atlet2_id, d.selesai
                  FROM backend_detailbagan d
                  JOIN backend_bagan b ON d.bagan_id = b.id
-                 WHERE b.event_id = ? AND COALESCE(d.team, 0) = 0 AND COALESCE(d.round, 0) != 5"
+                 WHERE b.event_id = ? AND COALESCE(d.team, 0) = 0 AND (COALESCE(d.round, 0) != 5 OR COALESCE(b.round_robin, 0) = 1 OR b.bagan_kind = 'round_robin')"
             )
             .bind(event_id)
             .fetch_all(pool)
@@ -1785,9 +1788,10 @@ impl DatabaseManager {
 
         if let Some(ref mut b) = bagan {
             let rows: Vec<(i64, Option<i32>, Option<i32>, Option<i64>, Option<i64>, bool)> = sqlx::query_as(
-                "SELECT bagan_id, round, urutan, atlet1_id, atlet2_id, selesai
-                 FROM backend_detailbagan
-                 WHERE bagan_id = ? AND COALESCE(team, 0) = 0 AND COALESCE(round, 0) != 5"
+                "SELECT d.bagan_id, d.round, d.urutan, d.atlet1_id, d.atlet2_id, d.selesai
+                 FROM backend_detailbagan d
+                 JOIN backend_bagan b ON d.bagan_id = b.id
+                 WHERE d.bagan_id = ? AND COALESCE(d.team, 0) = 0 AND (COALESCE(d.round, 0) != 5 OR COALESCE(b.round_robin, 0) = 1 OR b.bagan_kind = 'round_robin')"
             )
             .bind(bagan_id)
             .fetch_all(pool)
@@ -2497,277 +2501,171 @@ impl DatabaseManager {
         Ok(bagan_id)
     }
 
-    /// Calculates round-robin standings and cross-table matrix.
-    /// Supports both integer Kumite scores and decimal Kata scores (e.g. "24.6"),
-    /// and uses a strict total-order sort (never panics on 3-way head-to-head cycles in Rust 2024).
-    pub fn calculate_round_robin_matrix_and_standings(
-        &self,
-        athletes: &[EnrichedAtlet],
-        matches: &[EnrichedDetailBagan],
-    ) -> (Vec<RoundRobinAthleteStanding>, Vec<Vec<RoundRobinMatrixCell>>) {
-        let parse_score_f64 = |opt: Option<&str>| -> f64 {
-            opt.and_then(|s| s.trim().replace(',', ".").parse::<f64>().ok())
-                .filter(|v| v.is_finite())
-                .unwrap_or(0.0)
-        };
+    /// Athletes, bouts and the operator's tie decisions of a round-robin bagan, for `round_robin::compute`.
+    async fn round_robin_result(
+        conn: &mut sqlx::SqliteConnection,
+        bagan_id: i64,
+    ) -> Result<crate::round_robin::RoundRobinResult, String> {
+        let matches = sqlx::query_as::<_, EnrichedDetailBagan>(
+            r#"
+            SELECT
+                d.id, d.bagan_id, d.round, d.urutan, d.atlet1_id, d.atlet2_id,
+                d.score1, d.score2, d.scorekecil1, d.scorekecil2,
+                d.vr1, d.vr2, d.kata1, d.kata2, d.pemenang, d.hantei, d.selesai, d.team,
+                COALESCE(t.tatami_number, d.assigned_tatami_id) as assigned_tatami_id, d.kode,
+                d.win_reason, d.techniques1, d.techniques2,
+                NULL as atlet1_nama, NULL as atlet1_kontingen, NULL as atlet1_logo, NULL as atlet1_is_priority,
+                NULL as atlet2_nama, NULL as atlet2_kontingen, NULL as atlet2_logo, NULL as atlet2_is_priority
+            FROM backend_detailbagan d
+            LEFT JOIN backend_tatami t ON d.assigned_tatami_id = t.id
+            WHERE d.bagan_id = ? AND COALESCE(d.team, 0) = 0
+            ORDER BY d.round ASC, d.urutan ASC
+            "#
+        )
+        .bind(bagan_id)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|e| format!("Gagal membaca partai round-robin: {}", e))?;
 
-        let mut standings_map: std::collections::HashMap<i64, RoundRobinAthleteStanding> = athletes
-            .iter()
-            .map(|a| {
-                (
-                    a.id,
-                    RoundRobinAthleteStanding {
-                        athlete_id: a.id,
-                        athlete_name: a.nama_atlet.clone().unwrap_or_default(),
-                        utusan_name: a.utusan_nama.clone().unwrap_or_default(),
-                        perguruan_name: a.perguruan_nama.clone().unwrap_or_default(),
-                        logo: a.utusan_logo.clone(),
-                        played: 0,
-                        won: 0,
-                        lost: 0,
-                        drawn: 0,
-                        points_for: 0,
-                        points_against: 0,
-                        points_diff: 0,
-                        standings_points: 0.0,
-                        rank: 0,
-                    },
-                )
-            })
-            .collect();
-
-        // Keep tenths-scaled float totals for accurate Kata decimal comparison & tiebreaks
-        let mut pf_exact: std::collections::HashMap<i64, f64> = std::collections::HashMap::new();
-        let mut pa_exact: std::collections::HashMap<i64, f64> = std::collections::HashMap::new();
-
-        // 1. Process match results
-        for m in matches {
-            if !m.selesai || m.team {
-                continue;
-            }
-            let (Some(a1_id), Some(a2_id)) = (m.atlet1_id, m.atlet2_id) else {
-                continue;
-            };
-
-            let s1_f = parse_score_f64(m.score1.as_deref());
-            let s2_f = parse_score_f64(m.score2.as_deref());
-            *pf_exact.entry(a1_id).or_insert(0.0) += s1_f;
-            *pa_exact.entry(a1_id).or_insert(0.0) += s2_f;
-            *pf_exact.entry(a2_id).or_insert(0.0) += s2_f;
-            *pa_exact.entry(a2_id).or_insert(0.0) += s1_f;
-
-            let s1_int = s1_f.round() as i32;
-            let s2_int = s2_f.round() as i32;
-
-            if let Some(entry1) = standings_map.get_mut(&a1_id) {
-                entry1.played += 1;
-                entry1.points_for += s1_int;
-                entry1.points_against += s2_int;
-            }
-            if let Some(entry2) = standings_map.get_mut(&a2_id) {
-                entry2.played += 1;
-                entry2.points_for += s2_int;
-                entry2.points_against += s1_int;
-            }
-
-            let is_a1_win = match m.pemenang.as_deref() {
-                Some("1") => true,
-                Some("2") | Some("3") => false,
-                _ => s1_f > s2_f + 1e-6,
-            };
-            let is_a2_win = match m.pemenang.as_deref() {
-                Some("2") => true,
-                Some("1") | Some("3") => false,
-                _ => s2_f > s1_f + 1e-6,
-            };
-
-            if is_a1_win {
-                if let Some(entry1) = standings_map.get_mut(&a1_id) {
-                    entry1.won += 1;
-                    entry1.standings_points += 3.0;
-                }
-                if let Some(entry2) = standings_map.get_mut(&a2_id) {
-                    entry2.lost += 1;
-                }
-            } else if is_a2_win {
-                if let Some(entry2) = standings_map.get_mut(&a2_id) {
-                    entry2.won += 1;
-                    entry2.standings_points += 3.0;
-                }
-                if let Some(entry1) = standings_map.get_mut(&a1_id) {
-                    entry1.lost += 1;
-                }
-            } else {
-                // Draw
-                if let Some(entry1) = standings_map.get_mut(&a1_id) {
-                    entry1.drawn += 1;
-                    entry1.standings_points += 1.0;
-                }
-                if let Some(entry2) = standings_map.get_mut(&a2_id) {
-                    entry2.drawn += 1;
-                    entry2.standings_points += 1.0;
-                }
-            }
-        }
-
-        // Calculate points_diff
-        for entry in standings_map.values_mut() {
-            entry.points_diff = entry.points_for - entry.points_against;
-        }
-
-        // 2. Deterministic total-order ranking (strict weak ordering; never panics on 3-way H2H cycles):
-        //    Group by standings_points (tenths), compute mini-league points within each tied group
-        //    (for 2-way ties this equals direct H2H; for 3+-way ties it is transitive mini-table points),
-        //    then sort by overall exact points_diff, exact points_for, athlete_id.
-        let mut standings: Vec<RoundRobinAthleteStanding> = standings_map.into_values().collect();
-        let mut by_pts: std::collections::BTreeMap<i64, Vec<i64>> = std::collections::BTreeMap::new();
-        for s in &standings {
-            let key = (s.standings_points * 10.0).round() as i64;
-            by_pts.entry(key).or_default().push(s.athlete_id);
-        }
-
-        let mut mini_pts: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
-        for group_ids in by_pts.values() {
-            if group_ids.len() < 2 {
-                continue;
-            }
-            let group_set: std::collections::HashSet<i64> = group_ids.iter().copied().collect();
-            for m in matches {
-                if !m.selesai || m.team {
-                    continue;
-                }
-                let (Some(a1), Some(a2)) = (m.atlet1_id, m.atlet2_id) else { continue };
-                if !group_set.contains(&a1) || !group_set.contains(&a2) {
-                    continue;
-                }
-                let s1_f = parse_score_f64(m.score1.as_deref());
-                let s2_f = parse_score_f64(m.score2.as_deref());
-                let w1 = match m.pemenang.as_deref() {
-                    Some("1") => true,
-                    Some("2") | Some("3") => false,
-                    _ => s1_f > s2_f + 1e-6,
-                };
-                let w2 = match m.pemenang.as_deref() {
-                    Some("2") => true,
-                    Some("1") | Some("3") => false,
-                    _ => s2_f > s1_f + 1e-6,
-                };
-                if w1 {
-                    *mini_pts.entry(a1).or_insert(0) += 3;
-                } else if w2 {
-                    *mini_pts.entry(a2).or_insert(0) += 3;
-                } else {
-                    *mini_pts.entry(a1).or_insert(0) += 1;
-                    *mini_pts.entry(a2).or_insert(0) += 1;
-                }
-            }
-        }
-
-        standings.sort_by_key(|s| {
-            let pts_key = (s.standings_points * 10.0).round() as i64;
-            let mini_key = mini_pts.get(&s.athlete_id).copied().unwrap_or(0);
-            let pf = pf_exact.get(&s.athlete_id).copied().unwrap_or(0.0);
-            let pa = pa_exact.get(&s.athlete_id).copied().unwrap_or(0.0);
-            let diff_key = ((pf - pa) * 100.0).round() as i64;
-            let pf_key = (pf * 100.0).round() as i64;
-            (
-                std::cmp::Reverse(pts_key),
-                std::cmp::Reverse(mini_key),
-                std::cmp::Reverse(diff_key),
-                std::cmp::Reverse(pf_key),
-                s.athlete_id,
+        let athletes = sqlx::query_as::<_, EnrichedAtlet>(
+            r#"
+            SELECT
+                a.id, a.event_id, a.nama_atlet, a.nik, a.kode_atlet, a.additional_code, a.is_priority,
+                a.perguruan_id, p.nama_perguruan as perguruan_nama,
+                a.utusan_id, u.nama_utusan as utusan_nama, u.logo as utusan_logo,
+                a.nomor_tanding_id, nt.nama_nomor_tanding as nomor_tanding_nama,
+                'Tournament' as nomor_tanding_tipe,
+                nt.is_bob
+            FROM backend_atlet a
+            LEFT JOIN backend_perguruan p ON a.perguruan_id = p.id
+            LEFT JOIN backend_utusan u ON a.utusan_id = u.id
+            LEFT JOIN backend_nomortanding nt ON a.nomor_tanding_id = nt.id
+            WHERE a.id IN (
+                SELECT atlet1_id FROM backend_detailbagan WHERE bagan_id = ? AND atlet1_id IS NOT NULL
+                UNION
+                SELECT atlet2_id FROM backend_detailbagan WHERE bagan_id = ? AND atlet2_id IS NOT NULL
             )
-        });
+            "#
+        )
+        .bind(bagan_id)
+        .bind(bagan_id)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|e| format!("Gagal membaca atlet round-robin: {}", e))?;
 
-        // Assign ranks
-        for (idx, item) in standings.iter_mut().enumerate() {
-            item.rank = (idx + 1) as i32;
+        let manual: Option<String> = sqlx::query_scalar("SELECT rr_tiebreak FROM backend_bagan WHERE id = ?")
+            .bind(bagan_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|e| format!("Gagal membaca urutan atlet seri: {}", e))?
+            .flatten();
+        let manual: Vec<i64> = manual.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+
+        Ok(crate::round_robin::compute(&athletes, &matches, &manual))
+    }
+
+    /// Writes the podium of a round-robin bagan from its results: empty until every bout is
+    /// finished, and while a full tie on a medal place waits for the operator.
+    async fn refresh_round_robin_podium(conn: &mut sqlx::SqliteConnection, bagan_id: i64) -> Result<(), String> {
+        let (total, finished): (i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*), COALESCE(SUM(selesai = 1), 0) FROM backend_detailbagan WHERE bagan_id = ? AND COALESCE(team, 0) = 0"
+        )
+        .bind(bagan_id)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|e| format!("Gagal menghitung partai round-robin: {}", e))?;
+
+        let podium = if total > 0 && finished == total {
+            Self::round_robin_result(&mut *conn, bagan_id).await?.podium()
+        } else {
+            [None; 4]
+        };
+        sqlx::query("UPDATE backend_bagan SET juara_1_id = ?, juara_2_id = ?, juara_3a_id = ?, juara_3b_id = ? WHERE id = ?")
+            .bind(podium[0])
+            .bind(podium[1])
+            .bind(podium[2])
+            .bind(podium[3])
+            .bind(bagan_id)
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| format!("Gagal mengupdate podium round-robin: {}", e))?;
+        Ok(())
+    }
+
+    /// The operator's order for athletes that every ranking rule leaves level (best first).
+    /// `athlete_ids` must be exactly one tie group. A later result change drops the decision.
+    pub async fn set_round_robin_tiebreak(&self, bagan_id: i64, athlete_ids: Vec<i64>) -> Result<(), String> {
+        let pool = self.get_pool()?;
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(|e| format!("Gagal memulai transaksi: {}", e))?;
+
+        let open: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM backend_detailbagan WHERE bagan_id = ? AND COALESCE(team, 0) = 0 AND COALESCE(selesai, 0) = 0"
+        )
+        .bind(bagan_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| format!("Gagal memeriksa partai round-robin: {}", e))?;
+        if open > 0 {
+            return Err(format!("Masih ada {open} partai yang belum selesai. Urutan baru bisa ditentukan setelah semua partai selesai."));
         }
 
-        // 3. Construct cross-table matrix rows
-        let mut matrix_rows: Vec<Vec<RoundRobinMatrixCell>> = Vec::new();
-        for row_a in &standings {
-            let mut row_cells: Vec<RoundRobinMatrixCell> = Vec::new();
-            for col_a in &standings {
-                if row_a.athlete_id == col_a.athlete_id {
-                    row_cells.push(RoundRobinMatrixCell {
-                        match_id: None,
-                        round: 0,
-                        urutan: 0,
-                        row_athlete_id: row_a.athlete_id,
-                        col_athlete_id: col_a.athlete_id,
-                        is_self: true,
-                        is_finished: false,
-                        winner_id: None,
-                        row_score: None,
-                        col_score: None,
-                        row_result: None,
-                        assigned_tatami_id: None,
-                    });
-                } else {
-                    let match_opt = matches.iter().find(|m| {
-                        (m.atlet1_id == Some(row_a.athlete_id) && m.atlet2_id == Some(col_a.athlete_id))
-                            || (m.atlet1_id == Some(col_a.athlete_id) && m.atlet2_id == Some(row_a.athlete_id))
-                    });
+        let result = Self::round_robin_result(&mut *tx, bagan_id).await?;
+        let wanted: std::collections::BTreeSet<i64> = athlete_ids.iter().copied().collect();
+        let mut groups: HashMap<i32, std::collections::BTreeSet<i64>> = HashMap::new();
+        for s in &result.standings {
+            if let Some(g) = s.tie_group {
+                groups.entry(g).or_default().insert(s.athlete_id);
+            }
+        }
+        if wanted.len() != athlete_ids.len() || !groups.values().any(|g| *g == wanted) {
+            return Err("Atlet yang diurutkan tidak sama dengan atlet yang hasilnya masih sama. Muat ulang bagan lalu coba lagi.".to_string());
+        }
 
-                    if let Some(m) = match_opt {
-                        let is_row_a1 = m.atlet1_id == Some(row_a.athlete_id);
-                        let row_score = if is_row_a1 { m.score1.clone() } else { m.score2.clone() };
-                        let col_score = if is_row_a1 { m.score2.clone() } else { m.score1.clone() };
-                        let row_winner_id = match m.pemenang.as_deref() {
-                            Some("1") => m.atlet1_id,
-                            Some("2") => m.atlet2_id,
-                            _ => None,
-                        };
+        // Keep the decisions of the other tie groups
+        let mut order: Vec<i64> = result
+            .standings
+            .iter()
+            .filter(|s| s.tie_decided && !wanted.contains(&s.athlete_id))
+            .map(|s| s.athlete_id)
+            .collect();
+        order.extend(athlete_ids);
+        sqlx::query("UPDATE backend_bagan SET rr_tiebreak = ? WHERE id = ?")
+            .bind(serde_json::to_string(&order).unwrap_or_default())
+            .bind(bagan_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("Gagal menyimpan urutan atlet: {}", e))?;
 
-                        let row_result = if m.selesai {
-                            if row_winner_id == Some(row_a.athlete_id) {
-                                Some("W".to_string())
-                            } else if row_winner_id == Some(col_a.athlete_id) {
-                                Some("L".to_string())
-                            } else {
-                                Some("D".to_string())
-                            }
-                        } else {
-                            None
-                        };
-
-                        row_cells.push(RoundRobinMatrixCell {
-                            match_id: Some(m.id),
-                            round: m.round.unwrap_or(1),
-                            urutan: m.urutan.unwrap_or(1),
-                            row_athlete_id: row_a.athlete_id,
-                            col_athlete_id: col_a.athlete_id,
-                            is_self: false,
-                            is_finished: m.selesai,
-                            winner_id: row_winner_id,
-                            row_score,
-                            col_score,
-                            row_result,
-                            assigned_tatami_id: m.assigned_tatami_id,
-                        });
-                    } else {
-                        row_cells.push(RoundRobinMatrixCell {
-                            match_id: None,
-                            round: 0,
-                            urutan: 0,
-                            row_athlete_id: row_a.athlete_id,
-                            col_athlete_id: col_a.athlete_id,
-                            is_self: false,
-                            is_finished: false,
-                            winner_id: None,
-                            row_score: None,
-                            col_score: None,
-                            row_result: None,
-                            assigned_tatami_id: None,
-                        });
-                    }
+        let before = Self::podium_fields(&mut *tx, bagan_id).await;
+        Self::refresh_round_robin_podium(&mut *tx, bagan_id).await?;
+        if Self::podium_fields(&mut *tx, bagan_id).await != before {
+            let event: Option<(i64, Option<String>, bool)> = sqlx::query_as(
+                "SELECT e.id, NULLIF(TRIM(e.kode_event), ''), e.is_live_sync_enabled
+                   FROM backend_bagan b JOIN backend_event e ON e.id = b.event_id WHERE b.id = ?"
+            )
+            .bind(bagan_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| format!("Gagal memuat event bagan: {}", e))?;
+            if let Some((event_id, code, true)) = event {
+                let code = code.unwrap_or_else(|| format!("EV{}", event_id));
+                if let Some(payload) = Self::podium_payload(&mut *tx, &code, bagan_id).await {
+                    Self::enqueue_live_sync(&mut *tx, Some(event_id), "api/final-result/", payload).await;
+                }
+            } else if let Some((event_id, _, false)) = event {
+                let category: Option<i64> = sqlx::query_scalar("SELECT nomor_tanding_id FROM backend_bagan WHERE id = ?")
+                    .bind(bagan_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap_or(None);
+                if let Some(c) = category {
+                    crate::sync::SyncService::note_unsent(&mut *tx, event_id, "kategori", c, false).await;
                 }
             }
-            matrix_rows.push(row_cells);
         }
 
-        (standings, matrix_rows)
+        tx.commit().await.map_err(|e| format!("Gagal menyimpan urutan atlet: {}", e))?;
+        Ok(())
     }
 
     /// Fetches all data for a round-robin bagan including standings, matrix, and podium
@@ -2780,11 +2678,11 @@ impl DatabaseManager {
             id: i64,
             nama_bagan: String,
             nomor_tanding_id: Option<i64>,
-            round_robin: bool,
+            tipe_tanding: Option<String>,
         }
 
         let bagan: Option<BaganRow> = sqlx::query_as(
-            "SELECT id, nama_bagan, nomor_tanding_id, round_robin FROM backend_bagan WHERE id = ?"
+            "SELECT id, nama_bagan, nomor_tanding_id, CAST(tipe_tanding AS TEXT) AS tipe_tanding FROM backend_bagan WHERE id = ?"
         )
         .bind(bagan_id)
         .fetch_optional(pool)
@@ -2811,7 +2709,10 @@ impl DatabaseManager {
         // Fetch athletes for this bagan
         let athletes = self.get_athletes_for_bagan(bagan_id).await.unwrap_or_default();
 
-        let (standings, matrix_rows) = self.calculate_round_robin_matrix_and_standings(&athletes, &matches);
+        let total_rounds = matches.iter().filter_map(|m| m.round).max().unwrap_or(0);
+        let mut conn = pool.acquire().await.map_err(|e| format!("Gagal membuka koneksi database: {}", e))?;
+        let result = Self::round_robin_result(&mut conn, bagan_id).await?;
+        drop(conn);
         let podium = self.get_bagan_podium(bagan_id).await?;
 
         Ok(RoundRobinData {
@@ -2820,11 +2721,14 @@ impl DatabaseManager {
             nomor_tanding_id: bagan.nomor_tanding_id,
             nomor_tanding_name,
             athletes,
-            standings,
-            matrix_rows,
+            needs_tiebreak: is_completed && result.medal_tie,
+            standings: result.standings,
+            matrix_rows: result.matrix_rows,
             total_matches,
             finished_matches,
             is_completed,
+            is_kata: bagan.tipe_tanding.as_deref() == Some("1"),
+            total_rounds,
             podium,
         })
     }
@@ -2840,7 +2744,7 @@ impl DatabaseManager {
                 d.score1, d.score2, d.scorekecil1, d.scorekecil2,
                 d.vr1, d.vr2, d.kata1, d.kata2, d.pemenang, d.hantei, d.selesai, d.team,
                 COALESCE(t.tatami_number, d.assigned_tatami_id) as assigned_tatami_id, d.kode,
-                d.senshu, d.penalties1, d.penalties2, d.win_reason,
+                d.senshu, d.penalties1, d.penalties2, d.win_reason, d.techniques1, d.techniques2,
                 a1.nama_atlet as atlet1_nama,
                 CASE 
                     WHEN p1.nama_perguruan IS NOT NULL AND u1.nama_utusan IS NOT NULL AND p1.nama_perguruan != u1.nama_utusan 
@@ -2865,7 +2769,9 @@ impl DatabaseManager {
             LEFT JOIN backend_atlet a2 ON d.atlet2_id = a2.id
             LEFT JOIN backend_utusan u2 ON a2.utusan_id = u2.id
             LEFT JOIN backend_perguruan p2 ON a2.perguruan_id = p2.id
-            WHERE d.bagan_id = ? AND COALESCE(d.team, 0) = 0 AND COALESCE(d.round, 0) != 5
+            LEFT JOIN backend_bagan b ON b.id = d.bagan_id
+            WHERE d.bagan_id = ? AND COALESCE(d.team, 0) = 0
+              AND (COALESCE(d.round, 0) != 5 OR COALESCE(b.round_robin, 0) = 1 OR b.bagan_kind = 'round_robin')
             ORDER BY d.round ASC, d.urutan ASC
             "#
         )
@@ -2885,7 +2791,7 @@ impl DatabaseManager {
                 d.score1, d.score2, d.scorekecil1, d.scorekecil2,
                 d.vr1, d.vr2, d.kata1, d.kata2, d.pemenang, d.hantei, d.selesai, d.team,
                 COALESCE(t.tatami_number, d.assigned_tatami_id) as assigned_tatami_id, d.kode,
-                d.senshu, d.penalties1, d.penalties2, d.win_reason,
+                d.senshu, d.penalties1, d.penalties2, d.win_reason, d.techniques1, d.techniques2,
                 a1.nama_atlet as atlet1_nama,
                 CASE 
                     WHEN p1.nama_perguruan IS NOT NULL AND u1.nama_utusan IS NOT NULL AND p1.nama_perguruan != u1.nama_utusan 
@@ -2963,7 +2869,7 @@ impl DatabaseManager {
                 d.score1, d.score2, d.scorekecil1, d.scorekecil2,
                 d.vr1, d.vr2, d.kata1, d.kata2, d.pemenang, d.hantei, d.selesai, d.team,
                 COALESCE(t.tatami_number, d.assigned_tatami_id) as assigned_tatami_id, d.kode,
-                d.senshu, d.penalties1, d.penalties2, d.win_reason,
+                d.senshu, d.penalties1, d.penalties2, d.win_reason, d.techniques1, d.techniques2,
                 a1.nama_atlet as atlet1_nama,
                 CASE 
                     WHEN p1.nama_perguruan IS NOT NULL AND u1.nama_utusan IS NOT NULL AND p1.nama_perguruan != u1.nama_utusan 
@@ -3063,7 +2969,7 @@ impl DatabaseManager {
                 d.score1, d.score2, d.scorekecil1, d.scorekecil2,
                 d.vr1, d.vr2, d.kata1, d.kata2, d.pemenang, d.hantei, d.selesai, d.team,
                 COALESCE(t.tatami_number, d.assigned_tatami_id) as assigned_tatami_id, d.kode,
-                d.senshu, d.penalties1, d.penalties2, d.win_reason,
+                d.senshu, d.penalties1, d.penalties2, d.win_reason, d.techniques1, d.techniques2,
                 a1.nama_atlet as atlet1_nama,
                 CASE 
                     WHEN p1.nama_perguruan IS NOT NULL AND u1.nama_utusan IS NOT NULL AND p1.nama_perguruan != u1.nama_utusan 
@@ -3958,6 +3864,39 @@ impl DatabaseManager {
     }
 
     /// Deletes all brackets and match records for an entire event
+    /// "Hapus semua bagan", then queue the deletion for the web (live sync on + linked event).
+    pub async fn delete_all_bagans_and_queue(&self, event_id: i64) -> Result<(), String> {
+        let before = crate::sync::SyncService::bagan_categories(self.get_pool()?, event_id).await?;
+        self.delete_all_bagans(event_id).await?;
+        self.queue_deleted_since(event_id, before).await;
+        Ok(())
+    }
+
+    /// "Hapus semua bagan festival", then queue the deletion for the web.
+    pub async fn delete_all_festival_bagans_and_queue(&self, event_id: i64) -> Result<u64, String> {
+        let before = crate::sync::SyncService::bagan_categories(self.get_pool()?, event_id).await?;
+        let count = self.delete_all_festival_bagans(event_id).await?;
+        self.queue_deleted_since(event_id, before).await;
+        Ok(count)
+    }
+
+    /// Queues a web prune of the categories that lost a bracket since `before`.
+    async fn queue_deleted_since(&self, event_id: i64, before: Vec<(i64, i64)>) {
+        let Ok(pool) = self.get_pool() else { return };
+        let left: std::collections::HashSet<i64> = match crate::sync::SyncService::bagan_categories(pool, event_id).await {
+            Ok(now) => now.into_iter().map(|(id, _)| id).collect(),
+            Err(e) => {
+                tracing::warn!("Hapus bagan tidak dikirim ke web: {e}");
+                return;
+            }
+        };
+        let lost: std::collections::BTreeSet<i64> = before.into_iter().filter(|(id, _)| !left.contains(id)).map(|(_, c)| c).collect();
+        if !lost.is_empty() {
+            let lost: Vec<i64> = lost.into_iter().collect();
+            crate::sync::SyncService::queue_prune_deleted_bagans(pool, self.get_db_path(), event_id, &lost).await;
+        }
+    }
+
     pub async fn delete_all_bagans(&self, event_id: i64) -> Result<(), String> {
         let pool = self.get_pool()?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(|e| format!("Gagal memulai transaksi: {}", e))?;
@@ -5609,16 +5548,6 @@ impl DatabaseManager {
             }
         }
 
-        // Winner is AKA ("1") or AO ("2"); a bout inside a team match may also end
-        // hikiwake ("3"). Empty only for an open bout or a round-robin draw. Anything else
-        // would mark the bout finished with nobody advancing.
-        if let Some(p) = input.pemenang.as_deref().map(str::trim) {
-            let draw_ok = is_team_child_bout && p == "3";
-            if !p.is_empty() && p != "1" && p != "2" && !draw_ok {
-                return Err(format!("Pemenang tidak valid: \"{}\" (harus AKA atau AO)", p));
-            }
-        }
-
         // Fetch bagan metadata to identify explicit bracket kind / multi-pool context
         let bagan_meta: Option<(i32, Option<i64>, Option<String>, Option<i64>, bool, bool, Option<String>, Option<i32>)> = sqlx::query_as(
             "SELECT pool, nomor_tanding_id, nama_bagan, event_id, round_robin, COALESCE(has_vr, 0), bagan_kind, pool_index FROM backend_bagan WHERE id = ?"
@@ -5633,6 +5562,31 @@ impl DatabaseManager {
         let nama_bagan_upper = nama_bagan.unwrap_or_default().to_uppercase();
         let kind_str = bagan_kind.as_deref();
         let is_round_robin = is_round_robin || kind_str == Some("round_robin");
+
+        // Winner is AKA ("1") or AO ("2"); a bout inside a team match or a kumite round-robin bout
+        // may also end hikiwake ("3"). Empty only for an open bout. Anything else would mark the
+        // bout finished with nobody advancing.
+        let winner = input.pemenang.as_deref().map(str::trim).unwrap_or("");
+        let is_kata_bagan = sqlx::query_scalar::<_, Option<String>>("SELECT CAST(tipe_tanding AS TEXT) FROM backend_bagan WHERE id = ?")
+            .bind(bagan_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| format!("Gagal memuat jenis tanding: {}", e))?
+            .flatten()
+            .as_deref()
+            == Some("1");
+        let draw_ok = is_team_child_bout || (is_round_robin && !is_kata_bagan);
+        if !matches!(winner, "" | "1" | "2") && !(winner == "3" && draw_ok) {
+            return Err(format!("Pemenang tidak valid: \"{}\" (harus AKA atau AO)", winner));
+        }
+        if input.selesai && is_round_robin && winner.is_empty() {
+            return Err(if is_kata_bagan {
+                "Pemenang (AKA atau AO) harus dipilih: partai kata round robin tidak bisa seri."
+            } else {
+                "Pilih pemenang, atau Hikiwake bila seri, sebelum menyelesaikan partai."
+            }
+            .to_string());
+        }
         let is_repechage = kind_str == Some("repechage")
             || (kind_str.is_none() && (nama_bagan_upper.contains("REFERCHANGE") || nama_bagan_upper.contains("REPECHAGE")));
         let is_festival = kind_str == Some("festival")
@@ -5799,109 +5753,30 @@ impl DatabaseManager {
             .map_err(|e| format!("Gagal menyimpan metadata WKF: {}", e))?;
         }
 
+        // 2d. Kumite techniques (Yuko / Waza-ari / Ippon) behind the score, for the round-robin statistics
+        if input.techniques1.is_some() || input.techniques2.is_some() {
+            sqlx::query(
+                "UPDATE backend_detailbagan
+                 SET techniques1 = COALESCE(?, techniques1), techniques2 = COALESCE(?, techniques2)
+                 WHERE id = ?"
+            )
+            .bind(&input.techniques1)
+            .bind(&input.techniques2)
+            .bind(input.match_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("Gagal menyimpan rincian teknik: {}", e))?;
+        }
+
         // 3. Handle bracket advancement or reopening
         if is_round_robin {
-            // Round-robin tournament logic:
-            // Check if all matches in this bagan are finished
-            let total_m: (i64,) = sqlx::query_as(
-                "SELECT COUNT(*) FROM backend_detailbagan WHERE bagan_id = ?"
-            )
-            .bind(bagan_id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|e| format!("Gagal menghitung partai round-robin: {}", e))?;
-
-            let fin_m: (i64,) = sqlx::query_as(
-                "SELECT COUNT(*) FROM backend_detailbagan WHERE bagan_id = ? AND selesai = 1"
-            )
-            .bind(bagan_id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|e| format!("Gagal menghitung partai selesai: {}", e))?;
-
-            if fin_m.0 == total_m.0 && total_m.0 > 0 {
-                // Fetch matches and athletes to compute final standings
-                let matches_db = sqlx::query_as::<_, EnrichedDetailBagan>(
-                    r#"
-                    SELECT 
-                        d.id, d.bagan_id, d.round, d.urutan, d.atlet1_id, d.atlet2_id,
-                        d.score1, d.score2, d.scorekecil1, d.scorekecil2,
-                        d.vr1, d.vr2, d.kata1, d.kata2, d.pemenang, d.hantei, d.selesai, d.team,
-                        d.assigned_tatami_id, d.kode,
-                        a1.nama_atlet as atlet1_nama,
-                        NULL as atlet1_kontingen,
-                        NULL as atlet1_logo,
-                        a1.is_priority as atlet1_is_priority,
-                        a2.nama_atlet as atlet2_nama,
-                        NULL as atlet2_kontingen,
-                        NULL as atlet2_logo,
-                        a2.is_priority as atlet2_is_priority
-                    FROM backend_detailbagan d
-                    LEFT JOIN backend_atlet a1 ON d.atlet1_id = a1.id
-                    LEFT JOIN backend_atlet a2 ON d.atlet2_id = a2.id
-                    WHERE d.bagan_id = ?
-                    ORDER BY d.round ASC, d.urutan ASC
-                    "#
-                )
-                .bind(bagan_id)
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(|e| format!("Gagal membaca partai round-robin: {}", e))?;
-
-                let athletes_db = sqlx::query_as::<_, EnrichedAtlet>(
-                    r#"
-                    SELECT 
-                        a.id, a.event_id, a.nama_atlet, a.nik, a.kode_atlet, a.additional_code, a.is_priority,
-                        a.perguruan_id, p.nama_perguruan as perguruan_nama,
-                        a.utusan_id, u.nama_utusan as utusan_nama, u.logo as utusan_logo,
-                        a.nomor_tanding_id, nt.nama_nomor_tanding as nomor_tanding_nama,
-                        'Tournament' as nomor_tanding_tipe,
-                        nt.is_bob
-                    FROM backend_atlet a
-                    LEFT JOIN backend_perguruan p ON a.perguruan_id = p.id
-                    LEFT JOIN backend_utusan u ON a.utusan_id = u.id
-                    LEFT JOIN backend_nomortanding nt ON a.nomor_tanding_id = nt.id
-                    WHERE a.id IN (
-                        SELECT atlet1_id FROM backend_detailbagan WHERE bagan_id = ? AND atlet1_id IS NOT NULL
-                        UNION
-                        SELECT atlet2_id FROM backend_detailbagan WHERE bagan_id = ? AND atlet2_id IS NOT NULL
-                    )
-                    "#
-                )
-                .bind(bagan_id)
-                .bind(bagan_id)
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(|e| format!("Gagal membaca atlet round-robin: {}", e))?;
-
-                let (standings, _) = self.calculate_round_robin_matrix_and_standings(&athletes_db, &matches_db);
-
-                let j1_id = standings.first().map(|s| s.athlete_id);
-                let j2_id = standings.get(1).map(|s| s.athlete_id);
-                let j3a_id = standings.get(2).map(|s| s.athlete_id);
-                let j3b_id = standings.get(3).map(|s| s.athlete_id);
-
-                sqlx::query(
-                    "UPDATE backend_bagan SET juara_1_id = ?, juara_2_id = ?, juara_3a_id = ?, juara_3b_id = ? WHERE id = ?"
-                )
-                .bind(j1_id)
-                .bind(j2_id)
-                .bind(j3a_id)
-                .bind(j3b_id)
+            // A changed result can change who is level with whom: ask the operator again.
+            sqlx::query("UPDATE backend_bagan SET rr_tiebreak = NULL WHERE id = ?")
                 .bind(bagan_id)
                 .execute(&mut *tx)
                 .await
-                .map_err(|e| format!("Gagal mengupdate podium round-robin: {}", e))?;
-            } else {
-                // If any match was reopened / reset, clear podium
-                sqlx::query(
-                    "UPDATE backend_bagan SET juara_1_id = NULL, juara_2_id = NULL, juara_3a_id = NULL, juara_3b_id = NULL WHERE id = ?"
-                )
-                .bind(bagan_id)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| format!("Gagal mereset podium round-robin: {}", e))?;
-            }
+                .map_err(|e| format!("Gagal mereset urutan atlet seri: {}", e))?;
+            Self::refresh_round_robin_podium(&mut *tx, bagan_id).await?;
         } else if is_festival && !is_team_child_bout {
             if input.selesai && input.pemenang.is_some() {
                 let pemenang_str = input.pemenang.as_deref().unwrap_or("");
@@ -6403,6 +6278,10 @@ impl DatabaseManager {
             .unwrap_or(None);
 
             if let Some((kode_event, is_live_sync_enabled)) = ev_info {
+                // The queue gets it only with live sync on; else it is noted, to offer it later.
+                if (input.selesai || was_finished) && !is_team_child_bout {
+                    crate::sync::SyncService::note_unsent(&mut *tx, ev_id, "partai", input.match_id, is_live_sync_enabled).await;
+                }
                 // Only a finished bout goes to the web: `/api/result/` always marks the bout
                 // finished there, so a running score would end it early. Bouts inside a team
                 // match are not on the web; their parent team bout is sent when it finishes.
@@ -6445,6 +6324,7 @@ impl DatabaseManager {
                         "vr2": input.vr2,
                         "selesai": input.selesai,
                         "hantei": input.hantei,
+                        "win_reason": input.win_reason.as_deref().unwrap_or(""),
                     });
 
                     if let Some(s1) = &input.scorekecil1 {
@@ -7921,7 +7801,7 @@ impl DatabaseManager {
             "SELECT db.id, db.bagan_id, db.selesai, db.atlet1_id, db.atlet2_id, COALESCE(b.round_robin, 0), b.bagan_kind
              FROM backend_detailbagan db
              JOIN backend_bagan b ON db.bagan_id = b.id
-             WHERE b.event_id = ? AND COALESCE(db.team, 0) = 0 AND COALESCE(db.round, 0) != 5"
+             WHERE b.event_id = ? AND COALESCE(db.team, 0) = 0 AND (COALESCE(db.round, 0) != 5 OR COALESCE(b.round_robin, 0) = 1 OR b.bagan_kind = 'round_robin')"
         )
         .bind(event_id)
         .fetch_all(pool)
@@ -10654,6 +10534,8 @@ impl DatabaseManager {
                 penalties1: None,
                 penalties2: None,
                 win_reason: None,
+                techniques1: None,
+                techniques2: None,
             })
             .await?;
         }
@@ -10669,7 +10551,8 @@ impl DatabaseManager {
             "UPDATE backend_detailbagan
                 SET selesai = 0, pemenang = NULL, score1 = NULL, score2 = NULL, scorekecil1 = NULL, scorekecil2 = NULL,
                     hantei = 0, vr1 = ?, vr2 = ?, kata1 = NULL, kata2 = NULL, juri_scores1 = NULL, juri_scores2 = NULL,
-                    senshu = NULL, penalties1 = NULL, penalties2 = NULL, win_reason = NULL
+                    senshu = NULL, penalties1 = NULL, penalties2 = NULL, win_reason = NULL,
+                    techniques1 = NULL, techniques2 = NULL
               WHERE id IN (SELECT db_id FROM backend_matchup WHERE detail_bagan_id = ?)",
         )
         .bind(bagan_has_vr)
@@ -10800,6 +10683,8 @@ impl DatabaseManager {
             penalties1: None,
             penalties2: None,
             win_reason,
+            techniques1: None,
+            techniques2: None,
         })
         .await?;
 
@@ -12358,7 +12243,7 @@ impl DatabaseManager {
                 d.score1, d.score2, d.scorekecil1, d.scorekecil2,
                 d.vr1, d.vr2, d.kata1, d.kata2, d.pemenang, d.hantei, d.selesai, d.team,
                 COALESCE(t.tatami_number, d.assigned_tatami_id) as assigned_tatami_id, d.kode,
-                d.senshu, d.penalties1, d.penalties2, d.win_reason,
+                d.senshu, d.penalties1, d.penalties2, d.win_reason, d.techniques1, d.techniques2,
                 a1.nama_atlet as atlet1_nama,
                 CASE 
                     WHEN p1.nama_perguruan IS NOT NULL AND u1.nama_utusan IS NOT NULL AND p1.nama_perguruan != u1.nama_utusan 
@@ -12387,7 +12272,7 @@ impl DatabaseManager {
             LEFT JOIN backend_perguruan p2 ON a2.perguruan_id = p2.id
             WHERE b.event_id = ?
               AND COALESCE(d.team, 0) = 0
-              AND COALESCE(d.round, 0) != 5
+              AND (COALESCE(d.round, 0) != 5 OR COALESCE(b.round_robin, 0) = 1 OR b.bagan_kind = 'round_robin')
               AND (d.selesai = 1 OR (d.atlet1_id IS NOT NULL AND d.atlet2_id IS NOT NULL))
             ORDER BY COALESCE(t.tatami_number, 999) ASC, b.id ASC, d.round ASC, d.urutan ASC
             "#
@@ -12688,7 +12573,7 @@ impl DatabaseManager {
             JOIN backend_nomortanding n ON b.nomor_tanding_id = n.id
             WHERE n.event_id = ?
               AND COALESCE(d.team, 0) = 0
-              AND COALESCE(d.round, 0) != 5
+              AND (COALESCE(d.round, 0) != 5 OR COALESCE(b.round_robin, 0) = 1 OR b.bagan_kind = 'round_robin')
               AND (d.selesai = 1 OR (d.atlet1_id IS NOT NULL AND d.atlet2_id IS NOT NULL))
             "#
         )
@@ -12705,7 +12590,7 @@ impl DatabaseManager {
             JOIN backend_nomortanding n ON b.nomor_tanding_id = n.id
             WHERE n.event_id = ?
               AND COALESCE(d.team, 0) = 0
-              AND COALESCE(d.round, 0) != 5
+              AND (COALESCE(d.round, 0) != 5 OR COALESCE(b.round_robin, 0) = 1 OR b.bagan_kind = 'round_robin')
               AND d.selesai = 1
             "#
         )
@@ -14226,6 +14111,8 @@ mod festival_tests {
             penalties1: None,
             penalties2: None,
             win_reason: None,
+            techniques1: None,
+            techniques2: None,
         }).await.expect("save semi 1 failed");
 
         // Verify final match slot 1 has winner_semi1
@@ -14255,6 +14142,8 @@ mod festival_tests {
             penalties1: None,
             penalties2: None,
             win_reason: None,
+            techniques1: None,
+            techniques2: None,
         }).await.expect("save semi 2 failed");
 
         // Verify final match slot 2 has winner_semi2
@@ -14283,6 +14172,8 @@ mod festival_tests {
             penalties1: None,
             penalties2: None,
             win_reason: None,
+            techniques1: None,
+            techniques2: None,
         }).await.expect("save final failed");
 
         let bagan_final = db.get_bagan_by_id(fest_bagan.id).await.expect("get bagan failed").unwrap();
@@ -14811,6 +14702,8 @@ mod summary_team_members_tests {
                 juri_scores1: None,
                 juri_scores2: None,
                 win_reason: None,
+                techniques1: None,
+                techniques2: None,
             })
             .await
             .expect("save_match_result failed");

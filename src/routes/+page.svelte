@@ -17,6 +17,7 @@
     EventItem,
     MonitorOption,
     NetworkInfo,
+    IpAvailabilityInfo,
     TatamiItem,
   } from "$lib/types";
 
@@ -47,6 +48,7 @@
   import BobDrawingModal from "$lib/components/BobDrawingModal.svelte";
   import VenueWebPortal from "$lib/components/VenueWebPortal.svelte";
   import LicensePanel from "$lib/components/LicensePanel.svelte";
+  import { lastHostEvent, readHostIp, readLastSession, saveLastSession } from "$lib/lastSession";
   import { hasModule, loadLicense, watchLicense, lockedMessage, openLicensePanel } from "$lib/license.svelte";
   import { guardedNavigate, leaveRequest, cancelLeave, saveAndLeave, discardAndLeave } from "$lib/unsavedGuard.svelte";
 
@@ -142,6 +144,7 @@
   // Modals State
   let portErrorModal = $state(false);
   let portErrorMessage = $state("");
+  let portUsedByAmbrilindo = $state(false);
   let monitorPickerModal = $state(false);
   let qrModal = $state(false);
   let availableMonitors = $state<MonitorOption[]>([]);
@@ -249,70 +252,127 @@
 
   // --- Data Loading & Mode Handlers ---
 
-  async function handleSelectMode(mode: AppMode, remoteUrl?: string, selectedIp?: string) {
-    if (mode === "solo") {
-      appMode = "solo";
-      setConnectionConfig("solo");
-      showToast("Mode Offline Aktif");
-      if (!databaseSummary) {
-        await autoMountDefaultDb();
-      }
-    } else if (mode === "host") {
-      appMode = "host";
-      await startHostServer(selectedIp);
-      if (!databaseSummary) {
-        await autoMountDefaultDb();
-      }
-    } else if (mode === "client" && remoteUrl) {
-      appMode = "client";
-      hostUrl = remoteUrl;
-      setConnectionConfig("client", remoteUrl);
-      initLiveSync(remoteUrl);
-      await connectToRemoteHost(remoteUrl);
-    }
+  const LOCAL_HOST_URL = "http://127.0.0.1:8000";
+
+  /** Landing: open an event on this laptop, with the server on so other devices can join. */
+  async function openHere(eventId?: number) {
+    if (isStartingServer) return;
+    if (eventId && eventId !== selectedEventId) await selectEvent(eventId);
+    if (await startHostServer()) await enterWorkspace("host");
+  }
+
+  /** The server could not start: work on this laptop only. */
+  async function openAlone() {
+    portErrorModal = false;
+    hostUrl = LOCAL_HOST_URL;
+    setConnectionConfig("solo", LOCAL_HOST_URL);
+    await enterWorkspace("solo");
+  }
+
+  async function enterWorkspace(mode: AppMode) {
+    appMode = mode;
     // Client mode reads the host's license; solo/host read this computer's.
     await loadLicense();
   }
 
-  async function startHostServer(selectedIp?: string) {
+  async function startHostServer(): Promise<boolean> {
     isStartingServer = true;
     try {
-      const info = await invoke<NetworkInfo>("start_arena_server", { selectedIp: selectedIp || null });
+      // The address chosen in Pengaturan, unless that network is gone today.
+      const chosen = readHostIp();
+      const addresses = chosen ? await invoke<{ ip: string }[]>("get_available_ips") : [];
+      const selectedIp = addresses.some((a) => a.ip === chosen) ? chosen : null;
+      const info = await invoke<NetworkInfo>("start_arena_server", { selectedIp });
       networkInfo = info;
       isServerRunning = true;
       portErrorModal = false;
       hostUrl = info.server_url;
       setConnectionConfig("host", info.server_url);
-      showToast(`Server Host LAN aktif di ${info.server_url}`);
+      return true;
     } catch (err: any) {
-      portErrorMessage = typeof err === "string" ? err : JSON.stringify(err);
+      portErrorMessage = typeof err === "string" ? err : err?.message || JSON.stringify(err);
+      try {
+        const list = await invoke<IpAvailabilityInfo[]>("check_ip_availability");
+        portUsedByAmbrilindo = list.some((i) => i.status === "active_event");
+      } catch (_) {
+        portUsedByAmbrilindo = false;
+      }
       portErrorModal = true;
       isServerRunning = false;
+      return false;
     } finally {
       isStartingServer = false;
     }
   }
 
-  async function connectToRemoteHost(remoteUrl: string) {
+  async function stopServerFromLanding() {
     try {
-      showToast(`Menghubungkan ke host ${remoteUrl}...`);
-      setConnectionConfig("client", remoteUrl);
-      const evList = await invoke<EventItem[]>("get_events");
-      if (evList && evList.length > 0) {
-        selectedEventId = evList[0].id;
-        databaseSummary = {
-          db_path: `Remote Host (${remoteUrl})`,
-          media_path: `${remoteUrl}/media`,
-          events: evList,
-        };
-        await selectEvent(evList[0].id);
-      }
-      showToast("Terhubung ke Host Turnamen");
-    } catch (e: any) {
-      showToast("Gagal memuat data dari host: " + (e.message || e));
-      appMode = "landing";
+      await invoke("stop_arena_server");
+      isServerRunning = false;
       setConnectionConfig("solo");
+    } catch (err) {
+      console.error("Gagal menghentikan server:", err);
+      showToast("Perangkat belum bisa diputuskan. Coba lagi.");
     }
+  }
+
+  /**
+   * Landing: join the main laptop at `url`. `last` is the event this laptop had open there
+   * before; without it the event open on the main laptop is used. Returns a message for the
+   * operator when it did not work.
+   */
+  async function joinHost(url: string, last?: { eventId?: number; eventName?: string }): Promise<string | null> {
+    const unreachable = "Laptop utama tidak menjawab. Pastikan turnamennya sudah dibuka dan Wi-Fi kedua laptop sama.";
+    let health: { status?: string; event_id?: number | null; pin_required?: boolean };
+    try {
+      const res = await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(4000), cache: "no-store" });
+      health = await res.json();
+      if (!res.ok || health?.status !== "ok") return unreachable;
+    } catch (_) {
+      return unreachable;
+    }
+    if (health.pin_required) {
+      return "Laptop utama memakai PIN. Matikan dulu PIN Venue di laptop utama, lalu coba lagi.";
+    }
+
+    let events: EventItem[];
+    setConnectionConfig("client", url);
+    try {
+      events = (await invoke<EventItem[]>("get_events")) || [];
+    } catch (err) {
+      console.error("Gagal memuat data dari laptop utama:", err);
+      setConnectionConfig("solo", LOCAL_HOST_URL);
+      return "Data turnamen dari laptop utama belum bisa dibuka. Coba lagi.";
+    }
+
+    hostUrl = url;
+    initLiveSync(url);
+    databaseSummary = { db_path: `Remote Host (${url})`, media_path: `${url}/media`, events };
+    selectedEventId = null;
+    tatamis = [];
+    bagans = [];
+    const target =
+      events.find((e) => e.id === last?.eventId && e.nama_event === last?.eventName) ??
+      events.find((e) => e.id === health.event_id) ??
+      events[0];
+    if (target) await selectEvent(target.id);
+    await enterWorkspace("client");
+    return null;
+  }
+
+  /** Back to the landing page. After a joined laptop, this laptop's own data is opened again. */
+  async function returnToLanding() {
+    const wasClient = appMode === "client";
+    appMode = "landing";
+    setConnectionConfig("solo", wasClient ? LOCAL_HOST_URL : undefined);
+    if (!wasClient) return;
+    hostUrl = LOCAL_HOST_URL;
+    databaseSummary = null;
+    selectedEventId = null;
+    tatamis = [];
+    bagans = [];
+    // The license shown was the main laptop's.
+    await Promise.all([autoMountDefaultDb(), loadLicense()]);
   }
 
   async function loadEventDetailsRemote(remoteUrl: string, eventId: number) {
@@ -334,18 +394,32 @@
     }
   }
 
+  let isDbLoading = $state(false);
+
+  /** Opens the event last used on this laptop, or the newest one. */
+  async function selectInitialEvent(summary: DatabaseSummary) {
+    const event = lastHostEvent(readLastSession(), summary) ?? summary.events?.[0];
+    if (event) {
+      await selectEvent(event.id);
+    } else {
+      selectedEventId = null;
+      tatamis = [];
+      bagans = [];
+    }
+  }
+
   async function autoMountDefaultDb() {
+    isDbLoading = true;
     try {
       const summary = await invoke<DatabaseSummary | null>("auto_mount_default_database");
       if (summary) {
         databaseSummary = summary;
-        if (summary.events && summary.events.length > 0) {
-          await selectEvent(summary.events[0].id);
-        }
-        showToast("Database tournament_data otomatis dimuat");
+        await selectInitialEvent(summary);
       }
     } catch (e) {
       console.warn("No default database mounted:", e);
+    } finally {
+      isDbLoading = false;
     }
   }
 
@@ -354,16 +428,12 @@
       const summary = await invoke<DatabaseSummary | null>("pick_and_mount_database");
       if (summary) {
         databaseSummary = summary;
-        if (summary.events && summary.events.length > 0) {
-          await selectEvent(summary.events[0].id);
-        } else {
-          tatamis = [];
-          bagans = [];
-        }
-        showToast("Database berhasil dimuat");
+        await selectInitialEvent(summary);
+        showToast("File data turnamen dibuka");
       }
     } catch (err: any) {
-      showToast("Gagal memuat database: " + err);
+      console.error("Gagal memuat database:", err);
+      showToast("File itu tidak bisa dibuka. Pilih file data turnamen Ambrilindo.");
     }
   }
 
@@ -522,6 +592,7 @@
       await selectEvent(newEv.id);
       addEventModal = false;
       showToast(toastMessage);
+      if (appMode === "landing") await openHere(newEv.id);
     } catch (err: any) {
       const msg = typeof err === "string" ? err : err?.message || "Gagal menambahkan event.";
       return msg;
@@ -641,7 +712,6 @@
         hostUrl = networkInfo.server_url;
       }
       setConnectionConfig("host", hostUrl);
-      showToast("Melanjutkan sesi server host aktif");
     } else {
       // 2. Restore previous session if working in solo or client mode
       try {
@@ -716,9 +786,8 @@
   function leaveOfflineHost() {
     hostFailCount = 0;
     hostOfflineWaiting = false;
-    appMode = "landing";
-    setConnectionConfig("solo");
-    showToast("Host LAN offline. Laptop ini keluar dari host. Sambungkan lagi setelah host aktif.");
+    void returnToLanding();
+    showToast("Laptop utama terputus. Gabung lagi setelah laptop utama menyala.");
   }
 
   async function checkHost() {
@@ -726,7 +795,7 @@
     hostCheckBusy = true;
     try {
       if (await isHostReachable()) {
-        if (hostOfflineWaiting) showToast("Host LAN tersambung kembali");
+        if (hostOfflineWaiting) showToast("Laptop utama tersambung kembali");
         hostFailCount = 0;
         hostOfflineWaiting = false;
         return;
@@ -851,6 +920,24 @@
       sessionStorage.setItem("ambrilindo_active_role", activeRole);
     } catch (_) {}
   });
+
+  // Remember what this laptop is used for, for "Lanjutkan ..." on the landing page. Not while
+  // the landing is open: it would replace the event used last with the one just loaded.
+  $effect(() => {
+    if (!isSessionLoaded || isBrowserClient || appMode === "landing" || !activeEvent) return;
+    const event = { eventId: activeEvent.id, eventName: activeEvent.nama_event || undefined };
+    if (appMode === "client") saveLastSession({ mode: "client", hostUrl, ...event });
+    else saveLastSession({ mode: "host", dbPath: databaseSummary?.db_path, ...event });
+  });
+
+  // Joining laptops open the event that is open here.
+  $effect(() => {
+    if (!isSessionLoaded || isBrowserClient || appMode === "landing" || appMode === "client") return;
+    invoke("set_host_event", {
+      eventId: activeEvent?.id ?? null,
+      eventName: activeEvent?.nama_event ?? null,
+    }).catch(() => {});
+  });
 </script>
 
 <svelte:head>
@@ -865,9 +952,18 @@
     <!-- Mode Picker / Gateway Landing Screen for Desktop App -->
     <LandingGateway
       currentDb={databaseSummary}
-      {networkInfo}
-      onSelectMode={handleSelectMode}
+      ready={isSessionLoaded && !isDbLoading}
+      {isServerRunning}
+      isStarting={isStartingServer}
+      currentEvent={activeEvent}
+      onOpenHere={openHere}
+      onJoin={joinHost}
+      onCreateEvent={() => (addEventModal = true)}
       onPickDatabase={pickAndMountDatabase}
+      onStopServer={stopServerFromLanding}
+      onHostIpChange={() => {
+        if (isServerRunning) void startHostServer();
+      }}
     />
   {:else}
     <!-- Discord 1:1 Workspace Layout -->
@@ -905,8 +1001,7 @@
       onNotify={showToast}
       onReturnToLanding={() =>
         guardedNavigate(() => {
-          appMode = "landing";
-          setConnectionConfig("solo");
+          void returnToLanding();
         })}
     />
 
@@ -1065,9 +1160,11 @@
 
   {#if portErrorModal}
     <PortConflictModal
+      alreadyOpen={portUsedByAmbrilindo}
       errorMessage={portErrorMessage}
       isRetrying={isStartingServer}
-      onRetry={startHostServer}
+      onRetry={() => openHere()}
+      onContinueAlone={openAlone}
       onClose={() => (portErrorModal = false)}
     />
   {/if}
@@ -1179,7 +1276,7 @@
   {#if hostOfflineWaiting}
     <div class="fixed top-3 left-1/2 -translate-x-1/2 z-50 bg-[#181a20] border border-amber-500/50 text-amber-200 text-xs font-semibold px-4 py-2.5 rounded-xl shadow-2xl flex items-center gap-2">
       <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse"></span>
-      <span>Host LAN offline. Pertandingan yang berjalan boleh diselesaikan; setelah Control Panel ditutup, laptop ini keluar dari host.</span>
+      <span>Laptop utama terputus. Selesaikan dulu pertandingan ini. Setelah Control Panel ditutup, laptop ini kembali ke layar awal.</span>
     </div>
   {/if}
 

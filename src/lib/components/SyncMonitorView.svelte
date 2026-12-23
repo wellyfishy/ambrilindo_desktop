@@ -12,6 +12,7 @@
     SyncQueueStats,
     SyncQueueEntry,
     PullResult,
+    UnsentChanges,
   } from "$lib/types";
   import FuzzySelect, { type SelectOption } from "./FuzzySelect.svelte";
   import ConfirmModal from "./ConfirmModal.svelte";
@@ -44,6 +45,12 @@
     synced_count: 0,
   });
   let queueItems = $state<SyncQueueEntry[]>([]);
+  /** Finished while live sync was off and not on the web yet; kept by the backend. */
+  let unsent = $state<UnsentChanges>({ results: 0, categories: 0 });
+  /** "3 hasil dan bagan 1 kategori", or "" when nothing is missing. */
+  function unsentLabel(u: UnsentChanges): string {
+    return [u.results && `${u.results} hasil`, u.categories && `bagan ${u.categories} kategori`].filter(Boolean).join(" dan ");
+  }
   // How this computer authenticates to the web: its license (only granted events) or the old shared token.
   let authStatus = $state<{ mode: string; message: string | null; blocked_reason: string | null }>({
     mode: "license",
@@ -187,7 +194,7 @@
       const cfg = await invoke<SyncConfig>("get_sync_config");
       syncConfig = cfg;
 
-      const [mapping, stats, items, bList, auth, auto, failed, heads] = await Promise.all([
+      const [mapping, stats, items, bList, auth, auto, failed, heads, missed] = await Promise.all([
         invoke<EventMapping>("get_event_mapping", {
           localEventId: eventId,
           localEventName: activeEvent?.nama_event || null,
@@ -204,6 +211,7 @@
         invoke<boolean>("get_sync_auto_send"),
         invoke<SyncQueueEntry[]>("get_sync_queue_items", { eventId, statusFilter: "failed", limit: 200 }),
         invoke<QueueHead[]>("get_sync_queue_heads"),
+        invoke<UnsentChanges>("get_unsent_changes", { eventId }),
       ]);
 
       eventMapping = mapping;
@@ -217,6 +225,7 @@
       failedInQueue = inQueue.length;
       heldRow = inQueue[0] ?? null;
       queueHeads = heads;
+      unsent = missed;
     } catch (err: any) {
       console.error("Gagal sinkron data:", err);
     }
@@ -329,11 +338,33 @@
       activeEvent.is_live_sync_enabled = newState;
       toast(newState ? "Live sync aktif" : "Live sync dimatikan");
       await loadAllSyncData();
+      if (newState && isLinked) askSendUnsent();
     } catch (err: any) {
       toast(`Gagal: ${err}`);
     } finally {
       isTogglingLive = false;
     }
+  }
+
+  /** Offers what was missed while live sync was off. Declining keeps the reminder on the page. */
+  function askSendUnsent() {
+    const what = unsentLabel(unsent);
+    if (!what) return;
+    openConfirmModal({
+      title: "Kirim yang tertinggal?",
+      message:
+        `${what} dari saat live sync mati belum ada di web.\n\n` +
+        "Semua bagan dan hasil event ini akan dikirim, sehingga web sama persis dengan komputer ini. Jangan kirim bila data di web lebih baru.",
+      confirmText: "Kirim sekarang",
+      cancelText: "Nanti saja",
+      isDestructive: false,
+      onConfirm: async () => {
+        confirmModalConfig.isLoading = true;
+        await sendAllResults();
+        confirmModalConfig.isLoading = false;
+        closeConfirmModal();
+      },
+    });
   }
 
   // Link Event
@@ -474,14 +505,20 @@
       return;
     }
 
+    if (await sendAllResults()) showForceSyncModal = false;
+  }
+
+  /** "Kirim ulang semua hasil": true when the web took it. */
+  async function sendAllResults(): Promise<boolean> {
     isForceSyncing = true;
     try {
       const msg = await invoke<string>("force_sync_results_to_hosted", { localEventId: eventId });
       toast(msg);
-      showForceSyncModal = false;
       await loadAllSyncData();
+      return true;
     } catch (err: any) {
       toast(`Gagal mengirim ulang hasil: ${err}`);
+      return false;
     } finally {
       isForceSyncing = false;
     }
@@ -760,6 +797,21 @@
           ? "Status dan hasil partai dikirim ke web saat pertandingan berjalan."
           : "Mati. Pertandingan tetap berjalan di komputer ini tanpa dikirim ke web."}
       </p>
+      {#if isLinked && unsentLabel(unsent)}
+        <div class="text-xs text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-2 leading-snug flex items-center justify-between gap-3" role="status">
+          <span class="min-w-0"><strong>{unsentLabel(unsent)}</strong> dari saat live sync mati belum ada di web.</span>
+          {#if liveOn}
+            <button
+              type="button"
+              onclick={askSendUnsent}
+              disabled={isForceSyncing}
+              class="h-9 px-3 shrink-0 rounded-lg border border-amber-500/40 text-xs font-semibold text-amber-100 hover:bg-amber-500/15 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400 disabled:opacity-50 cursor-pointer"
+            >
+              Kirim…
+            </button>
+          {/if}
+        </div>
+      {/if}
       {#if liveOn && !autoSend}
         <p class="text-[11px] text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5 leading-snug" role="status">
           <strong>Kirim otomatis sedang mati.</strong> Data baru masuk antrean saja hingga Anda klik <strong>Kirim sekarang</strong> atau aktifkan kembali <strong>Kirim otomatis</strong>.
@@ -864,7 +916,7 @@
     {:else if unsentCount > 0}
       <span class="text-amber-300">Mengirim {unsentCount} item…</span>
     {:else}
-      <span class="text-emerald-300">Semua terkirim.</span>
+      <span class="text-emerald-300">{isLinked && unsentLabel(unsent) ? "Antrean kosong." : "Semua terkirim."}</span>
     {/if}
   </div>
 

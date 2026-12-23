@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { forfeitLabel } from "$lib/kumiteRules";
   import type { DetailBaganItem } from "$lib/types";
   import { FORKI_LOGO_DATA_URL, AMBRILINDO_LOGO_DATA_URL } from "$lib/assets_base64";
 
@@ -342,7 +343,10 @@
             </div>
           </div>
         </div>
-        <div class="shrink-0 flex items-center">
+        <div class="shrink-0 flex items-center space-x-0.5">
+          {#if forfeitLabel(m, "1")}
+            <span class="forfeit-tag text-[6.5px] leading-none font-mono font-black px-0.5 py-[2px] rounded border {isDarkMode ? 'bg-red-500/20 border-red-400/70 text-red-200' : 'bg-red-50 border-red-600 text-red-700'}">{forfeitLabel(m, "1")}</span>
+          {/if}
           <span class="score-box min-w-[18px] h-[15px] px-0.5 font-mono text-[8.5px] flex items-center justify-center rounded border {m.pemenang === '1' ? (isDarkMode ? 'bg-amber-400 text-black border-amber-300 font-black' : 'bg-[#fde047] text-black border-amber-500 font-black') : (isDarkMode ? 'bg-white/[0.05] border-zinc-700 text-zinc-300 font-bold' : 'bg-slate-100 border-slate-400 text-slate-800 font-bold')}">
             {m.score1 ?? '-'}
           </span>
@@ -362,7 +366,10 @@
             </div>
           </div>
         </div>
-        <div class="shrink-0 flex items-center">
+        <div class="shrink-0 flex items-center space-x-0.5">
+          {#if forfeitLabel(m, "2")}
+            <span class="forfeit-tag text-[6.5px] leading-none font-mono font-black px-0.5 py-[2px] rounded border {isDarkMode ? 'bg-red-500/20 border-red-400/70 text-red-200' : 'bg-red-50 border-red-600 text-red-700'}">{forfeitLabel(m, "2")}</span>
+          {/if}
           <span class="score-box min-w-[18px] h-[15px] px-0.5 font-mono text-[8.5px] flex items-center justify-center rounded border {m.pemenang === '2' ? (isDarkMode ? 'bg-amber-400 text-black border-amber-300 font-black' : 'bg-[#fde047] text-black border-amber-500 font-black') : (isDarkMode ? 'bg-white/[0.05] border-zinc-700 text-zinc-300 font-bold' : 'bg-slate-100 border-slate-400 text-slate-800 font-bold')}">
             {m.score2 ?? '-'}
           </span>

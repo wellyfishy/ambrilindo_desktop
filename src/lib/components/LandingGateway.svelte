@@ -1,563 +1,515 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { tick, untrack } from "svelte";
   import { invoke } from "$lib/api_client";
   import { license, openLicensePanel } from "$lib/license.svelte";
-  import type { AppMode, DatabaseSummary, NetworkInfo, IpAvailabilityInfo } from "$lib/types";
+  import { hostIpOf, hostUrlFrom, lastHostEvent, readHostIp, readLastSession, saveHostIp } from "$lib/lastSession";
+  import ConfirmModal from "$lib/components/ConfirmModal.svelte";
+  import type { DatabaseSummary, EventItem, FoundHost, NetworkInterfaceInfo } from "$lib/types";
 
   interface Props {
     currentDb: DatabaseSummary | null;
-    networkInfo: NetworkInfo | null;
-    onSelectMode: (mode: AppMode, hostUrl?: string, selectedIp?: string) => void;
+    /** The database lookup at startup (or after leaving another laptop) has finished. */
+    ready: boolean;
+    isServerRunning: boolean;
+    isStarting: boolean;
+    /** The event that is open while the server runs. */
+    currentEvent: EventItem | null;
+    onOpenHere: (eventId?: number) => void;
+    /** Resolves to a message for the operator, or null once joined. */
+    onJoin: (url: string, last?: { eventId?: number; eventName?: string }) => Promise<string | null>;
+    onCreateEvent: () => void;
     onPickDatabase: () => void;
+    onStopServer: () => Promise<void>;
+    onHostIpChange: () => void;
   }
 
-  let { currentDb, networkInfo, onSelectMode, onPickDatabase }: Props = $props();
+  let {
+    currentDb,
+    ready,
+    isServerRunning,
+    isStarting,
+    currentEvent,
+    onOpenHere,
+    onJoin,
+    onCreateEvent,
+    onPickDatabase,
+    onStopServer,
+    onHostIpChange,
+  }: Props = $props();
 
-  // ---------------------------------------------------------------------------
-  // Last session (one-click resume)
-  // ---------------------------------------------------------------------------
-  interface LastSession {
-    mode: "host" | "client";
-    ip?: string;
-    hostUrl?: string;
-    at: number;
+  const lastSession = readLastSession();
+  const NO_NAME = "Turnamen tanpa nama";
+
+  type View = "home" | "open" | "join";
+  let view = $state<View>("home");
+  let heading = $state<HTMLHeadingElement | null>(null);
+
+  async function show(next: View) {
+    view = next;
+    joinError = null;
+    await tick();
+    heading?.focus();
   }
-  const LAST_SESSION_KEY = "ambrilindo_last_session";
 
-  function readLastSession(): LastSession | null {
-    try {
-      const raw = localStorage.getItem(LAST_SESSION_KEY);
-      const val = raw ? (JSON.parse(raw) as LastSession) : null;
-      return val && (val.mode === "host" || val.mode === "client") ? val : null;
-    } catch {
-      return null;
+  // ---------------------------------------------------------------------------
+  // Continue with one click
+  // ---------------------------------------------------------------------------
+  let lastEvent = $derived(lastHostEvent(lastSession, currentDb));
+  let resume = $derived.by(() => {
+    if (isServerRunning) {
+      return { label: currentEvent ? `Kembali ke ${currentEvent.nama_event || NO_NAME}` : "Kembali ke turnamen", kind: "host" as const };
+    }
+    if (lastSession?.mode === "client" && lastSession.hostUrl && lastSession.eventName) {
+      return { label: `Gabung lagi ke ${lastSession.eventName}`, kind: "client" as const };
+    }
+    if (lastEvent) return { label: `Lanjutkan ${lastEvent.nama_event || NO_NAME}`, kind: "host" as const };
+    // Keep the button in place while the database is still being opened.
+    if (!ready && lastSession?.mode === "host" && lastSession.eventName) {
+      return { label: `Lanjutkan ${lastSession.eventName}`, kind: "host" as const };
+    }
+    return null;
+  });
+
+  async function handleResume() {
+    if (!resume) return;
+    if (resume.kind === "host") {
+      onOpenHere(isServerRunning ? currentEvent?.id : lastEvent?.id);
+      return;
+    }
+    await join(lastSession!.hostUrl!, { eventId: lastSession!.eventId, eventName: lastSession!.eventName });
+    // The main laptop may have a new address today: look for it.
+    if (joinError) {
+      const message = joinError;
+      await show("join");
+      joinError = message;
     }
   }
-  function saveLastSession(s: Omit<LastSession, "at">) {
-    try {
-      localStorage.setItem(LAST_SESSION_KEY, JSON.stringify({ ...s, at: Date.now() }));
-    } catch {
-      // Storage unavailable: resume shortcut is just skipped.
-    }
-  }
-
-  const initialSession = readLastSession();
-  let lastSession = $state<LastSession | null>(initialSession);
 
   // ---------------------------------------------------------------------------
-  // State
+  // Join another laptop
   // ---------------------------------------------------------------------------
-  // Prefill with the last host this laptop joined.
-  let hostInputUrl = $state(initialSession?.mode === "client" ? displayHost(initialSession.hostUrl) : "");
-  let isConnectingHost = $state(false);
-  let hostError = $state<string | null>(null);
-  let serverError = $state<string | null>(null);
+  let hosts = $state<FoundHost[]>([]);
+  let hasSearched = $state(false);
+  let joiningUrl = $state<string | null>(null);
+  let joinError = $state<string | null>(null);
+  let typing = $state(false);
+  let typedAddress = $state("");
+  let addressInput = $state<HTMLInputElement | null>(null);
+  let busy = $derived(isStarting || joiningUrl !== null);
 
-  let ipAvailabilities = $state<IpAvailabilityInfo[]>([]);
-  let isCheckingIps = $state(false);
-  let isStoppingServer = $state(false);
-  let selectedHostIp = $state<string>("0.0.0.0");
-  let networkOpen = $state(false);
-
-  let currentHostInfo = $derived(
-    ipAvailabilities.find((item) => item.status === "current_host" || item.is_current_host) || null
-  );
-
-  let isOurServerRunning = $derived(currentHostInfo !== null);
-
-  let detectedActiveEvent = $derived(
-    ipAvailabilities.find((item) => item.status === "active_event" && !item.is_current_host && item.event_name) ||
-    ipAvailabilities.find((item) => item.status === "active_event" && !item.is_current_host)
-  );
-
-  let selectedIpInfo = $derived(ipAvailabilities.find((item) => item.ip === selectedHostIp) || null);
-  let isStartHostBlocked = $derived(!isOurServerRunning && selectedIpInfo?.status === "occupied");
-
-  /** The network needs attention: open the advanced section on its own. */
-  let networkProblem = $derived(
-    selectedIpInfo?.status === "occupied" || selectedIpInfo?.status === "active_event"
-  );
+  const SEARCH_AGAIN_MS = 4000;
   $effect(() => {
-    if (networkProblem) networkOpen = true;
+    if (view !== "join") return;
+    hosts = [];
+    hasSearched = false;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let missedOnce = new Set<string>();
+    const hints = lastSession?.hostUrl ? [hostIpOf(lastSession.hostUrl)] : [];
+
+    async function search() {
+      // While joining, commands already go to the other laptop: keep the list as it is.
+      if (joiningUrl) {
+        timer = setTimeout(search, SEARCH_AGAIN_MS);
+        return;
+      }
+      let found: FoundHost[] = [];
+      try {
+        found = await invoke<FoundHost[]>("find_arena_hosts", { hints });
+      } catch (e) {
+        console.warn("Pencarian laptop utama gagal:", e);
+      }
+      if (stopped) return;
+      if (joiningUrl) {
+        timer = setTimeout(search, SEARCH_AGAIN_MS);
+        return;
+      }
+      // One missed answer on busy Wi-Fi must not make a laptop vanish from the list.
+      const missing = hosts.filter((h) => !found.some((f) => f.ip === h.ip));
+      hosts = [...found, ...missing.filter((h) => !missedOnce.has(h.ip))];
+      missedOnce = new Set(missing.map((h) => h.ip));
+      hasSearched = true;
+      timer = setTimeout(search, SEARCH_AGAIN_MS);
+    }
+    // Only `view` starts a new search; joining changes the connection state that invoke reads.
+    untrack(() => void search());
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
   });
 
+  async function join(url: string, last?: { eventId?: number; eventName?: string }) {
+    if (busy) return;
+    joiningUrl = url;
+    joinError = null;
+    try {
+      joinError = await onJoin(url, last);
+    } finally {
+      joiningUrl = null;
+    }
+  }
+
+  async function showTyping() {
+    typing = true;
+    await tick();
+    addressInput?.focus();
+  }
+
+  function joinTyped(e: SubmitEvent) {
+    e.preventDefault();
+    const url = hostUrlFrom(typedAddress);
+    if (!url) {
+      joinError = "Ketik dulu alamat laptop utama.";
+      addressInput?.focus();
+      return;
+    }
+    void join(url);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Disconnect everyone
+  // ---------------------------------------------------------------------------
+  let confirmStop = $state(false);
+  let isStopping = $state(false);
+  async function stopServer() {
+    isStopping = true;
+    try {
+      await onStopServer();
+    } finally {
+      isStopping = false;
+      confirmStop = false;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Settings (for technicians)
+  // ---------------------------------------------------------------------------
+  let settingsOpen = $state(false);
+  let settingsClose = $state<HTMLButtonElement | null>(null);
+  let settingsOpener = $state<HTMLButtonElement | null>(null);
+  let addresses = $state<NetworkInterfaceInfo[]>([]);
+  let hostIp = $state<string | null>(readHostIp());
   let licenseActive = $derived(license.status?.state === "active");
-  let dbName = $derived(currentDb ? currentDb.db_path.split(/[/\\]/).pop() : null);
 
-  onMount(async () => {
-    await refreshIpAvailability();
-  });
-
-  function displayHost(url?: string): string {
-    return (url || "").replace(/^https?:\/\//, "").replace(/:8000\/?$/, "").replace(/\/$/, "");
-  }
-
-  async function refreshIpAvailability() {
-    isCheckingIps = true;
+  async function openSettings() {
+    settingsOpen = true;
+    await tick();
+    settingsClose?.focus();
     try {
-      const list = await invoke<IpAvailabilityInfo[]>("check_ip_availability");
-      if (Array.isArray(list) && list.length > 0) {
-        ipAvailabilities = list;
-        if (!selectedHostIp || selectedHostIp === "0.0.0.0") {
-          const hasCurrentHost = list.find((i) => i.status === "current_host" || i.is_current_host);
-          if (!hasCurrentHost) {
-            const hasZero = list.find((i) => i.ip === "0.0.0.0");
-            if (hasZero && hasZero.status === "available") {
-              selectedHostIp = "0.0.0.0";
-            } else {
-              const firstAvail = list.find((i) => i.status === "available");
-              if (firstAvail) selectedHostIp = firstAvail.ip;
-            }
-          }
-        }
-      }
-    } catch (_) {
-      // Fallback from networkInfo
-      if (networkInfo?.available_ips) {
-        ipAvailabilities = [
-          { ip: "0.0.0.0", name: "Semua jaringan", status: "available", event_name: null, is_default: true },
-          ...networkInfo.available_ips.map((item) => ({
-            ip: item.ip,
-            name: item.name,
-            status: "available",
-            event_name: null,
-            is_default: item.is_default,
-          })),
-        ];
-      }
-    } finally {
-      isCheckingIps = false;
+      addresses = await invoke<NetworkInterfaceInfo[]>("get_available_ips");
+    } catch {
+      addresses = [];
     }
+    if (hostIp && !addresses.some((a) => a.ip === hostIp)) hostIp = null;
   }
 
-  async function handleStopServer() {
-    isStoppingServer = true;
-    serverError = null;
-    try {
-      await invoke("stop_arena_server");
-      await refreshIpAvailability();
-    } catch (e: any) {
-      serverError = "Gagal menghentikan server: " + (e?.message || e);
-    } finally {
-      isStoppingServer = false;
-    }
+  function closeSettings() {
+    settingsOpen = false;
+    settingsOpener?.focus();
   }
 
-  async function handleJoinHost(customUrl?: string) {
-    let cleanUrl = (customUrl || hostInputUrl).trim();
-    if (!cleanUrl) {
-      hostError = "Isi alamat komputer utama, misalnya 192.168.1.5.";
-      return;
-    }
-    if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
-      cleanUrl = "http://" + cleanUrl;
-    }
-    if (!cleanUrl.includes(":", 7)) {
-      cleanUrl = cleanUrl + ":8000";
-    }
-
-    isConnectingHost = true;
-    hostError = null;
-
-    try {
-      const res = await fetch(`${cleanUrl}/api/health`, { signal: AbortSignal.timeout(4000) });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      if (data.status === "ok") {
-        saveLastSession({ mode: "client", hostUrl: cleanUrl });
-        onSelectMode("client", cleanUrl);
-      } else {
-        throw new Error("respon tidak dikenali");
-      }
-    } catch (e: any) {
-      hostError = `Tidak bisa terhubung ke ${displayHost(cleanUrl)}. Pastikan komputer utama sudah dimulai dan satu jaringan.`;
-      console.warn("Gagal terhubung ke host:", e?.message || e);
-    } finally {
-      isConnectingHost = false;
-    }
+  function chooseHostIp(ip: string | null) {
+    hostIp = ip;
+    saveHostIp(ip);
+    onHostIpChange();
   }
 
-  function handleStartHost(ip: string = selectedHostIp) {
-    const info = ipAvailabilities.find((item) => item.ip === ip);
-    if (!isOurServerRunning && info?.status === "occupied") {
-      serverError = "Port 8000 sedang dipakai aplikasi lain pada alamat jaringan ini. Pilih alamat lain atau hentikan aplikasi tersebut terlebih dahulu.";
-      networkOpen = true;
-      return;
-    }
-    serverError = null;
-    saveLastSession({ mode: "host", ip });
-    onSelectMode("host", undefined, ip);
+  function onKeydown(e: KeyboardEvent) {
+    if (e.key !== "Escape" || confirmStop || e.defaultPrevented) return;
+    if (settingsOpen) closeSettings();
   }
 
-  function resumeLastSession() {
-    if (!lastSession) return;
-    if (lastSession.mode === "host") handleStartHost(lastSession.ip || "0.0.0.0");
-    else handleJoinHost(lastSession.hostUrl);
-  }
-
-  function forgetLastSession() {
-    try {
-      localStorage.removeItem(LAST_SESSION_KEY);
-    } catch {}
-    lastSession = null;
-  }
-
-  function relativeTime(ts: number): string {
-    const mins = Math.round((Date.now() - ts) / 60000);
-    if (mins < 1) return "baru saja";
-    if (mins < 60) return `${mins} menit lalu`;
-    const hours = Math.round(mins / 60);
-    if (hours < 24) return `${hours} jam lalu`;
-    const days = Math.round(hours / 24);
-    return `${days} hari lalu`;
-  }
-
-  function ipLabel(item: IpAvailabilityInfo): string {
-    return item.ip === "0.0.0.0" ? "Otomatis (semua jaringan)" : item.ip;
-  }
+  const FOCUS = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50";
+  const ROW = `w-full min-h-16 px-5 py-3 rounded-2xl bg-[#181a20] hover:bg-[#1f222a] border border-white/[0.12] hover:border-white/30 text-left text-base font-bold text-white transition cursor-pointer disabled:opacity-50 disabled:cursor-default flex items-center justify-between gap-4 ${FOCUS}`;
 </script>
 
+<svelte:window onkeydown={onKeydown} />
+
+{#snippet arrow()}
+  <svg class="w-6 h-6 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6" /></svg>
+{/snippet}
+
+{#snippet spinner(size: string)}
+  <svg class="{size} shrink-0 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" /><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" /></svg>
+{/snippet}
+
+{#snippet stepHeader(title: string)}
+  <button
+    type="button"
+    onclick={() => show("home")}
+    disabled={busy}
+    class="h-11 -ml-3 px-3 rounded-xl text-sm font-semibold text-zinc-300 hover:text-white hover:bg-white/[0.06] transition cursor-pointer disabled:opacity-50 inline-flex items-center gap-2 {FOCUS}"
+  >
+    <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M11 17l-5-5m0 0l5-5m-5 5h12" /></svg>
+    Kembali
+  </button>
+  <h2 bind:this={heading} tabindex="-1" class="mt-3 mb-5 text-2xl font-black text-white tracking-tight outline-none">{title}</h2>
+{/snippet}
+
 <div class="landing h-full w-full min-h-screen flex flex-col select-none bg-[#14161b] text-zinc-200 overflow-y-auto font-sans">
-  <!-- Top bar: brand + database + license -->
   <header class="w-full max-w-5xl mx-auto px-6 pt-6 pb-5 flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.08]">
     <div class="flex items-center gap-3">
-      <img src="/img/ambrilindo-mark.png" alt="" class="w-10 h-10 object-contain shrink-0" aria-hidden="true" />
-      <div class="leading-tight">
-        <h1 class="text-lg font-black text-white tracking-tight">AMBRILINDO KARATE SYSTEM</h1>
-        <span class="text-xs font-mono text-zinc-500">v3.0</span>
-      </div>
+      <img src="/img/ambrilindo-mark.png" alt="" class="w-10 h-10 object-contain shrink-0" />
+      <h1 class="text-lg font-black text-white tracking-tight">AMBRILINDO KARATE SYSTEM</h1>
     </div>
 
     <div class="flex flex-wrap items-center gap-2">
-      <!-- Database chip -->
-      <div class="h-10 pl-3 pr-1.5 rounded-xl bg-[#181a20] border border-white/[0.08] flex items-center gap-2.5 text-sm">
-        <svg class="w-4 h-4 text-zinc-400 shrink-0" aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-          <ellipse cx="12" cy="5" rx="9" ry="3" /><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" /><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3" />
-        </svg>
-        {#if dbName}
-          <span class="font-mono text-zinc-100 truncate max-w-[180px]" title={currentDb?.db_path}>{dbName}</span>
-          {#if currentDb?.events?.length}
-            <span class="text-zinc-500 whitespace-nowrap">· {currentDb.events.length} event</span>
-          {/if}
-        {:else}
-          <span class="text-amber-300 whitespace-nowrap">Database belum dimuat</span>
-        {/if}
-        <button
-          type="button"
-          onclick={onPickDatabase}
-          class="h-7 px-2.5 rounded-lg text-xs font-semibold text-zinc-200 hover:text-white bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.1] transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-        >
-          {dbName ? "Ganti" : "Pilih"}
-        </button>
-      </div>
-
-      <!-- License chip -->
       <button
         type="button"
         onclick={openLicensePanel}
-        class="h-10 px-3 rounded-xl border flex items-center gap-2 text-sm font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 {licenseActive
+        class="h-11 px-3.5 rounded-xl border flex items-center gap-2 text-sm font-semibold transition cursor-pointer {FOCUS} {licenseActive
           ? 'bg-emerald-500/[0.08] border-emerald-500/30 text-emerald-200 hover:bg-emerald-500/[0.14]'
           : 'bg-amber-500/[0.08] border-amber-500/30 text-amber-200 hover:bg-amber-500/[0.14]'}"
       >
         {#if licenseActive}
           <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
-          <span>Lisensi aktif</span>
+          Lisensi aktif
         {:else}
           <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 018 0v4" /></svg>
-          <span>Aktivasi lisensi</span>
+          Aktivasi lisensi
         {/if}
+      </button>
+      <button
+        type="button"
+        bind:this={settingsOpener}
+        onclick={openSettings}
+        class="h-11 px-3.5 rounded-xl border border-white/[0.1] bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 flex items-center gap-2 text-sm font-semibold transition cursor-pointer {FOCUS}"
+      >
+        <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" d="M4 7h10M18 7h2M4 17h2M10 17h10" /><circle cx="16" cy="7" r="2" /><circle cx="8" cy="17" r="2" /></svg>
+        Pengaturan
       </button>
     </div>
   </header>
 
-  <main class="w-full max-w-5xl mx-auto px-6 py-8 flex-1 flex flex-col justify-center">
-    <!-- Resume last session -->
-    {#if lastSession && !isOurServerRunning}
-      <div class="mb-6 flex items-center justify-between gap-3 rounded-xl bg-[#181a20] border border-white/[0.08] px-4 py-3">
-        <div class="flex items-center gap-3 min-w-0">
-          <svg class="w-5 h-5 text-zinc-400 shrink-0" aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 2m6-2a9 9 0 11-3.2-6.9M21 3v5h-5" /></svg>
-          <p class="text-sm text-zinc-300 truncate">
-            Terakhir:
-            <span class="text-white font-semibold">{lastSession.mode === "host" ? "Komputer utama" : "Operator tambahan"}</span>
-            {#if lastSession.mode === "client" && lastSession.hostUrl}
-              <span class="font-mono text-zinc-400">· {displayHost(lastSession.hostUrl)}</span>
-            {/if}
-            <span class="text-zinc-500">· {relativeTime(lastSession.at)}</span>
-          </p>
-        </div>
-        <div class="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            onclick={forgetLastSession}
-            class="h-9 px-3 rounded-xl text-xs font-semibold text-zinc-400 hover:text-white hover:bg-white/[0.06] transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-          >
-            Lupakan
-          </button>
-          <button
-            type="button"
-            onclick={resumeLastSession}
-            disabled={isConnectingHost}
-            class="h-9 px-4 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] text-white border border-white/[0.12] text-sm font-semibold transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-          >
-            Lanjutkan
-            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6" /></svg>
-          </button>
-        </div>
-      </div>
-    {/if}
-
-    <h2 class="text-xl font-black text-white tracking-tight mb-4">Komputer ini dipakai sebagai</h2>
-
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
-      <!-- ============ Komputer utama ============ -->
-      <section
-        aria-labelledby="role-host"
-        class="rounded-2xl bg-[#181a20] border p-5 flex flex-col gap-4 shadow-lg {isOurServerRunning
-          ? 'border-emerald-500/40'
-          : networkProblem
-            ? 'border-amber-500/40'
-            : 'border-white/[0.16]'}"
-      >
-        <div class="flex items-start gap-3">
-          <div class="w-11 h-11 rounded-xl bg-white/[0.06] border border-white/[0.1] flex items-center justify-center shrink-0" aria-hidden="true">
-            <svg class="w-6 h-6 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="7" rx="2" /><rect x="3" y="13" width="18" height="7" rx="2" /><path stroke-linecap="round" d="M7 7.5h.01M7 16.5h.01" /></svg>
-          </div>
-          <div>
-            <h3 id="role-host" class="text-base font-bold text-white">Komputer utama</h3>
-            <p class="text-sm text-zinc-400 mt-0.5">Pegang database, layani laptop lain</p>
-          </div>
-        </div>
-
-        <!-- Network status line (icon + text, never color alone) -->
-        <div class="flex items-center gap-2 text-sm" role="status">
-          {#if isCheckingIps}
-            <svg class="w-4 h-4 text-zinc-400 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" /><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" /></svg>
-            <span class="text-zinc-400">Memeriksa jaringan…</span>
-          {:else if isOurServerRunning}
-            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" aria-hidden="true"></span>
-            <span class="text-emerald-300">Server sedang aktif di laptop ini{currentHostInfo?.event_name ? ` · ${currentHostInfo.event_name}` : ""}</span>
-          {:else if selectedIpInfo?.status === "occupied"}
-            <svg class="w-4 h-4 text-rose-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z" /></svg>
-            <span class="text-rose-300">Port 8000 dipakai aplikasi lain</span>
-          {:else if selectedIpInfo?.status === "active_event"}
-            <svg class="w-4 h-4 text-amber-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z" /></svg>
-            <span class="text-amber-300">Server lain sudah aktif di jaringan ini</span>
-          {:else}
-            <svg class="w-4 h-4 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
-            <span class="text-zinc-300">Jaringan siap · {selectedIpInfo ? ipLabel(selectedIpInfo) : "IP otomatis"}</span>
-          {/if}
-        </div>
-
-        {#if !isOurServerRunning && selectedIpInfo?.status === "occupied"}
-          <p class="text-sm text-zinc-400 -mt-1">
-            Pilih alamat jaringan lain di bawah atau tutup aplikasi yang memakai port 8000.
-          </p>
-        {:else if !isOurServerRunning && selectedIpInfo?.status === "active_event"}
-          <p class="text-sm text-zinc-400 -mt-1">
-            Untuk ikut turnamen itu, pilih <span class="text-white font-semibold">Operator tambahan</span>.
-          </p>
-        {/if}
-
-        {#if serverError}
-          <p role="alert" class="text-sm text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-xl px-3 py-2">
-            {serverError}
-          </p>
-        {/if}
-
+  <main class="w-full max-w-3xl mx-auto px-6 py-10 flex-1 flex flex-col {view === 'home' ? 'justify-center' : ''}">
+    {#if view === "home"}
+      {#if resume}
         <button
           type="button"
-          onclick={() => handleStartHost()}
-          disabled={isStartHostBlocked}
-          class="h-11 w-full bg-white text-black hover:bg-zinc-200 font-bold text-sm rounded-xl shadow-md transition active:scale-[0.99] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:ring-offset-2 focus-visible:ring-offset-[#181a20]"
+          onclick={handleResume}
+          disabled={!ready || busy}
+          class="w-full min-h-24 px-7 py-5 rounded-2xl bg-white hover:bg-zinc-200 text-black text-left text-2xl font-black tracking-tight leading-snug shadow-lg transition active:scale-[0.995] cursor-pointer disabled:opacity-60 disabled:cursor-default flex items-center justify-between gap-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70 focus-visible:ring-offset-4 focus-visible:ring-offset-[#14161b]"
         >
-          {isOurServerRunning ? "Lanjutkan mengelola turnamen" : "Mulai sebagai komputer utama"}
-          <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6" /></svg>
+          <span class="min-w-0 line-clamp-3 break-words">{resume.label}</span>
+          {#if busy}{@render spinner("w-6 h-6")}{:else}{@render arrow()}{/if}
         </button>
+      {/if}
 
-        {#if isOurServerRunning}
+      {#if isServerRunning}
+        <div class="mt-3 flex flex-wrap items-center justify-between gap-3">
+          <p class="text-sm font-semibold text-emerald-300 flex items-center gap-2 pl-1" role="status">
+            <span class="w-2 h-2 rounded-full bg-emerald-400" aria-hidden="true"></span>
+            Turnamen sedang berjalan di laptop ini
+          </p>
           <button
             type="button"
-            onclick={handleStopServer}
-            disabled={isStoppingServer}
-            class="h-10 w-full rounded-xl text-sm font-semibold text-rose-300 hover:text-rose-200 hover:bg-rose-500/10 border border-rose-500/25 transition cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400/50"
+            onclick={() => (confirmStop = true)}
+            class="h-11 px-4 rounded-xl text-sm font-semibold text-rose-300 hover:text-rose-200 hover:bg-rose-500/10 transition cursor-pointer {FOCUS}"
           >
-            {isStoppingServer ? "Menghentikan server…" : "Hentikan server"}
-          </button>
-        {/if}
-
-        <!-- Advanced: network interface (hidden unless needed) -->
-        <div class="border-t border-white/[0.06] pt-3">
-          <button
-            type="button"
-            onclick={() => (networkOpen = !networkOpen)}
-            aria-expanded={networkOpen}
-            aria-controls="network-panel"
-            class="w-full flex items-center justify-between text-sm text-zinc-400 hover:text-white transition cursor-pointer rounded-lg py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-          >
-            <span class="flex items-center gap-1.5">
-              <svg class="w-4 h-4 transition-transform {networkOpen ? 'rotate-90' : ''}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" /></svg>
-              Pengaturan jaringan
-            </span>
-            <span class="font-mono text-xs text-zinc-500">port 8000</span>
-          </button>
-
-          {#if networkOpen}
-            <div id="network-panel" class="mt-3 space-y-2">
-              <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold text-zinc-400">Alamat jaringan</span>
-                <button
-                  type="button"
-                  onclick={refreshIpAvailability}
-                  disabled={isCheckingIps}
-                  class="h-8 px-2.5 rounded-lg text-xs font-semibold text-zinc-300 hover:text-white bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.1] transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-                >
-                  <svg class="w-3.5 h-3.5 {isCheckingIps ? 'animate-spin' : ''}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
-                  {isCheckingIps ? "Memindai…" : "Pindai ulang"}
-                </button>
-              </div>
-
-              <div role="radiogroup" aria-label="Alamat jaringan server" class="space-y-1.5 max-h-56 overflow-y-auto pr-1">
-                {#if ipAvailabilities.length === 0 && !isCheckingIps}
-                  <p class="text-sm text-zinc-500 px-1 py-2">Belum ada alamat jaringan terdeteksi. Klik Pindai ulang.</p>
-                {/if}
-                {#each ipAvailabilities as item}
-                  {@const selected = selectedHostIp === item.ip}
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    onclick={() => {
-                      selectedHostIp = item.ip;
-                      serverError = null;
-                    }}
-                    class="w-full text-left px-3 py-2.5 rounded-xl border transition flex items-center justify-between gap-2 text-sm cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 {selected
-                      ? 'bg-white/[0.08] border-white/40'
-                      : 'bg-[#14161b] hover:bg-white/[0.04] border-white/[0.06]'}"
-                  >
-                    <span class="flex items-center gap-2.5 min-w-0">
-                      <span class="w-4 h-4 rounded-full border flex items-center justify-center shrink-0 {selected ? 'border-white bg-white' : 'border-zinc-600'}" aria-hidden="true">
-                        {#if selected}<span class="w-1.5 h-1.5 rounded-full bg-black"></span>{/if}
-                      </span>
-                      <span class="min-w-0">
-                        <span class="block font-mono font-semibold text-zinc-100">{ipLabel(item)}</span>
-                        {#if item.ip !== "0.0.0.0"}<span class="block text-xs text-zinc-500 truncate">{item.name}</span>{/if}
-                      </span>
-                    </span>
-                    <span class="shrink-0 text-xs font-semibold">
-                      {#if item.status === "current_host" || item.is_current_host}
-                        <span class="text-emerald-300">Aktif di sini</span>
-                      {:else if item.status === "active_event"}
-                        <span class="text-amber-300">Server lain</span>
-                      {:else if item.status === "occupied"}
-                        <span class="text-rose-300">Port dipakai</span>
-                      {:else}
-                        <span class="text-zinc-400">Siap</span>
-                      {/if}
-                    </span>
-                  </button>
-                {/each}
-              </div>
-            </div>
-          {/if}
-        </div>
-      </section>
-
-      <!-- ============ Operator tambahan ============ -->
-      <section aria-labelledby="role-client" class="rounded-2xl bg-[#181a20] border border-white/[0.1] p-5 flex flex-col gap-4 shadow-lg">
-        <div class="flex items-start justify-between gap-3">
-          <div class="flex items-start gap-3 min-w-0">
-            <div class="w-11 h-11 rounded-xl bg-white/[0.06] border border-white/[0.1] flex items-center justify-center shrink-0" aria-hidden="true">
-              <svg class="w-6 h-6 text-zinc-200" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><rect x="4" y="5" width="16" height="11" rx="2" /><path stroke-linecap="round" d="M2 20h20" /></svg>
-            </div>
-            <div class="min-w-0">
-              <h3 id="role-client" class="text-base font-bold text-white">Operator tambahan</h3>
-              <p class="text-sm text-zinc-400 mt-0.5">Gabung ke komputer utama</p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onclick={refreshIpAvailability}
-            disabled={isCheckingIps}
-            class="h-8 px-2.5 rounded-lg text-xs font-semibold text-zinc-300 hover:text-white bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.1] transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-            title="Pindai ulang server aktif di jaringan lokal"
-          >
-            <svg class="w-3.5 h-3.5 {isCheckingIps ? 'animate-spin' : ''}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
-            <span>{isCheckingIps ? "Memindai…" : "Pindai ulang"}</span>
+            Putuskan semua perangkat
           </button>
         </div>
+      {/if}
 
-        {#if detectedActiveEvent}
-          <div class="rounded-xl bg-blue-500/10 border border-blue-500/30 px-3.5 py-3 flex items-center justify-between gap-3">
-            <div class="min-w-0">
-              <p class="text-sm font-semibold text-blue-200 flex items-center gap-1.5">
-                <svg class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 12.55a11 11 0 0114 0M8.5 16a6 6 0 017 0M12 20h.01M2 8.82a15 15 0 0120 0" /></svg>
-                <span class="truncate">{detectedActiveEvent.event_name || "Server Ambrilindo"}</span>
-              </p>
-              <p class="text-xs font-mono text-blue-300/80 mt-0.5">{detectedActiveEvent.ip}</p>
-            </div>
-            <button
-              type="button"
-              onclick={() => handleJoinHost(`http://${detectedActiveEvent.ip}:8000`)}
-              disabled={isConnectingHost}
-              class="h-9 px-4 rounded-xl bg-blue-500 hover:bg-blue-400 text-white font-bold text-sm transition cursor-pointer disabled:opacity-50 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-300"
-            >
-              Gabung
-            </button>
-          </div>
-        {/if}
-
-        <form
-          class="space-y-2"
-          onsubmit={(e) => {
-            e.preventDefault();
-            handleJoinHost();
-          }}
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 {resume ? 'mt-6' : ''}">
+        <button
+          type="button"
+          onclick={() => show("open")}
+          disabled={!ready || busy}
+          class="min-h-40 p-6 rounded-2xl bg-[#181a20] hover:bg-[#1f222a] border border-white/[0.12] hover:border-white/30 text-left transition cursor-pointer disabled:opacity-50 disabled:cursor-default flex flex-col justify-between gap-6 {FOCUS}"
         >
-          <label for="host-ip-input" class="block text-sm font-semibold text-zinc-300">Alamat komputer utama</label>
-          <div class="flex gap-2">
+          <svg class="w-9 h-9 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M8 21h8M12 17v4M7 4h10v5a5 5 0 01-10 0V4zM7 6H4v1a3 3 0 003 3M17 6h3v1a3 3 0 01-3 3" /></svg>
+          <span class="text-lg font-bold text-white leading-snug">Buka turnamen di laptop ini</span>
+        </button>
+        <button
+          type="button"
+          onclick={() => show("join")}
+          disabled={busy}
+          class="min-h-40 p-6 rounded-2xl bg-[#181a20] hover:bg-[#1f222a] border border-white/[0.12] hover:border-white/30 text-left transition cursor-pointer disabled:opacity-50 disabled:cursor-default flex flex-col justify-between gap-6 {FOCUS}"
+        >
+          <svg class="w-9 h-9 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="2" y="4" width="12" height="8" rx="1.5" /><path stroke-linecap="round" stroke-linejoin="round" d="M1 15h8M12 19h11M14 16.5V12.5A1.5 1.5 0 0115.5 11h5a1.5 1.5 0 011.5 1.5v4" /></svg>
+          <span class="text-lg font-bold text-white leading-snug">Gabung ke laptop lain</span>
+        </button>
+      </div>
+    {:else if view === "open"}
+      {@render stepHeader("Pilih turnamen")}
+
+      {#if currentDb}
+        <button type="button" onclick={onCreateEvent} disabled={busy} class="{ROW} border-dashed">
+          Buat turnamen baru
+          <svg class="w-6 h-6 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" d="M12 5v14M5 12h14" /></svg>
+        </button>
+        <ul class="mt-3 space-y-3">
+          {#each currentDb.events as event (event.id)}
+            <li>
+              <button type="button" onclick={() => onOpenHere(event.id)} disabled={busy} class={ROW}>
+                <span class="min-w-0 break-words">{event.nama_event || NO_NAME}</span>
+                {@render arrow()}
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="text-base text-zinc-200" role="alert">Data turnamen tidak ditemukan di laptop ini.</p>
+        <button
+          type="button"
+          onclick={onPickDatabase}
+          class="mt-5 self-start h-12 px-6 bg-white text-black hover:bg-zinc-200 font-bold text-base rounded-xl shadow-md transition cursor-pointer {FOCUS}"
+        >
+          Cari file data
+        </button>
+      {/if}
+    {:else}
+      {@render stepHeader("Pilih laptop utama")}
+
+      {#if joinError}
+        <p role="alert" class="mb-4 text-base text-rose-200 bg-rose-500/10 border border-rose-500/30 rounded-2xl px-5 py-3.5">{joinError}</p>
+      {/if}
+
+      <ul class="space-y-3" aria-label="Laptop utama yang ditemukan">
+        {#each hosts as host (host.ip)}
+          <li>
+            <button type="button" onclick={() => join(host.url)} disabled={busy} class={ROW}>
+              <span class="min-w-0 break-words">{host.event_name || host.device_name || `Laptop utama (${host.ip})`}</span>
+              <span class="flex items-center gap-4 shrink-0">
+                <!-- Two laptops can show the same event: the computer name tells them apart -->
+                {#if hosts.length > 1 && host.event_name}
+                  <span class="text-sm font-semibold text-zinc-400">{host.device_name || host.ip}</span>
+                {/if}
+                <span class="h-10 px-5 rounded-xl bg-white text-black text-sm font-bold flex items-center gap-2">
+                  {#if joiningUrl === host.url}{@render spinner("w-4 h-4")}{/if}
+                  Gabung
+                </span>
+              </span>
+            </button>
+          </li>
+        {/each}
+      </ul>
+
+      {#if hosts.length === 0}
+        <p class="text-base text-zinc-200 flex items-center gap-3" role="status">
+          {@render spinner("w-5 h-5")}
+          {hasSearched ? "Belum ketemu, masih mencari…" : "Mencari laptop utama…"}
+        </p>
+        {#if hasSearched}
+          <ol class="mt-5 space-y-2 text-base text-zinc-200 list-decimal list-inside">
+            <li>Nyalakan laptop utama dan buka turnamennya.</li>
+            <li>Sambungkan kedua laptop ke Wi-Fi yang sama.</li>
+          </ol>
+        {/if}
+      {/if}
+
+      {#if typing}
+        <form class="mt-8" onsubmit={joinTyped}>
+          <label for="host-address" class="block text-base font-bold text-white mb-2">Alamat laptop utama</label>
+          <div class="flex gap-3">
             <input
-              id="host-ip-input"
+              id="host-address"
               type="text"
               inputmode="decimal"
               autocomplete="off"
               spellcheck="false"
-              bind:value={hostInputUrl}
-              oninput={() => (hostError = null)}
+              bind:this={addressInput}
+              bind:value={typedAddress}
+              oninput={() => (joinError = null)}
               placeholder="192.168.1.5"
-              aria-invalid={!!hostError}
-              aria-describedby={hostError ? "host-error" : "host-hint"}
-              class="flex-1 min-w-0 h-11 bg-[#14161b] border text-white text-sm font-mono px-3.5 rounded-xl outline-none transition select-text {hostError
-                ? 'border-rose-500/60'
-                : 'border-white/[0.12] focus:border-white'}"
+              aria-describedby="host-address-hint"
+              class="flex-1 min-w-0 h-12 bg-[#181a20] border border-white/[0.16] focus:border-white text-white text-base font-mono px-4 rounded-xl outline-none transition select-text"
             />
             <button
               type="submit"
-              disabled={isConnectingHost}
-              class="h-11 px-4 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] text-white border border-white/[0.12] font-semibold text-sm transition cursor-pointer disabled:opacity-50 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+              disabled={busy}
+              class="h-12 px-6 bg-white text-black hover:bg-zinc-200 font-bold text-base rounded-xl shadow-md transition cursor-pointer disabled:opacity-50 shrink-0 {FOCUS}"
             >
-              {isConnectingHost ? "Menghubungkan…" : "Hubungkan"}
+              {joiningUrl ? "Menyambung…" : "Gabung"}
             </button>
           </div>
-          {#if hostError}
-            <p id="host-error" role="alert" class="text-sm text-rose-300">{hostError}</p>
-          {:else}
-            <p id="host-hint" class="text-xs text-zinc-500">Alamat IP tertera di layar komputer utama.</p>
-          {/if}
+          <p id="host-address-hint" class="mt-3 text-sm text-zinc-300">
+            Di laptop utama, tekan tombol QR di kiri bawah. Alamatnya tertulis di bawah gambar QR.
+          </p>
         </form>
-      </section>
-    </div>
+      {:else if hasSearched}
+        <button
+          type="button"
+          onclick={showTyping}
+          class="mt-6 self-start h-11 -ml-3 px-3 rounded-xl text-sm font-semibold text-zinc-300 hover:text-white hover:bg-white/[0.06] underline underline-offset-4 transition cursor-pointer {FOCUS}"
+        >
+          Ketik alamat sendiri
+        </button>
+      {/if}
+    {/if}
   </main>
-
-  <footer class="w-full max-w-5xl mx-auto px-6 py-4 border-t border-white/[0.08] flex items-center justify-between gap-2 text-xs text-zinc-500">
-    <span>Ambrilindo Desktop v3.0</span>
-    <span>FORKI &amp; WKF</span>
-  </footer>
 </div>
+
+<ConfirmModal
+  open={confirmStop}
+  title="Putuskan semua perangkat?"
+  message="Laptop lain, tablet juri, dan layar yang tersambung akan terputus. Data turnamen tetap aman."
+  confirmText="Putuskan"
+  isLoading={isStopping}
+  onConfirm={stopServer}
+  onCancel={() => (confirmStop = false)}
+/>
+
+{#if settingsOpen}
+  <div
+    class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs select-none font-sans"
+    role="presentation"
+    onclick={(e) => e.target === e.currentTarget && closeSettings()}
+  >
+    <div class="w-full max-w-lg max-h-full overflow-y-auto bg-[#181a20] border border-white/10 rounded-2xl p-6 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <div class="flex items-center justify-between gap-3">
+        <h2 id="settings-title" class="text-lg font-black text-white tracking-tight">Pengaturan</h2>
+        <button
+          type="button"
+          bind:this={settingsClose}
+          onclick={closeSettings}
+          aria-label="Tutup pengaturan"
+          class="w-11 h-11 -mr-2 rounded-xl text-zinc-400 hover:text-white hover:bg-white/[0.06] flex items-center justify-center transition cursor-pointer {FOCUS}"
+        >
+          <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" d="M6 6l12 12M18 6L6 18" /></svg>
+        </button>
+      </div>
+
+      <h3 class="mt-4 text-sm font-bold text-white">File data turnamen</h3>
+      <div class="mt-2 flex items-center gap-3">
+        <p class="flex-1 min-w-0 text-sm font-mono text-zinc-300 break-all select-text">
+          {currentDb ? currentDb.db_path.replace(/^\\\\\?\\/, "") : "Belum ada file yang dibuka"}
+        </p>
+        <button
+          type="button"
+          onclick={onPickDatabase}
+          class="h-11 px-4 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.1] font-semibold text-sm rounded-xl transition cursor-pointer shrink-0 {FOCUS}"
+        >
+          {currentDb ? "Ganti file" : "Pilih file"}
+        </button>
+      </div>
+
+      <h3 id="qr-address" class="mt-6 text-sm font-bold text-white">Alamat di kode QR</h3>
+      <div role="radiogroup" aria-labelledby="qr-address" class="mt-2 space-y-2">
+        {#each [null, ...addresses] as item (item?.ip ?? "auto")}
+          {@const selected = hostIp === (item?.ip ?? null)}
+          <label class="w-full min-h-11 px-4 py-2 rounded-xl border flex items-center gap-3 text-sm cursor-pointer transition has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-white/50 {selected ? 'bg-white/[0.08] border-white/40' : 'bg-[#14161b] hover:bg-white/[0.04] border-white/[0.08]'}">
+            <input type="radio" name="host-ip" checked={selected} onchange={() => chooseHostIp(item?.ip ?? null)} class="w-4 h-4 accent-white shrink-0" />
+            {#if item}
+              <span class="font-mono font-semibold text-zinc-100">{item.ip}</span>
+              <span class="ml-auto min-w-0 truncate text-zinc-400">{item.name}</span>
+            {:else}
+              <span class="font-semibold text-zinc-100">Otomatis</span>
+            {/if}
+          </label>
+        {/each}
+      </div>
+
+      <p class="mt-6 text-sm text-zinc-400">Ambrilindo Desktop v3.0</p>
+    </div>
+  </div>
+{/if}
 
 <style>
   @media (prefers-reduced-motion: reduce) {
-    .landing :global(.animate-spin),
-    .landing :global(.animate-pulse) {
+    .landing :global(.animate-spin) {
       animation: none;
     }
   }

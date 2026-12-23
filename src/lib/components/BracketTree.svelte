@@ -26,6 +26,7 @@
     type BracketMeta,
     type PodiumResult,
   } from "$lib/bracket_layout";
+  import { forfeitLabel } from "$lib/kumiteRules";
 
   interface Props {
     matches: DetailBaganItem[];
@@ -285,6 +286,9 @@
                 title="Skor kecil / akumulasi poin AKA: {match.scorekecil1}"
               >({match.scorekecil1})</span>
             {/if}
+            {#if forfeitLabel(match, "1")}
+              <span class="forfeit-tag text-[6.5px] leading-none font-mono font-black px-0.5 py-[2px] rounded border {isDarkMode ? 'bg-red-500/20 border-red-400/70 text-red-200' : 'bg-red-50 border-red-600 text-red-700'}">{forfeitLabel(match, "1")}</span>
+            {/if}
             <span class="score-box min-w-[18px] h-[15px] px-0.5 font-mono text-[8.5px] flex items-center justify-center rounded border {match.pemenang === '1' ? (isDarkMode ? 'bg-amber-400/20 border-amber-400 text-amber-300 font-black' : 'bg-[#fde047] border-amber-500 text-amber-950 font-black') : (isDarkMode ? 'bg-white/[0.08] border-white/20 text-white font-black' : 'bg-slate-100 border-slate-400 text-black font-black')}">
               {match.score1 ?? '-'}
             </span>
@@ -380,6 +384,9 @@
                 class="text-[7px] font-mono font-bold {isDarkMode ? 'text-zinc-400' : 'text-slate-600'}"
                 title="Skor kecil / akumulasi poin AO: {match.scorekecil2}"
               >({match.scorekecil2})</span>
+            {/if}
+            {#if forfeitLabel(match, "2")}
+              <span class="forfeit-tag text-[6.5px] leading-none font-mono font-black px-0.5 py-[2px] rounded border {isDarkMode ? 'bg-red-500/20 border-red-400/70 text-red-200' : 'bg-red-50 border-red-600 text-red-700'}">{forfeitLabel(match, "2")}</span>
             {/if}
             <span class="score-box min-w-[18px] h-[15px] px-0.5 font-mono text-[8.5px] flex items-center justify-center rounded border {match.pemenang === '2' ? (isDarkMode ? 'bg-amber-400/20 border-amber-400 text-amber-300 font-black' : 'bg-[#fde047] border-amber-500 text-amber-950 font-black') : (isDarkMode ? 'bg-white/[0.08] border-white/20 text-white font-black' : 'bg-slate-100 border-slate-400 text-black font-black')}">
               {match.score2 ?? '-'}

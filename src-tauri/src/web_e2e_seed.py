@@ -50,7 +50,7 @@ released_token, released_act = token_for(released)
 LicenseActivation.objects.filter(pk=released_act).update(is_active=False)
 
 admin = User.objects.create_user("e2e-admin", "e2e-admin@example.test", "e2e-pass-123")
-UserType.objects.create(user=admin, is_admin=True)
+UserType.objects.create(user=admin, role=UserType.Role.ADMIN)
 
 print("E2E_SEED=" + json.dumps({
     "event_a": event_a.pk,

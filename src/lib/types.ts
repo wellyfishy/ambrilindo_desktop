@@ -24,6 +24,16 @@ export interface IpAvailabilityInfo {
   is_current_host?: boolean;
 }
 
+/** A main laptop found on the network (`find_arena_hosts`). */
+export interface FoundHost {
+  ip: string;
+  url: string;
+  device_name: string | null;
+  event_id: number | null;
+  event_name: string | null;
+  pin_required: boolean;
+}
+
 export interface NetworkInfo {
   port: number;
   local_ip: string;
@@ -179,6 +189,9 @@ export interface DetailBaganItem {
   penalties1?: string | null;
   penalties2?: string | null;
   win_reason?: string | null;
+  /** Kumite techniques per corner, JSON array of 1 Yuko / 2 Waza-ari / 3 Ippon */
+  techniques1?: string | null;
+  techniques2?: string | null;
 }
 
 export interface AtletItem {
@@ -294,6 +307,12 @@ export interface PingResult {
   message: string;
 }
 
+/** Missed by the web while live sync was off (nothing was queued then). */
+export interface UnsentChanges {
+  results: number;
+  categories: number;
+}
+
 export interface SyncQueueStats {
   total_count: number;
   failed_count: number;
@@ -406,6 +425,8 @@ export interface SaveMatchInput {
   penalties1?: string | null;
   penalties2?: string | null;
   win_reason?: string | null;
+  techniques1?: string | null;
+  techniques2?: string | null;
 }
 
 export interface UpdateMatchAthletesInput {
@@ -917,6 +938,21 @@ export interface RoundRobinAthleteStanding {
   points_diff: number;
   standings_points: number;
   rank: number;
+  head_to_head: number;
+  yuko_for: number;
+  waza_for: number;
+  ippon_for: number;
+  yuko_against: number;
+  waza_against: number;
+  ippon_against: number;
+  /** Finished bouts whose techniques were recorded; below `played`, the counts are partial */
+  technique_bouts: number;
+  /** Belt of each bout in playing order */
+  belt_sequence: ("AKA" | "AO")[];
+  belt_changes: number;
+  /** Same number = equal on every ranking rule */
+  tie_group: number | null;
+  tie_decided: boolean;
 }
 
 export interface RoundRobinMatrixCell {
@@ -931,6 +967,9 @@ export interface RoundRobinMatrixCell {
   row_score: string | null;
   col_score: string | null;
   row_result: string | null;
+  row_points: number | null;
+  row_belt: "AKA" | "AO" | null;
+  bout_number: number;
   assigned_tatami_id: number | null;
 }
 
@@ -945,6 +984,9 @@ export interface RoundRobinData {
   total_matches: number;
   finished_matches: number;
   is_completed: boolean;
+  needs_tiebreak: boolean;
+  is_kata: boolean;
+  total_rounds: number;
   podium: BaganPodium;
 }
 

@@ -867,6 +867,7 @@
           <li><strong>{totalFestivalBagans} Bagan Festival</strong> & seluruh kuadran pool</li>
           <li>Seluruh jadwal partai, skor pertandingan, & data juara festival</li>
           <li>Seluruh penugasan partai festival pada tatami aktif</li>
+          <li>Bagan festival di web publik, bila live sync aktif</li>
         </ul>
         <p class="text-[11px] text-emerald-400 pt-1 border-t border-amber-500/15 flex items-center gap-1.5">
           <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
@@ -939,6 +940,7 @@
           <li><strong>{totalBagans} Bagan Pertandingan</strong> (Prestasi & Festival)</li>
           <li>Seluruh jadwal partai, skor pertandingan, & data juara</li>
           <li>Seluruh penugasan partai pada tatami aktif</li>
+          <li>Seluruh bagan event ini di web publik, bila live sync aktif</li>
         </ul>
         <p class="text-[11px] text-zinc-400 pt-1 border-t border-red-500/15">
           Data atlet dan kategori nomor tanding tetap tersimpan di database.

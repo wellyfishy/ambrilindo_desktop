@@ -1439,6 +1439,8 @@ fn build_demo_save_input(
             penalties1: None,
             penalties2: None,
             win_reason: Some("normal".to_string()),
+            techniques1: None,
+            techniques2: None,
         };
     }
 
@@ -1474,6 +1476,8 @@ fn build_demo_save_input(
             penalties1: None,
             penalties2: None,
             win_reason: Some("normal".to_string()),
+            techniques1: None,
+            techniques2: None,
         }
     } else {
         // Varied realistic WKF Kumite outcomes: normal, senshu tie, 8-point gap, hantei
@@ -1516,6 +1520,8 @@ fn build_demo_save_input(
             penalties1: Some(r#"{"c1":false,"c2":false,"c3":false,"hc":false,"h":false}"#.to_string()),
             penalties2: Some(r#"{"c1":true,"c2":false,"c3":false,"hc":false,"h":false}"#.to_string()),
             win_reason: Some(reason.to_string()),
+            techniques1: None,
+            techniques2: None,
         }
     }
 }

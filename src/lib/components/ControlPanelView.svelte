@@ -9,11 +9,13 @@
   import { KATA_ENTRIES, type KataItem } from "$lib/kata_data";
   import ServerStatusBadge from "$lib/components/ServerStatusBadge.svelte";
   import ScoreboardDisplay from "$lib/components/ScoreboardDisplay.svelte";
+  import { boardSides, loadBoardView, saveBoardView, type BoardSide, type BoardView } from "$lib/boardLayout";
   import JudgeStickMonitor from "$lib/components/JudgeStickMonitor.svelte";
   import ControlPanelHistoryDropdown from "$lib/components/ControlPanelHistoryDropdown.svelte";
   import LoadNextMatchModal, { type ProjectedWinnerAthlete } from "$lib/components/LoadNextMatchModal.svelte";
   import { StickTracker, LEVEL_LABEL, LEVEL_SHORT, classifyStickEvent, rowsFromStickLogs, type ClassifiedStickEvent, type StickState, type StickHistoryRow } from "$lib/judgeSticks";
-  import { WAITING_TIMER_PRESETS, formatMinutesSeconds } from "$lib/waitingTimer";
+  import { MEDICAL_TIMER_PRESETS, WAITING_TIMER_PRESETS, formatMinutesSeconds } from "$lib/waitingTimer";
+  import { decideKumite, hanteiWinnerOf, HANTEI_JUDGES, HANTEI_SPLITS, type KumiteDecision } from "$lib/kumiteRules";
   import {
     appendAdminScoreEntry,
     clearAdminScoreHistory,
@@ -28,6 +30,7 @@
   import { startTicker, type Ticker } from "$lib/ticker";
   import { broadcastLiveMatch, initLiveSync, connectTatamiSocket, type TatamiSocket } from "$lib/liveSync";
   import { saveLiveDraft, loadLiveDraft, clearLiveDraft, draftHasProgress } from "$lib/liveDraft";
+  import { applyTechnique, parseTechniques, type Techniques } from "$lib/techniques";
   import { license, loadLicense, disciplineOf, canOpenDiscipline, lockedMessage, type LicenseModule } from "$lib/license.svelte";
 
   interface Props {
@@ -148,6 +151,15 @@
   $effect(() => {
     activeTatami = tatamiNumber;
   });
+
+  // Scoreboard placement (atas-bawah / kiri-kanan, swapped or not), remembered per
+  // tatami on this device. It only changes how the board is drawn, never the scoring.
+  let boardView = $derived<BoardView>(loadBoardView(activeTatami));
+  function setBoardView(next: Partial<BoardView>) {
+    boardView = { ...boardView, ...next };
+    saveBoardView(activeTatami, boardView);
+    broadcastLiveState();
+  }
 
   // ==================== TATAMI OWNERSHIP (KLAIM TATAMI) ====================
   // Only one control panel may drive a tatami. This window claims its tatami on the
@@ -376,18 +388,19 @@
   // Common Match State
   let matchWinner = $state<string>("");
   let winReason = $state<string>("");
-  let senshuRevokedNotice = $state<string>("");
-  let senshuNoticeTimer: ReturnType<typeof setTimeout> | null = null;
-  function showSenshuRevokedNotice(msg: string) {
-    senshuRevokedNotice = msg;
-    if (senshuNoticeTimer) clearTimeout(senshuNoticeTimer);
-    senshuNoticeTimer = setTimeout(() => {
-      senshuNoticeTimer = null;
-      senshuRevokedNotice = "";
+  let panelNotice = $state<string>("");
+  let panelNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+  function showPanelNotice(msg: string) {
+    panelNotice = msg;
+    if (panelNoticeTimer) clearTimeout(panelNoticeTimer);
+    panelNoticeTimer = setTimeout(() => {
+      panelNoticeTimer = null;
+      panelNotice = "";
     }, 6000);
   }
-  // Banner pemenang di scoring board. Hanya muncul saat operator memilih pemenang
-  // (atau kiken) di sesi ini, tidak saat membuka ulang partai yang sudah selesai.
+  // Banner pemenang di scoring board. Muncul saat operator memilih pemenang atau aturan
+  // kumite memutuskannya (selisih 8, hansoku, waktu habis, hantei, kiken) di sesi ini,
+  // tidak saat membuka ulang partai yang sudah selesai.
   let showWinnerBanner = $state<boolean>(false);
   let isMatchFinished = $state<boolean>(false);
   let isSaving = $state<boolean>(false);
@@ -664,9 +677,8 @@
 
     matchWinner = m.pemenang || "";
     winReason = m.win_reason || "";
-    senshuRevokedNotice = "";
-    autoWinner = null;
-    showWinnerBanner = false;
+    panelNotice = "";
+    hideWinnerBanner();
     stopPrepCountdown(false);
     clearStickState();
     clearVrChallenges();
@@ -680,6 +692,8 @@
 
     akaScore = parseInt(m.score1 || "0", 10) || 0;
     aoScore = parseInt(m.score2 || "0", 10) || 0;
+    akaTechniques = parseTechniques(m.techniques1);
+    aoTechniques = parseTechniques(m.techniques2);
 
     kataAkaName = m.kata1 || "";
     kataAoName = m.kata2 || "";
@@ -713,6 +727,7 @@
     resetAlarmTriggerFlags();
 
     restoreDraft(m);
+    adoptAutoWinner();
   }
 
   /** A running score kept on this computer (panel closed by accident, app crash): pick it up
@@ -728,6 +743,8 @@
         isTimerRunning = false;
         akaScore = d.akaScore;
         aoScore = d.aoScore;
+        akaTechniques = [...(d.akaTechniques ?? [])];
+        aoTechniques = [...(d.aoTechniques ?? [])];
         akaSenshu = d.akaSenshu;
         aoSenshu = d.aoSenshu;
         akaPenalties = { ...akaPenalties, ...d.akaPenalties };
@@ -787,6 +804,8 @@
     if (match.id !== lastLoadedMatchId) {
       lastLoadedMatchId = match.id;
       lastLoadedMetaKey = metaKey;
+      // Every match starts with both corners on the board
+      if (boardView.solo) boardView = { ...boardView, solo: null };
       syncFromMatch(match);
       broadcastLiveState();
     } else if (metaKey !== lastLoadedMetaKey) {
@@ -1036,6 +1055,9 @@
   // Kumite Score State
   let akaScore = $state<number>(0);
   let aoScore = $state<number>(0);
+  // Yuko / Waza-ari / Ippon behind each score, saved with the bout for the round-robin statistics
+  let akaTechniques = $state<Techniques>([]);
+  let aoTechniques = $state<Techniques>([]);
   let akaSenshu = $state<boolean>(false);
   let aoSenshu = $state<boolean>(false);
   let akaPenalties = $state({ c1: false, c2: false, c3: false, hc: false, h: false });
@@ -1108,8 +1130,14 @@
 
   function handleAkaBenderaChange(val: string) {
     if (val === "-") {
+      // Picking flags put them on the board at once, so "-" takes them off again: the board
+      // reads 0 for both. Judge scores already entered wait for "Tampilkan Skor".
       manualFlags = null;
+      boardAkaScore = 0;
+      boardAoScore = 0;
+      isScorePublished = false;
       recordAdminAction("neutral", "Reset Bendera Manual");
+      broadcastLiveState();
       return;
     }
     const aka = Math.max(0, Math.min(kataJudgeCount, parseInt(val, 10) || 0));
@@ -1207,10 +1235,10 @@
   // ==================== TIMER POP UP: PERSIAPAN KATA / MEDIS / WAKTU TUNGGU ====================
   // Board countdown pop up:
   //   - "kata": kata preparation (35 s, colored by corner)
-  //   - "medis": kumite medical / injury time (3 min, colored by corner)
+  //   - "medis": kumite medical / injury time (1, 2, 3 min, colored by corner)
   //   - "waiting": neutral waiting timer (1, 1.5, 2, 2.5, 3 min, monochrome)
   type PrepKind = "kata" | "medis" | "waiting";
-  const PREP_DURATION_MS: Record<Exclude<PrepKind, "waiting">, number> = { kata: 35000, medis: 180000 };
+  const KATA_PREP_MS = 35000;
   let prepCountdown = $state<{
     id: number;
     side: "aka" | "ao" | "neutral";
@@ -1237,23 +1265,22 @@
     }, 100);
   }
 
-  function startPrepCountdown(side: "aka" | "ao", kind: Exclude<PrepKind, "waiting"> = "kata") {
-    const durationMs = PREP_DURATION_MS[kind];
+  function startCountdown(kind: PrepKind, side: "aka" | "ao" | "neutral", durationMs: number) {
     prepCountdown = { id: Date.now(), side, kind, durationMs, startedAt: performance.now() };
     prepRemainingMs = durationMs;
     startPrepTicker();
     broadcastLiveState();
   }
 
-  function startWaitingTimer(durationMs: number) {
-    if (prepCountdown?.kind === "waiting" && prepCountdown.durationMs === durationMs) {
-      stopPrepCountdown();
-      return;
-    }
-    prepCountdown = { id: Date.now(), side: "neutral", kind: "waiting", durationMs, startedAt: performance.now() };
-    prepRemainingMs = durationMs;
-    startPrepTicker();
-    broadcastLiveState();
+  function startKataPrep(side: "aka" | "ao") {
+    startCountdown("kata", side, KATA_PREP_MS);
+  }
+
+  /** Medical and waiting presets: pressing the running one stops it, another one restarts */
+  function togglePresetCountdown(kind: "medis" | "waiting", side: "aka" | "ao" | "neutral", durationMs: number) {
+    const p = prepCountdown;
+    if (p?.kind === kind && p.side === side && p.durationMs === durationMs) stopPrepCountdown();
+    else startCountdown(kind, side, durationMs);
   }
 
   function stopPrepCountdown(broadcast = true) {
@@ -1437,6 +1464,7 @@
       timerMs = 0;
       isTimerRunning = false;
       stopTimerTicker();
+      applyAutoWinner();
       broadcastLiveState();
     }
   }
@@ -1450,6 +1478,7 @@
       stopTimerTicker();
       isTimerRunning = false;
     }
+    applyAutoWinner();
     broadcastLiveState();
   }
 
@@ -1479,6 +1508,12 @@
         // Do not auto-reset or jump to preset when timer is already at 00:00:00
         return;
       }
+      // Space pressed just after a rule stopped the clock must not run it behind the banner
+      if (!isKata && matchWinner && (showWinnerBanner || winnerBannerTimer)) {
+        const button = matchWinner === "1" ? "AKA Menang" : matchWinner === "2" ? "AO Menang" : "Hikiwake";
+        showPanelNotice(`Waktu tidak dijalankan karena pemenang sudah ada. Matikan tombol "${button}" dulu untuk melanjutkan partai.`);
+        return;
+      }
       isTimerRunning = true;
       lastTickTimestamp = performance.now();
       lastBroadcastTimestamp = lastTickTimestamp;
@@ -1495,12 +1530,14 @@
     }
     timerMs = selectedPresetSeconds * 1000;
     resetAlarmTriggerFlags();
+    applyAutoWinner();
     broadcastLiveState();
   }
 
   function adjustTimer(deltaMs: number) {
     timerMs = Math.max(0, timerMs + deltaMs);
     resetAlarmTriggerFlags();
+    applyAutoWinner();
     broadcastLiveState();
   }
 
@@ -1526,6 +1563,8 @@
     // 2. Reset Kumite scores & penalties
     akaScore = 0;
     aoScore = 0;
+    akaTechniques = [];
+    aoTechniques = [];
     akaSenshu = false;
     aoSenshu = false;
     akaPenalties = { c1: false, c2: false, c3: false, hc: false, h: false };
@@ -1543,9 +1582,8 @@
     // 4. Reset match decision flags
     matchWinner = "";
     winReason = "";
-    senshuRevokedNotice = "";
-    autoWinner = null;
-    showWinnerBanner = false;
+    panelNotice = "";
+    hideWinnerBanner();
     showTeamResultBanner = false;
     stopPrepCountdown(false);
     clearStickState({ keepHistory: true });
@@ -1554,6 +1592,7 @@
     hasVr1 = false;
     hasVr2 = false;
     isHantei = false;
+    adoptAutoWinner();
     clearLiveDraft(match.id);
     lastCommittedJudgeScore.clear();
     recordAdminAction("neutral", "Reset Partai");
@@ -1693,56 +1732,107 @@
   function applyKumiteForfeit(side: "aka" | "ao", reason: "kiken" | "shikkaku") {
     const label = reason === "kiken" ? "KIKEN" : "SHIKKAKU";
     const cornerLabel = side === "aka" ? "AKA" : "AO";
-    if (!confirm(`Nyatakan ${cornerLabel} ${label} (lawan menang 8 - 0)?`)) return;
+    const opponent = side === "aka" ? "AO" : "AKA";
+    if (!confirm(`Nyatakan ${cornerLabel} ${label}? ${opponent} menang, skor tetap ${akaScore} - ${aoScore}.`)) return;
     pauseTimer();
-    if (side === "aka") {
-      akaScore = 0;
-      aoScore = 8;
-      matchWinner = "2";
-    } else {
-      akaScore = 8;
-      aoScore = 0;
-      matchWinner = "1";
-    }
-    akaSenshu = false;
-    aoSenshu = false;
-    autoWinner = null;
+    // The score stays as it is: the bracket and the web show the kiken / shikkaku itself
+    matchWinner = side === "aka" ? "2" : "1";
     winReason = reason;
-    showWinnerBanner = true;
-    recordAdminAction(side, `${label} (Lawan Menang 8-0)`);
-    triggerScoreBanner(side === "aka" ? "ao" : "aka", label, "MENANG 8 - 0", 1500);
+    adoptAutoWinner();
+    announceWinner();
+    recordAdminAction(side, `${label} (${opponent} Menang)`);
+    triggerScoreBanner(side, reason === "kiken" ? "MENGUNDURKAN DIRI" : "DISKUALIFIKASI", label, 1500);
   }
 
   // ==================== KUMITE SCORING ====================
-  // Winner the rules decided (8-point lead, hansoku). Preselected on the crown only, no
-  // banner: the operator confirms or overrides. Undoing the cause undoes the preselection.
+  // Winner the rules decided (hansoku, 8-point lead, time up). It takes the crown at once and
+  // its banner follows by itself; the operator can still override or cancel it. Undoing the
+  // cause (point, penalty, time) undoes the winner too.
   let autoWinner: "1" | "2" | null = null;
-  const KUMITE_MAX_LEAD = 8;
+  // Last decision handled, so an operator's override is only replaced by a NEW decision
+  let lastDecisionKey = "";
+  // Long enough to see the last point / penalty banner and the winner's score blink
+  const WINNER_BANNER_DELAY_MS = 2200;
+  let winnerBannerTimer: ReturnType<typeof setTimeout> | null = null;
 
-  function ruleWinner(): "1" | "2" | null {
-    // Hansoku: the other corner wins (both disqualified: nobody decided here)
-    if (akaPenalties.h !== aoPenalties.h) return akaPenalties.h ? "2" : "1";
-    if (akaScore - aoScore >= KUMITE_MAX_LEAD) return "1";
-    if (aoScore - akaScore >= KUMITE_MAX_LEAD) return "2";
-    return null;
+  function isForfeit(): boolean {
+    return winReason === "kiken" || winReason === "shikkaku";
   }
 
-  function applyRuleWinner() {
-    if (isKata) return;
-    const w = ruleWinner();
-    if (w) {
-      if (!matchWinner || matchWinner === autoWinner) {
-        if (w !== autoWinner) pauseTimer(); // bout is over: stop the clock
-        matchWinner = w;
-        autoWinner = w;
+  function kumiteDecision(timeUp: boolean): KumiteDecision | null {
+    return decideKumite({
+      akaScore, aoScore, akaSenshu, aoSenshu,
+      akaHansoku: akaPenalties.h,
+      aoHansoku: aoPenalties.h,
+      timeUp,
+    });
+  }
+
+  function currentDecision(): KumiteDecision | null {
+    if (isKata || isForfeit()) return null;
+    // Hantei on: the judges decide, not the clock
+    return kumiteDecision(timerMs <= 0 && !isHantei);
+  }
+
+  function decisionKey(d: KumiteDecision | null): string {
+    return d ? `${d.winner}:${d.reason}` : "";
+  }
+
+  /** The winner came from elsewhere (saved bout, draft, operator): follow the rules from here,
+   *  without announcing anything. */
+  function adoptAutoWinner() {
+    const d = currentDecision();
+    lastDecisionKey = decisionKey(d);
+    autoWinner = d && matchWinner === d.winner ? d.winner : null;
+  }
+
+  function hideWinnerBanner() {
+    if (winnerBannerTimer) clearTimeout(winnerBannerTimer);
+    winnerBannerTimer = null;
+    showWinnerBanner = false;
+  }
+
+  /** Show the winner banner once the point / penalty banner and any video review are done */
+  function announceWinner(delayMs = WINNER_BANNER_DELAY_MS) {
+    hideWinnerBanner();
+    winnerBannerTimer = setTimeout(() => {
+      winnerBannerTimer = null;
+      if (!matchWinner || showTeamResultBanner) return;
+      // An open review or a judges' point still waiting for the operator can change the result
+      if (activeBanner || vrChallenges.aka || vrChallenges.ao) {
+        announceWinner(300);
+        return;
       }
-    } else if (autoWinner && matchWinner === autoWinner) {
-      matchWinner = "";
-      showWinnerBanner = false;
+      showWinnerBanner = true;
+      broadcastLiveState();
+    }, delayMs);
+  }
+
+  function applyAutoWinner() {
+    if (isKata || isForfeit()) return;
+    const d = currentDecision();
+    const isNew = decisionKey(d) !== lastDecisionKey;
+    lastDecisionKey = decisionKey(d);
+    if (!d) {
+      if (autoWinner && matchWinner === autoWinner) {
+        matchWinner = "";
+        hideWinnerBanner();
+      }
       autoWinner = null;
-    } else {
-      autoWinner = null;
+      return;
     }
+    if (matchWinner && matchWinner !== autoWinner) {
+      // The operator's own pick stands, unless a hansoku or 8-point lead came after it, or
+      // it was a draw and the score is no longer level
+      const overrides = isNew && (d.reason === "hansoku" || d.reason === "8_point" || matchWinner === "3");
+      if (!overrides) return;
+    }
+    const alreadySet = matchWinner === d.winner;
+    matchWinner = d.winner;
+    autoWinner = d.winner;
+    if (alreadySet) return;
+    announceWinner();
+    pauseTimer(); // bout is over: stop the clock
   }
 
   function addKumiteScore(side: "aka" | "ao", pts: number) {
@@ -1750,10 +1840,12 @@
     const next = Math.max(0, prev + pts);
     if (side === "aka") {
       akaScore = next;
+      akaTechniques = applyTechnique(akaTechniques, pts);
     } else {
       aoScore = next;
+      aoTechniques = applyTechnique(aoTechniques, pts);
     }
-    applyRuleWinner();
+    applyAutoWinner();
     if (next !== prev) {
       const actionLabel =
         pts === 1
@@ -1782,18 +1874,20 @@
   function toggleSenshu(side: "aka" | "ao") {
     if (side === "aka") {
       akaSenshu = !akaSenshu;
+      if (akaSenshu) aoSenshu = false;
+      applyAutoWinner();
       recordAdminAction("aka", akaSenshu ? "SENSHU ON" : "SENSHU OFF");
       if (akaSenshu) {
-        aoSenshu = false;
         triggerScoreBanner("aka", "KEUNGGULAN", "SENSHU", 1300);
       } else {
         dismissScoreBanner();
       }
     } else {
       aoSenshu = !aoSenshu;
+      if (aoSenshu) akaSenshu = false;
+      applyAutoWinner();
       recordAdminAction("ao", aoSenshu ? "SENSHU ON" : "SENSHU OFF");
       if (aoSenshu) {
-        akaSenshu = false;
         triggerScoreBanner("ao", "KEUNGGULAN", "SENSHU", 1300);
       } else {
         dismissScoreBanner();
@@ -1831,15 +1925,15 @@
       if (side === "aka" && akaSenshu) {
         akaSenshu = false;
         senshuRevoked = true;
-        showSenshuRevokedNotice(`Atoshibaraku (≤15 dtk): Senshu AKA dicabut (${penName}).`);
+        showPanelNotice(`Atoshibaraku (≤15 dtk): Senshu AKA dicabut (${penName}).`);
       } else if (side === "ao" && aoSenshu) {
         aoSenshu = false;
         senshuRevoked = true;
-        showSenshuRevokedNotice(`Atoshibaraku (≤15 dtk): Senshu AO dicabut (${penName}).`);
+        showPanelNotice(`Atoshibaraku (≤15 dtk): Senshu AO dicabut (${penName}).`);
       }
     }
 
-    applyRuleWinner();
+    applyAutoWinner();
 
     if (newLevel > currentLevel) {
       const penLabel = PENALTY_LABEL[PENALTY_STEPS[newLevel - 1]];
@@ -1861,8 +1955,10 @@
   // Non-toggling winner setter (used by mouse hantei): shows the winner banner once
   function setWinner(winner: "1" | "2") {
     if (matchWinner === winner && showWinnerBanner) return;
+    hideWinnerBanner();
     matchWinner = winner;
     showWinnerBanner = true;
+    adoptAutoWinner();
     broadcastLiveState();
   }
 
@@ -1948,7 +2044,7 @@
       localStorage.setItem("ambrilindo.mouseMode", on ? "1" : "0");
     } catch {}
     if (!on) {
-      clearStickState({ keepHistory: true });
+      clearStickState({ keepHistory: true, keepHantei: true });
       broadcastLiveState();
     }
   }
@@ -1969,7 +2065,7 @@
         aka: stickState?.aka ?? null,
         ao: stickState?.ao ?? null,
         hantei: isHantei,
-        hanteiTally: stickState?.hantei ?? { aka: 0, ao: 0 },
+        hanteiTally,
         timerRunning: isTimerRunning,
         checkMode: stickCheck,
         tested: stickTested,
@@ -1986,7 +2082,7 @@
   // Every change of the monitor goes out at once (one message per microtask)
   let stickMonitorQueued = false;
   $effect(() => {
-    void [stickState, stickHistory, stickCheck, stickTested, stickLastKey, isHantei, isTimerRunning, mouseMode];
+    void [stickState, stickHistory, stickCheck, stickTested, stickLastKey, isHantei, hanteiTally, isTimerRunning, mouseMode];
     if (stickMonitorQueued) return;
     stickMonitorQueued = true;
     queueMicrotask(() => {
@@ -1995,9 +2091,11 @@
     });
   });
 
-  function clearStickState(opts: { keepHistory?: boolean } = {}) {
-    clearHanteiDecision();
-    hanteiWinner = null;
+  function clearStickState(opts: { keepHistory?: boolean; keepHantei?: boolean } = {}) {
+    if (!opts.keepHantei) {
+      clearHanteiDecision();
+      hanteiWinner = null;
+    }
     stickEpoch++;
     stickTracker.reset();
     stickState = null;
@@ -2135,40 +2233,47 @@
   }
 
   // ==================== HANTEI (judges' decision, as in Ambrilindo Local) ====================
-  // Hantei on: the board shows "HANTEI". Each judge presses any button of AKA or
-  // AO on their stick (their last press counts, votes do not expire). Nothing is
-  // shown until all 4 judges have voted; then the flags per corner go up, and the
-  // winner follows a few seconds later. 2–2 stays on the board for the operator.
+  // Hantei on: the board shows "HANTEI". The flags come from the sticks (each judge presses
+  // any button of AKA or AO, their last press counts, votes do not expire, nothing is shown
+  // until all 4 have voted) or from the operator, who picks how many flags went up. Then the
+  // flags per corner go on the board and the winner follows a few seconds later. 2–2 stays on
+  // the board until the operator enters the referee's choice.
   const HANTEI_WINNER_DELAY_MS = 4000;
-  let hanteiVotes = $derived((stickState?.hantei.aka ?? 0) + (stickState?.hantei.ao ?? 0));
-  let hanteiLocked = false;
+  let hanteiResult = $state<{ aka: number; ao: number; manual: boolean } | null>(null);
+  let hanteiTally = $derived(hanteiResult ?? stickState?.hantei ?? { aka: 0, ao: 0 });
+  let hanteiTied = $derived(!!hanteiResult && !hanteiWinnerOf(hanteiResult.aka, hanteiResult.ao));
   let hanteiWinnerTimer: ReturnType<typeof setTimeout> | null = null;
   // Winner picked by the hantei vote (undone when Hantei is turned off to vote again)
   let hanteiWinner: "1" | "2" | null = null;
 
   function clearHanteiDecision() {
-    hanteiLocked = false;
+    hanteiResult = null;
     if (hanteiWinnerTimer) clearTimeout(hanteiWinnerTimer);
     hanteiWinnerTimer = null;
   }
 
-  // Turning Hantei off (e.g. after a wrong press) and on again starts a fresh vote:
-  // votes, the result banner (Esc) and the winner the vote picked are all cleared.
-  function setHantei(on: boolean) {
-    isHantei = on;
+  /** Forget the flags, their banner and the winner they gave: the next vote starts fresh */
+  function undoHantei() {
     clearHanteiDecision();
     if (hanteiWinner && matchWinner === hanteiWinner) {
       matchWinner = "";
-      showWinnerBanner = false;
+      hideWinnerBanner();
     }
     hanteiWinner = null;
-    stickTracker.setHold(on);
     stickEpoch++;
     stickTracker.reset();
     stickState = null;
     if (bannerClearTimeout) clearTimeout(bannerClearTimeout);
     bannerClearTimeout = null;
     activeBanner = null;
+  }
+
+  // Turning Hantei off (e.g. after a wrong press) and on again starts a fresh vote
+  function setHantei(on: boolean) {
+    isHantei = on;
+    undoHantei();
+    applyAutoWinner();
+    stickTracker.setHold(on);
     recordAdminAction("neutral", on ? "Mode Hantei ON" : "Mode Hantei OFF");
     broadcastLiveState();
   }
@@ -2185,9 +2290,14 @@
     const classified = classifyStickEvent(state, { isHantei: true, timerRunning: isTimerRunning });
     if (classified) recordStickHistory(state, classified);
     // Wait for all 4 judges; once decided it stays (turn Hantei off/on to vote again)
-    if (hanteiLocked || total < 4) return;
-    hanteiLocked = true;
+    if (hanteiResult || total < HANTEI_JUDGES) return;
     playWarningChime();
+    resolveHantei(aka, ao, false);
+  }
+
+  /** All flags are in: show them on the board, then the winner (2–2 waits for the referee) */
+  function resolveHantei(aka: number, ao: number, manual: boolean) {
+    hanteiResult = { aka, ao, manual };
     const entries: LiveBannerEntry[] = [
       { side: "ao", title: "HANTEI", subtitle: `${ao} JURI`, judges: ao },
       { side: "aka", title: "HANTEI", subtitle: `${aka} JURI`, judges: aka },
@@ -2195,37 +2305,77 @@
     const top = aka >= ao ? "aka" : "ao";
     const topVotes = top === "aka" ? aka : ao;
     triggerScoreBanner(top, "HANTEI", `${topVotes} JURI`, 0, { judges: topVotes, entries });
-    if (aka !== ao) {
-      const winner = aka > ao ? "1" : "2";
-      hanteiWinnerTimer = setTimeout(() => {
-        hanteiWinnerTimer = null;
-        if (!isHantei) return;
-        hanteiWinner = winner;
-        setWinner(winner);
-      }, HANTEI_WINNER_DELAY_MS);
+    const winner = hanteiWinnerOf(aka, ao);
+    if (!winner) return;
+    const winnerBefore = matchWinner;
+    hanteiWinnerTimer = setTimeout(() => {
+      hanteiWinnerTimer = null;
+      // Decided meanwhile by the operator or a hansoku: that stands
+      if (!isHantei || matchWinner !== winnerBefore || currentDecision()) return;
+      hanteiWinner = winner;
+      setWinner(winner);
+    }, HANTEI_WINNER_DELAY_MS);
+  }
+
+  /** Operator enters the raised flags; the same choice again takes it back */
+  function pickHanteiFlags(aka: number, ao: number) {
+    const cancel = !!hanteiResult && hanteiResult.aka === aka && hanteiResult.ao === ao;
+    undoHantei();
+    if (cancel) {
+      recordAdminAction("neutral", "Batal Bendera Hantei");
+      broadcastLiveState();
+      return;
     }
+    const winner = hanteiWinnerOf(aka, ao);
+    recordAdminAction(
+      winner === "1" ? "aka" : winner === "2" ? "ao" : "neutral",
+      `Hantei Manual (AO ${ao} - ${aka} AKA)`
+    );
+    resolveHantei(aka, ao, true);
+  }
+
+  /** 2–2: the referee decides. The same choice again takes it back */
+  function pickHanteiReferee(winner: "1" | "2") {
+    if (matchWinner === winner && showWinnerBanner) {
+      matchWinner = "";
+      hanteiWinner = null;
+      hideWinnerBanner();
+      adoptAutoWinner();
+      recordAdminAction("neutral", "Batal Pilihan Wasit");
+      broadcastLiveState();
+      return;
+    }
+    hanteiWinner = winner;
+    recordAdminAction(winner === "1" ? "aka" : "ao", `Pilihan Wasit ${winner === "1" ? "AKA" : "AO"} (Hantei 2-2)`);
+    setWinner(winner);
   }
 
   function selectWinner(winner: "1" | "2" | "3") {
-    const wasUnconfirmedAuto = matchWinner === winner && (autoWinner === winner || !showWinnerBanner);
-    autoWinner = null;
-    if (wasUnconfirmedAuto) {
-      matchWinner = winner;
-      showWinnerBanner = true;
-    } else if (matchWinner === winner) {
-      matchWinner = "";
-      showWinnerBanner = false;
-      if (winReason === "kiken" || winReason === "shikkaku") winReason = "";
-    } else {
-      matchWinner = winner;
-      showWinnerBanner = true;
-    }
+    // First press shows the banner (also when a rule already picked this winner), the next cancels
+    const cancel = matchWinner === winner && showWinnerBanner;
+    hideWinnerBanner();
+    if (isForfeit() && (cancel || matchWinner !== winner)) winReason = "";
+    matchWinner = cancel ? "" : winner;
+    showWinnerBanner = !cancel;
+    adoptAutoWinner();
     if (matchWinner === "1") recordAdminAction("aka", "Pemenang AKA");
     else if (matchWinner === "2") recordAdminAction("ao", "Pemenang AO");
     else if (matchWinner === "3") recordAdminAction("neutral", "Hikiwake (Seri)");
     else recordAdminAction("neutral", "Batal Pemenang");
     broadcastLiveState();
   }
+
+  let isRoundRobinBout = $derived(
+    !teamMatchInfo?.is_team_match &&
+      deriveBracketMeta(
+        baganName || baganInfo?.nama_bagan || "",
+        baganInfo?.pool,
+        baganInfo?.bagan_kind,
+        baganInfo?.round_robin
+      ).isRoundRobinBagan
+  );
+  // A kumite bout inside a team match or a round robin may end in a draw
+  let canHikiwake = $derived(!isKata && (!!teamMatchInfo?.is_team_match || isRoundRobinBout));
 
   let roundLabel = $derived.by(() => {
     const isTeam = !!(teamMatchInfo && teamMatchInfo.is_team_match);
@@ -2284,6 +2434,9 @@
       timerSeconds: Math.ceil(timerMs / 1000),
       isTimerRunning,
       isKata,
+      boardLayout: boardView.layout,
+      boardSwapped: boardView.swapped,
+      boardSolo: boardView.solo,
       // Kata: number of judges (scoreboard pop up columns, jury tablet seats)
       judgeCount: kataJudgeCount,
       aka: {
@@ -2373,6 +2526,7 @@
     if (!isMatchFinished && !approvalLocked) {
       const draftSnapshot = {
         akaScore, aoScore, akaSenshu, aoSenshu,
+        akaTechniques: [...akaTechniques], aoTechniques: [...aoTechniques],
         akaPenalties: { ...akaPenalties }, aoPenalties: { ...aoPenalties },
         hasVr1, hasVr2, isHantei, matchWinner, timerMs,
         kataAkaName, kataAoName,
@@ -2443,12 +2597,7 @@
         else if (effectiveAoPoints > effectiveAkaPoints) effectiveWinner = "2";
         else if (!manualFlags && judgeComparisons.winner) effectiveWinner = judgeComparisons.winner;
       } else {
-        const decided = ruleWinner();
-        if (decided) effectiveWinner = decided;
-        else if (akaScore > aoScore) effectiveWinner = "1";
-        else if (aoScore > akaScore) effectiveWinner = "2";
-        else if (akaSenshu) effectiveWinner = "1";
-        else if (aoSenshu) effectiveWinner = "2";
+        effectiveWinner = kumiteDecision(true)?.winner ?? "";
       }
     }
     return effectiveWinner;
@@ -2516,19 +2665,22 @@
       // Auto-detect winner if operator did not click winner crown explicitly
       let effectiveWinner = detectEffectiveWinner();
 
-      // In Kumite Beregu, a tied bout without Senshu is Hikiwake ("3"): offer to save as Hikiwake
-      // so both corners' points properly count toward accumulated small scores (skor kecil).
+      // In Kumite Beregu and round robin, a tied bout without Senshu is Hikiwake ("3"): offer to
+      // save it that way, so the points count (skor kecil of the team, standings of the pool).
       if (
-        teamMatchInfo?.is_team_match &&
-        !isKata &&
+        canHikiwake &&
         !effectiveWinner &&
         akaScore === aoScore &&
         !akaSenshu &&
         !aoSenshu
       ) {
         const saveAsHikiwake = confirm(
-          `Skor partai beregu ini seri (${akaScore} – ${aoScore}) tanpa Senshu.\n\n` +
-            `Simpan sebagai HIKIWAKE (Seri)? Poin (${akaScore} – ${aoScore}) akan tetap dihitung ke akumulasi skor kecil tim.`
+          isRoundRobinBout
+            ? `Skor partai ini seri (${akaScore} – ${aoScore}) tanpa Senshu.\n\n` +
+              `Simpan sebagai HIKIWAKE (Seri)? ` +
+              (akaScore > 0 ? "Kedua atlet mendapat 1 poin klasemen." : "Seri 0 – 0: kedua atlet mendapat 0 poin klasemen.")
+            : `Skor partai beregu ini seri (${akaScore} – ${aoScore}) tanpa Senshu.\n\n` +
+              `Simpan sebagai HIKIWAKE (Seri)? Poin (${akaScore} – ${aoScore}) akan tetap dihitung ke akumulasi skor kecil tim.`
         );
         if (saveAsHikiwake) {
           effectiveWinner = "3";
@@ -2546,19 +2698,20 @@
         if (!ok) return false;
       }
 
+      const decision = isKata ? null : kumiteDecision(true);
+      // Only the reason that really gave this winner (the operator may have overridden it)
+      const ruleReason = decision && decision.winner === effectiveWinner ? decision.reason : null;
       let effectiveWinReason = "";
-      if (winReason === "kiken" || winReason === "shikkaku") {
+      if (isForfeit()) {
         effectiveWinReason = winReason;
       } else if (effectiveWinner) {
         if (effectiveWinner === "3") {
           effectiveWinReason = "draw";
-        } else if (!isKata && akaPenalties.h !== aoPenalties.h) {
-          effectiveWinReason = "hansoku";
-        } else if (!isKata && Math.abs(akaScore - aoScore) >= KUMITE_MAX_LEAD) {
-          effectiveWinReason = "8_point";
+        } else if (ruleReason === "hansoku" || ruleReason === "8_point") {
+          effectiveWinReason = ruleReason;
         } else if (isHantei) {
           effectiveWinReason = "hantei";
-        } else if (!isKata && akaScore === aoScore && (akaSenshu || aoSenshu)) {
+        } else if (ruleReason === "senshu") {
           effectiveWinReason = "senshu";
         } else {
           effectiveWinReason = "normal";
@@ -2585,6 +2738,8 @@
         penalties1: isKata ? "" : JSON.stringify(akaPenalties),
         penalties2: isKata ? "" : JSON.stringify(aoPenalties),
         win_reason: effectiveWinReason,
+        techniques1: isKata ? "" : JSON.stringify(akaTechniques),
+        techniques2: isKata ? "" : JSON.stringify(aoTechniques),
       };
 
       // Kata: simpan juga skor 5 juri per sudut (hanya bila ada yang diisi)
@@ -2901,12 +3056,14 @@
       bannerClearTimeout = null;
       if (hanteiWinnerTimer) clearTimeout(hanteiWinnerTimer);
       hanteiWinnerTimer = null;
+      if (winnerBannerTimer) clearTimeout(winnerBannerTimer);
+      winnerBannerTimer = null;
       if (publishFeedbackTimer) clearTimeout(publishFeedbackTimer);
       publishFeedbackTimer = null;
       if (kataSearchFocusTimer) clearTimeout(kataSearchFocusTimer);
       kataSearchFocusTimer = null;
-      if (senshuNoticeTimer) clearTimeout(senshuNoticeTimer);
-      senshuNoticeTimer = null;
+      if (panelNoticeTimer) clearTimeout(panelNoticeTimer);
+      panelNoticeTimer = null;
       if (unlistenRequest) unlistenRequest();
       if (unlistenRemote) unlistenRemote();
       if (unlistenStopped) unlistenStopped();
@@ -3229,8 +3386,8 @@
     type="button"
     onclick={() => (showTimerSettings = !showTimerSettings)}
     class="h-9 w-9 ml-auto shrink-0 flex items-center justify-center rounded-lg border transition {showTimerSettings ? 'bg-white/[0.08] border-white/20 text-white' : 'bg-[#1e2029] border-white/10 text-zinc-400 hover:text-white'}"
-    title="Alarm & bel arena"
-    aria-label="Pengaturan timer"
+    title="Tampilan scoreboard, alarm & bel arena"
+    aria-label="Pengaturan scoreboard dan timer"
     aria-expanded={showTimerSettings}
   >
     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
@@ -3240,6 +3397,22 @@
     <!-- click outside closes -->
     <button type="button" class="fixed inset-0 z-30 cursor-default" aria-label="Tutup pengaturan timer" onclick={() => (showTimerSettings = false)}></button>
     <div class="absolute right-0 top-full mt-2 z-40 w-[260px] bg-[#181a20] border border-white/10 rounded-xl p-3 shadow-2xl flex flex-col gap-3 text-xs font-mono">
+      <div>
+        <div class="text-[10px] text-zinc-500 uppercase font-bold mb-1.5">Tampilan Scoreboard</div>
+        <div class="flex gap-1.5" role="radiogroup" aria-label="Tampilan scoreboard">
+          {#each [["stacked", "Atas–Bawah"], ["split", "Kiri–Kanan"]] as const as [layout, label] (layout)}
+            <button
+              type="button"
+              role="radio"
+              aria-checked={boardView.layout === layout}
+              onclick={() => setBoardView({ layout })}
+              class="flex-1 px-2 py-1.5 rounded border text-[10.5px] font-bold transition {boardView.layout === layout ? 'bg-white text-black border-white' : 'bg-transparent border-white/10 text-zinc-400 hover:text-zinc-200'}"
+            >
+              {label}
+            </button>
+          {/each}
+        </div>
+      </div>
       <div>
         <div class="text-[10px] text-zinc-500 uppercase font-bold mb-1.5">Alarm</div>
         <div class="flex flex-wrap gap-1.5">
@@ -3317,16 +3490,16 @@
   {/if}
 {/snippet}
 
-<!-- Corner card extras: team score (kumite beregu) and medical time (3 min) -->
+<!-- Corner card extras: team score (kumite beregu) and medical time (1, 2, 3 min) -->
 {#snippet cornerExtras(side: "aka" | "ao")}
   {@const team = teamMatchInfo?.is_team_match ? teamMatchInfo : null}
   {@const medisActive = prepCountdown?.kind === "medis" && prepCountdown.side === side}
-  {@const medisSec = Math.ceil(prepRemainingMs / 1000)}
-  <div class="flex items-stretch gap-2 {side === 'aka' ? 'flex-row-reverse' : ''}">
+  {@const corner = side === "aka" ? "AKA" : "AO"}
+  <div class="flex flex-col gap-2">
     {#if team}
       {@const logo = side === "aka" ? team.team_aka_logo : team.team_ao_logo}
       <div
-        class="flex-1 min-w-0 flex items-center gap-2 rounded-lg border px-2.5 py-1 {side === 'aka' ? 'flex-row-reverse bg-red-950/40 border-red-500/40' : 'bg-blue-950/40 border-blue-500/40'}"
+        class="min-w-0 flex items-center gap-2 rounded-lg border px-2.5 py-1 {side === 'aka' ? 'flex-row-reverse bg-red-950/40 border-red-500/40' : 'bg-blue-950/40 border-blue-500/40'}"
         title="Skor tim: partai dimenangkan · poin"
       >
         {#if logo && logoMap[logo]}
@@ -3342,22 +3515,91 @@
         </div>
       </div>
     {/if}
-    <button
-      type="button"
-      onclick={() => (medisActive ? stopPrepCountdown() : startPrepCountdown(side, "medis"))}
-      class="min-h-9 px-2.5 rounded-lg font-mono text-xs font-bold transition active:scale-95 flex items-center justify-center gap-1.5 border shrink-0 {team ? '' : 'flex-1'} {medisActive
-        ? (side === 'aka' ? 'bg-red-600 border-red-400 text-white shadow-lg shadow-red-600/40' : 'bg-blue-600 border-blue-400 text-white shadow-lg shadow-blue-600/40')
-        : 'bg-[#1e2029] border-white/10 text-zinc-300 hover:text-white hover:bg-[#2b2d31]'}"
-      title={medisActive ? "Hentikan dan tutup waktu medis" : `Mulai waktu medis 3 menit untuk ${side === "aka" ? "AKA" : "AO"}`}
-    >
-      <svg class="w-3.5 h-3.5 {medisActive ? '' : 'text-emerald-400'}" fill="currentColor" viewBox="0 0 24 24"><path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6z"/></svg>
+    <!-- Same controls as the waiting timer: a preset starts it, pressing it again stops it -->
+    <div class="rounded-lg bg-[#111216] border border-white/10 px-2.5 {team ? "py-0.5" : "py-1.5"} flex items-center gap-1.5 font-mono text-xs" role="group" aria-label="Waktu medis {corner}">
+      <div class="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-zinc-400 shrink-0 mr-0.5">
+        <svg class="w-3.5 h-3.5 text-emerald-400 shrink-0" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6z"/></svg>
+        <span>Medis</span>
+      </div>
+      <div class="flex-1 grid grid-cols-3 gap-1">
+        {#each MEDICAL_TIMER_PRESETS as preset (preset.durationMs)}
+          {@const isSelected = medisActive && prepCountdown?.durationMs === preset.durationMs}
+          <button
+            type="button"
+            onclick={() => togglePresetCountdown("medis", side, preset.durationMs)}
+            aria-pressed={isSelected}
+            class="h-9 rounded-md text-[11px] font-bold tabular-nums transition active:scale-95 cursor-pointer border {isSelected
+              ? (side === 'aka' ? 'bg-red-600 border-red-400 text-white font-black' : 'bg-blue-600 border-blue-400 text-white font-black')
+              : 'bg-[#1a1c22] hover:bg-[#252830] border-white/10 text-zinc-300 hover:text-white'}"
+            title={isSelected ? `Hentikan waktu medis ${corner}` : `Mulai waktu medis ${preset.minutes} menit untuk ${corner}`}
+          >
+            {preset.label}
+          </button>
+        {/each}
+      </div>
       {#if medisActive}
-        <span>{prepRemainingMs > 0 ? `${Math.floor(medisSec / 60)}:${String(medisSec % 60).padStart(2, "0")}` : "HABIS"}</span>
-        <span class="opacity-80">✕</span>
-      {:else}
-        <span>Medis 3:00</span>
+        <button
+          type="button"
+          onclick={() => stopPrepCountdown()}
+          class="h-9 px-2 rounded-md bg-white/12 hover:bg-white/20 border border-white/25 text-white text-[11px] font-black tabular-nums transition flex items-center gap-1 shrink-0 cursor-pointer"
+          title="Hentikan dan tutup waktu medis {corner}"
+        >
+          <span>{prepRemainingMs > 0 ? formatMinutesSeconds(prepRemainingMs) : "HABIS"}</span>
+          <span class="opacity-80">✕</span>
+        </button>
       {/if}
-    </button>
+    </div>
+  </div>
+{/snippet}
+
+<!-- Hantei without sticks: how many flags went up (AO left, AKA right, like the pods) -->
+{#snippet hanteiFlagsBar()}
+  <div class="w-full rounded-lg bg-[#111216] border border-indigo-400/40 px-2 py-1.5 flex flex-col gap-1.5 font-mono shrink-0">
+    <div class="flex items-center gap-1.5" role="group" aria-label="Jumlah bendera juri">
+      <span class="text-[11px] font-black text-blue-300 shrink-0" aria-hidden="true">AO</span>
+      <div class="flex-1 grid grid-cols-5 gap-1.5">
+        {#each HANTEI_SPLITS as split (split.ao)}
+          {@const isSelected = hanteiResult?.ao === split.ao && hanteiResult?.aka === split.aka}
+          <button
+            type="button"
+            onclick={() => pickHanteiFlags(split.aka, split.ao)}
+            aria-pressed={isSelected}
+            aria-label="Bendera AO {split.ao}, AKA {split.aka}"
+            title={isSelected ? "Batalkan bendera ini" : split.ao === split.aka ? "Seri 2–2: lanjut ke pilihan wasit" : `${split.ao > split.aka ? "AO" : "AKA"} menang ${Math.max(split.ao, split.aka)}–${Math.min(split.ao, split.aka)}`}
+            class="h-11 rounded-md flex flex-col items-center justify-center gap-1 transition active:scale-95 cursor-pointer border {isSelected
+              ? 'bg-white border-white text-[#0d0f12]'
+              : 'bg-[#1a1c22] hover:bg-[#252830] border-white/10 text-zinc-200 hover:text-white'}"
+          >
+            <span class="flex gap-0.5" aria-hidden="true">
+              {#each { length: HANTEI_JUDGES } as _, i (i)}
+                <span class="w-2 h-2.5 rounded-[1px] {i < split.ao ? 'bg-blue-500' : 'bg-red-500'}"></span>
+              {/each}
+            </span>
+            <span class="text-xs font-black tabular-nums leading-none">{split.ao}–{split.aka}</span>
+          </button>
+        {/each}
+      </div>
+      <span class="text-[11px] font-black text-red-300 shrink-0" aria-hidden="true">AKA</span>
+    </div>
+    {#if hanteiTied}
+      <div class="flex items-center gap-1.5" role="group" aria-label="Pilihan wasit">
+        <span class="text-[11px] font-black text-amber-300 leading-tight shrink-0" role="status">Seri 2–2<br />Pilihan wasit</span>
+        {#each [{ winner: "2", name: "AO" }, { winner: "1", name: "AKA" }] as const as choice (choice.winner)}
+          {@const isSelected = matchWinner === choice.winner}
+          <button
+            type="button"
+            onclick={() => pickHanteiReferee(choice.winner)}
+            aria-pressed={isSelected}
+            title={isSelected ? "Batalkan pilihan wasit" : `Wasit memilih ${choice.name}`}
+            class="flex-1 h-11 rounded-md text-sm font-black transition active:scale-95 cursor-pointer border-2 {choice.name === 'AKA'
+              ? isSelected ? 'bg-red-600 border-white text-white' : 'bg-red-600/20 hover:bg-red-600/40 border-red-500 text-red-100'
+              : isSelected ? 'bg-blue-600 border-white text-white' : 'bg-blue-600/20 hover:bg-blue-600/40 border-blue-500 text-blue-100'}"
+          >
+            {isSelected ? "✓ " : ""}{choice.name}
+          </button>
+        {/each}
+      </div>
+    {/if}
   </div>
 {/snippet}
 
@@ -3376,7 +3618,7 @@
         {@const isSelected = waitingActive && prepCountdown?.durationMs === preset.durationMs}
         <button
           type="button"
-          onclick={() => startWaitingTimer(preset.durationMs)}
+          onclick={() => togglePresetCountdown("waiting", "neutral", preset.durationMs)}
           aria-pressed={isSelected}
           class="h-7 rounded-md text-[11px] font-bold tabular-nums transition active:scale-95 cursor-pointer border {isSelected
             ? 'bg-white text-[#0d0f12] border-white font-black shadow-xs'
@@ -3553,6 +3795,48 @@
         </svg>
         <span>Scoreboard T{activeTatami}</span>
       </button>
+      {#if boardView.layout === "split"}
+        {@const [leftSide, rightSide] = boardSides(boardView)}
+        <!-- Shows the corners as they stand on the TV now; a click swaps them -->
+        <button
+          type="button"
+          onclick={(e) => {
+            // blur: space must keep starting the timer, not swap again
+            e.currentTarget.blur();
+            setBoardView({ swapped: !boardView.swapped });
+          }}
+          disabled={boardView.solo !== null}
+          class="px-2 py-1.5 bg-[#2b2d31] hover:bg-[#363940] border border-white/10 text-zinc-200 hover:text-white text-xs font-bold rounded-lg transition flex items-center gap-1.5 active:scale-95 disabled:opacity-40 disabled:pointer-events-none"
+          title="Tukar sisi kiri dan kanan di scoreboard"
+          aria-label="Tukar sisi scoreboard. Sekarang {leftSide.toUpperCase()} di kiri, {rightSide.toUpperCase()} di kanan"
+        >
+          <span class="px-1.5 rounded text-[10px] font-black text-white {leftSide === 'aka' ? 'bg-red-600' : 'bg-blue-600'}">{leftSide.toUpperCase()}</span>
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M8 7h12m0 0l-4-4m4 4l-4 4M16 17H4m0 0l4 4m-4-4l4-4"/></svg>
+          <span class="px-1.5 rounded text-[10px] font-black text-white {rightSide === 'aka' ? 'bg-red-600' : 'bg-blue-600'}">{rightSide.toUpperCase()}</span>
+        </button>
+      {/if}
+      <!-- Solo: only one corner on the board (usually kata). Back to both on the next match. -->
+      <div class="flex items-center gap-0.5 p-0.5 bg-[#111216] border border-white/10 rounded-lg" role="radiogroup" aria-label="Sudut yang tampil di scoreboard">
+        {#each [null, ...boardSides(boardView)] as (BoardSide | null)[] as solo (solo)}
+          {@const isOn = boardView.solo === solo}
+          <button
+            type="button"
+            role="radio"
+            aria-checked={isOn}
+            onclick={(e) => {
+              // blur: space must keep starting the timer
+              e.currentTarget.blur();
+              if (!isOn) setBoardView({ solo });
+            }}
+            class="h-7 px-2.5 rounded-md text-[11px] font-bold whitespace-nowrap transition active:scale-95 {isOn
+              ? solo === 'aka' ? 'bg-red-600 text-white' : solo === 'ao' ? 'bg-blue-600 text-white' : 'bg-white text-black'
+              : 'text-zinc-400 hover:text-white hover:bg-white/[0.08]'}"
+            title={solo ? `Tampilkan ${solo.toUpperCase()} saja di scoreboard` : "Tampilkan AO dan AKA di scoreboard"}
+          >
+            {solo ? `Solo ${solo.toUpperCase()}` : "Dua sisi"}
+          </button>
+        {/each}
+      </div>
       <ServerStatusBadge {eventName} />
       <div class="hidden sm:flex items-center space-x-1.5 text-xs font-medium text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1.5 rounded-xl">
         <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
@@ -3561,15 +3845,15 @@
     </div>
   </div>
 
-  {#if senshuRevokedNotice}
+  {#if panelNotice}
     <div
       class="rounded-xl border border-amber-500/60 bg-amber-950/70 px-3.5 py-2 mb-3 flex items-center justify-between gap-3 text-xs font-mono text-amber-200 shrink-0"
       role="alert"
     >
-      <span class="font-bold">{senshuRevokedNotice}</span>
+      <span class="font-bold">{panelNotice}</span>
       <button
         type="button"
-        onclick={() => (senshuRevokedNotice = "")}
+        onclick={() => (panelNotice = "")}
         class="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 font-bold"
       >
         Tutup
@@ -3805,7 +4089,7 @@
                 {@const active = prepCountdown?.kind === "kata" && prepCountdown.side === side}
                 <button
                   type="button"
-                  onclick={() => startPrepCountdown(side as "aka" | "ao")}
+                  onclick={() => startKataPrep(side as "aka" | "ao")}
                   class="flex-1 h-9 px-3 rounded-lg text-xs font-mono font-bold transition active:scale-95 flex items-center justify-center gap-1.5 border {side === 'aka'
                     ? (active ? 'bg-red-600 border-red-400 text-white shadow-lg shadow-red-600/40' : 'bg-red-600/20 hover:bg-red-600/30 border-red-500/50 text-red-200')
                     : (active ? 'bg-blue-600 border-blue-400 text-white shadow-lg shadow-blue-600/40' : 'bg-blue-600/20 hover:bg-blue-600/30 border-blue-500/50 text-blue-200')}"
@@ -3960,7 +4244,11 @@
                     <div class="relative inline-flex items-center mx-auto">
                       <select
                         value={akaBendera}
-                        onchange={(e) => handleAkaBenderaChange(e.currentTarget.value)}
+                        onchange={(e) => {
+                          handleAkaBenderaChange(e.currentTarget.value);
+                          // "-" with judge scores entered: show their count again
+                          e.currentTarget.value = akaBendera;
+                        }}
                         class="w-16 h-11 pl-2 pr-5 bg-[#111216] border-2 border-red-500/70 text-red-200 font-mono font-black text-xl leading-none text-center rounded-lg outline-none cursor-pointer focus:border-red-400 focus:ring-2 focus:ring-red-500/30 transition shadow-inner appearance-none"
                         title="Pilih jumlah bendera Sudut Merah (AKA)"
                       >
@@ -4339,7 +4627,7 @@
                 type="button"
                 onclick={() => applyKumiteForfeit("ao", "kiken")}
                 class="px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold bg-[#1e2029] hover:bg-blue-600/25 border border-white/10 hover:border-blue-400/50 text-zinc-300 hover:text-blue-200 transition"
-                title="AO mengundurkan diri (Kiken): AKA menang 8-0"
+                title="AO mengundurkan diri (Kiken): AKA menang, skor tetap"
               >
                 Kiken AO
               </button>
@@ -4347,7 +4635,7 @@
                 type="button"
                 onclick={() => applyKumiteForfeit("ao", "shikkaku")}
                 class="px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold bg-[#1e2029] hover:bg-rose-600/25 border border-white/10 hover:border-rose-400/50 text-zinc-300 hover:text-rose-200 transition"
-                title="AO didiskualifikasi (Shikkaku): AKA menang 8-0"
+                title="AO didiskualifikasi (Shikkaku): AKA menang, skor tetap"
               >
                 Shikkaku AO
               </button>
@@ -4394,16 +4682,19 @@
           {@render timerSettingsButton()}
         </div>
 
-        {@render waitingTimerBar()}
+        <!-- On a short window the hantei choice takes the place of what it does not need -->
+        <div class="shrink-0" class:cp-hide-short={isHantei && prepCountdown?.kind !== "waiting"}>
+          {@render waitingTimerBar()}
+        </div>
 
         {#if mouseMode}
-          <div class="shrink-0">
+          <div class="shrink-0" class:cp-hide-short={hanteiTied}>
             <JudgeStickMonitor
               votes={stickState?.votes ?? [null, null, null, null]}
               aka={stickState?.aka ?? null}
               ao={stickState?.ao ?? null}
               hantei={isHantei}
-              hanteiTally={stickState?.hantei ?? { aka: 0, ao: 0 }}
+              {hanteiTally}
               timerRunning={isTimerRunning}
               checkMode={stickCheck}
               tested={stickTested}
@@ -4439,23 +4730,23 @@
           </button>
         {/if}
 
-        <!-- Hantei (judges' decision) and, for kumite beregu, Hikiwake -->
+        <!-- Hantei (judges' decision) and, for kumite beregu and round robin, Hikiwake -->
         <div class="flex items-stretch gap-2 shrink-0">
           <button
             type="button"
             onclick={() => setHantei(!isHantei)}
             aria-pressed={isHantei}
             class="flex-1 py-2 px-3 rounded-xl text-xs font-black uppercase tracking-wider transition flex items-center justify-center gap-1.5 shadow {isHantei ? 'bg-gradient-to-r from-indigo-500 to-violet-600 text-white border-2 border-white/80 shadow-indigo-500/40' : 'bg-[#1e2029] border border-indigo-400/40 text-indigo-200 hover:bg-[#2b2d31]'}"
-            title={isHantei ? "Matikan mode Hantei" : "Mode Hantei: 4 juri memilih AKA / AO lewat stick"}
+            title={isHantei ? "Matikan mode Hantei" : "Mode Hantei: pilih jumlah bendera, atau 4 juri memilih lewat stick (mode mouse)"}
           >
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 6l3 1m0 0l-3 9a5.002 5.002 0 006.001 0M6 7l3 9M6 7l6-2m6 2l3-1m-3 1l-3 9a5.002 5.002 0 006.001 0M18 7l3 9m-3-9l-6-2m0-2v2m0 16V5m0 16H9m3 0h3"/></svg>
             {#if isHantei}
-              <span>Hantei aktif{mouseMode ? ` · ${hanteiVotes}/4 juri` : ""}</span>
+              <span>Hantei {mouseMode ? `· ${hanteiTally.aka + hanteiTally.ao}/${HANTEI_JUDGES}` : "aktif"}</span>
             {:else}
               <span>Hantei</span>
             {/if}
           </button>
-          {#if teamMatchInfo?.is_team_match}
+          {#if canHikiwake}
             <button
               type="button"
               onclick={() => selectWinner("3")}
@@ -4465,6 +4756,9 @@
             </button>
           {/if}
         </div>
+        {#if isHantei}
+          {@render hanteiFlagsBar()}
+        {/if}
       </div>
 
       <!-- POD KANAN: AKA (RED) -->
@@ -4610,7 +4904,7 @@
                 type="button"
                 onclick={() => applyKumiteForfeit("aka", "shikkaku")}
                 class="px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold bg-[#1e2029] hover:bg-rose-600/25 border border-white/10 hover:border-rose-400/50 text-zinc-300 hover:text-rose-200 transition"
-                title="AKA didiskualifikasi (Shikkaku): AO menang 8-0"
+                title="AKA didiskualifikasi (Shikkaku): AO menang, skor tetap"
               >
                 Shikkaku AKA
               </button>
@@ -4618,7 +4912,7 @@
                 type="button"
                 onclick={() => applyKumiteForfeit("aka", "kiken")}
                 class="px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold bg-[#1e2029] hover:bg-red-600/25 border border-white/10 hover:border-red-400/50 text-zinc-300 hover:text-red-200 transition"
-                title="AKA mengundurkan diri (Kiken): AO menang 8-0"
+                title="AKA mengundurkan diri (Kiken): AO menang, skor tetap"
               >
                 Kiken AKA
               </button>
@@ -5065,7 +5359,8 @@
   /* Short screens (small operator laptops): compact AO / AKA cards so the whole
      card fits without scrolling. Component CSS is unlayered, so it wins over the
      Tailwind utilities on the same elements. */
-  @media (max-height: 760px) {
+  @media (max-height: 800px) {
+    .cp-hide-short { display: none; }
     .cp-pod { padding: 0.75rem; }
     .cp-pod-head { padding-bottom: 0.5rem; margin-bottom: 0.5rem; }
     .cp-pod-name { font-size: 1.125rem; line-height: 1.25; }

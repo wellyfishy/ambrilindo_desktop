@@ -566,7 +566,7 @@
                       {cat.athlete_count} ATLET
                     </span>
 
-                    {#if cat.athlete_count >= 2 && cat.athlete_count <= 5 && cat.bagan_count === 0}
+                    {#if cat.athlete_count >= 2 && cat.athlete_count <= 10 && cat.bagan_count === 0}
                       <button
                         type="button"
                         onclick={(e) => {
@@ -575,7 +575,7 @@
                         }}
                         disabled={isCreatingRoundRobin === cat.id}
                         class="px-2 py-0.5 rounded bg-indigo-500/20 hover:bg-indigo-500/35 text-indigo-300 border border-indigo-500/40 text-[10px] font-bold font-mono transition flex items-center gap-1 active:scale-95 disabled:opacity-50"
-                        title="Buat bagan sistem kompetisi penuh Round-Robin untuk kategori kecil ini"
+                        title={`Semua atlet saling bertemu: ${(cat.athlete_count * (cat.athlete_count - 1)) / 2} partai`}
                       >
                         <span>{isCreatingRoundRobin === cat.id ? "Membuat..." : "+ Round-Robin"}</span>
                       </button>
@@ -914,7 +914,7 @@
       </div>
 
       <p class="text-xs text-zinc-400 leading-relaxed">
-        Apakah Anda yakin ingin menghapus <strong>seluruh bagan pertandingan</strong> pada event ini? Seluruh rincian partai, skor, dan penetapan juara lokal akan dihapus secara permanen. Tindakan ini tidak dapat dibatalkan.
+        Apakah Anda yakin ingin menghapus <strong>seluruh bagan pertandingan</strong> pada event ini? Seluruh rincian partai, skor, dan penetapan juara lokal akan dihapus secara permanen. Bila live sync aktif, bagan di web publik ikut terhapus. Tindakan ini tidak dapat dibatalkan.
       </p>
 
       <label class="flex items-center space-x-2.5 p-3 rounded-xl bg-red-500/10 border border-red-500/20 cursor-pointer">

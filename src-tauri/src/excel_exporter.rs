@@ -354,7 +354,11 @@ pub fn generate_tournament_workbook(data: &TournamentExcelData) -> Result<Vec<u8
             Some("3") | Some("draw") | Some("DRAW") => "DRAW",
             _ => if m.selesai { "Selesai" } else { "Belum Selesai" },
         };
-        sheet4.write_string_with_format(m_row, 10, pemenang_str, &fmt_data_bold_center)?;
+        let pemenang_str = match m.win_reason.as_deref() {
+            Some(r @ ("kiken" | "shikkaku")) if m.selesai => format!("{} - lawan {}", pemenang_str, r.to_uppercase()),
+            _ => pemenang_str.to_string(),
+        };
+        sheet4.write_string_with_format(m_row, 10, &pemenang_str, &fmt_data_bold_center)?;
         sheet4.write_string_with_format(m_row, 11, if m.selesai { "SELESAI" } else { "PENDING" }, &fmt_data_center)?;
 
         m_row += 1;

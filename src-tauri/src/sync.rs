@@ -121,6 +121,8 @@ pub mod test_auth {
 struct QueueRun {
     lock: tokio::sync::Mutex<()>,
     rerun: std::sync::atomic::AtomicBool,
+    /// "Kirim sekarang" was pressed: this run sends also when "Kirim otomatis" is off.
+    manual: std::sync::atomic::AtomicBool,
 }
 
 fn queue_run_for(db_path: Option<&PathBuf>) -> Arc<QueueRun> {
@@ -130,7 +132,7 @@ fn queue_run_for(db_path: Option<&PathBuf>) -> Arc<QueueRun> {
     if let Some((_, r)) = runs.iter().find(|(k, _)| *k == key) {
         return r.clone();
     }
-    let r = Arc::new(QueueRun { lock: tokio::sync::Mutex::new(()), rerun: std::sync::atomic::AtomicBool::new(false) });
+    let r = Arc::new(QueueRun { lock: tokio::sync::Mutex::new(()), rerun: std::sync::atomic::AtomicBool::new(false), manual: std::sync::atomic::AtomicBool::new(false) });
     runs.push((key, r.clone()));
     r
 }
@@ -243,6 +245,13 @@ pub struct PingResult {
     pub status_code: Option<u16>,
     pub latency_ms: u64,
     pub message: String,
+}
+
+/// What happened while live sync was off and the web does not have yet.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct UnsentChanges {
+    pub results: i64,
+    pub categories: i64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -1426,7 +1435,7 @@ impl SyncService {
             // Fetch details for this bagan
             let detail_rows = sqlx::query(
                 "SELECT d.id, d.round, d.urutan, d.score1, d.score2, d.scorekecil1, d.scorekecil2, \
-                 d.vr1, d.vr2, d.kata1, d.kata2, d.pemenang, d.selesai, \
+                 d.vr1, d.vr2, d.kata1, d.kata2, d.pemenang, d.selesai, d.win_reason, \
                  a1.nama_atlet as a1_nama, a1.kode_atlet as a1_kode, a1.additional_code as a1_add, a1.is_priority as a1_prio, \
                  p1.nama_perguruan as a1_perg, u1.nama_utusan as a1_uts, \
                  a2.nama_atlet as a2_nama, a2.kode_atlet as a2_kode, a2.additional_code as a2_add, a2.is_priority as a2_prio, \
@@ -1460,6 +1469,7 @@ impl SyncService {
                 let kata2: Option<String> = d_row.get("kata2");
                 let pemenang: Option<String> = d_row.get("pemenang");
                 let selesai: bool = d_row.get("selesai");
+                let win_reason: Option<String> = d_row.get("win_reason");
 
                 let a1_nama: Option<String> = d_row.get("a1_nama");
                 let a1_kode: Option<String> = d_row.get("a1_kode");
@@ -1503,6 +1513,7 @@ impl SyncService {
                     "kata2": kata2,
                     "selesai": selesai,
                     "pemenang": pemenang,
+                    "win_reason": win_reason,
                 }));
             }
 
@@ -1613,7 +1624,9 @@ impl SyncService {
         if ids.is_empty() {
             return String::new();
         }
-        match Self::queue_bagan_push(pool, db_path, event_id, ids).await {
+        let queued = Self::queue_bagan_push(pool, db_path, event_id, ids).await;
+        Self::note_unsent_categories(pool, event_id, &[nt_id], matches!(queued, Ok(true))).await;
+        match queued {
             Ok(true) => "Bagan dikirim ke web lewat antrean sinkronisasi.".to_string(),
             Ok(false) => "Live sync mati atau event belum terhubung: kirim bagan ke web secara manual.".to_string(),
             Err(e) => {
@@ -1623,9 +1636,50 @@ impl SyncService {
         }
     }
 
-    /// Queues a prune-only `push-bagan` after category brackets were deleted so the web drops
-    /// any brackets no longer in `known_kodes` when live sync is enabled.
-    pub async fn queue_prune_deleted_bagans(pool: &Pool<Sqlite>, db_path: Option<&PathBuf>, local_event_id: i64) {
+    /// A deletion may wait in the queue (offline, switch off) while brackets are drawn again and
+    /// sent by hand. Before it goes out, its `known_kodes` also gets the brackets the desktop has
+    /// now, so the web keeps them; except those a later row of the queue sends anyway: there an
+    /// old web bracket with the same (reused) kode must still go first.
+    async fn protect_newer_brackets(pool: &Pool<Sqlite>, event_id: i64, item_id: i64, payload: &mut serde_json::Value) -> Result<(), String> {
+        let current: Vec<String> = sqlx::query_scalar("SELECT kode FROM backend_bagan WHERE event_id = ? AND kode IS NOT NULL AND kode <> ''")
+            .bind(event_id)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        let later: Vec<String> = sqlx::query_scalar(
+            "SELECT payload FROM backend_syncqueue WHERE event_id = ? AND id > ? AND endpoint LIKE '%push-bagan%' AND status IN ('pending', 'failed')",
+        )
+        .bind(event_id)
+        .bind(item_id)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        let mut skip: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for p in later {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&p) else { continue };
+            skip.extend(v["bagans"].as_array().into_iter().flatten().filter_map(|b| b["kode"].as_str().map(str::to_string)));
+        }
+        if let Some(known) = payload["known_kodes"].as_array_mut() {
+            skip.extend(known.iter().filter_map(|k| k.as_str().map(str::to_string)));
+            known.extend(current.into_iter().filter(|k| !skip.contains(k)).map(serde_json::Value::String));
+        }
+        Ok(())
+    }
+
+    /// (bagan id, nomor tanding id) of every bracket of an event that belongs to a category.
+    pub async fn bagan_categories(pool: &Pool<Sqlite>, event_id: i64) -> Result<Vec<(i64, i64)>, String> {
+        sqlx::query_as("SELECT id, nomor_tanding_id FROM backend_bagan WHERE event_id = ? AND nomor_tanding_id IS NOT NULL")
+            .bind(event_id)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| format!("Gagal memuat bagan: {e}"))
+    }
+
+    /// Queues a prune-only `push-bagan` after brackets of these categories were deleted (all of
+    /// them or only some), when live sync is enabled: the web drops the categories' brackets that
+    /// are not in `known_kodes`. The categories must be named: a push without bagans prunes
+    /// nothing by itself, yet the web answers 200.
+    pub async fn queue_prune_deleted_bagans(pool: &Pool<Sqlite>, db_path: Option<&PathBuf>, local_event_id: i64, category_ids: &[i64]) {
         let live: bool = sqlx::query_scalar("SELECT COALESCE(is_live_sync_enabled, 0) FROM backend_event WHERE id = ?")
             .bind(local_event_id)
             .fetch_optional(pool)
@@ -1634,23 +1688,42 @@ impl SyncService {
             .flatten()
             .unwrap_or(false);
         let mode = Self::get_sync_config(db_path).mode;
-        let Some(hosted_event_id) = Self::get_event_mapping(db_path, local_event_id, None, &mode).hosted_event_id else {
+        let hosted_event_id = Self::get_event_mapping(db_path, local_event_id, None, &mode).hosted_event_id;
+        let (true, Some(hosted_event_id)) = (live, hosted_event_id) else {
+            Self::note_unsent_categories(pool, local_event_id, category_ids, false).await;
             return;
         };
-        if !live {
+        // The ids are integers from the DB, safe to inline.
+        let ids = category_ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        let categories: Vec<String> = sqlx::query_scalar(&format!(
+            "SELECT nama_nomor_tanding FROM backend_nomortanding WHERE id IN ({ids}) AND nama_nomor_tanding IS NOT NULL ORDER BY id"
+        ))
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+        if categories.is_empty() {
+            warn!("Hapus bagan tidak dikirim ke web: nomor tanding [{ids}] tidak ditemukan");
             return;
         }
-        let known_kodes: Vec<String> = sqlx::query_scalar(
+        // Never send a list that failed to load: the web would drop the category's other brackets.
+        let known_kodes: Vec<String> = match sqlx::query_scalar(
             "SELECT kode FROM backend_bagan WHERE event_id = ? AND kode IS NOT NULL AND kode <> ''"
         )
         .bind(local_event_id)
         .fetch_all(pool)
         .await
-        .unwrap_or_default();
+        {
+            Ok(k) => k,
+            Err(e) => {
+                warn!("Hapus bagan tidak dikirim ke web: {e}");
+                return;
+            }
+        };
         let payload = serde_json::json!({
             "event_pk": hosted_event_id,
             "bagans": [],
-            "is_full_sync": true,
+            "is_full_sync": false,
+            "prune_categories": categories,
             "known_kodes": known_kodes,
             "mirror": false,
         });
@@ -1658,6 +1731,7 @@ impl SyncService {
             crate::db::DatabaseManager::enqueue_live_sync(&mut conn, Some(local_event_id), "api/sync/push-bagan/", payload).await;
             WORKER_KICK.store(true, Ordering::SeqCst);
         }
+        Self::note_unsent_categories(pool, local_event_id, category_ids, true).await;
     }
 
     /// `mirror` (full push only): the web is made to match this event exactly. Besides what a
@@ -1671,7 +1745,13 @@ impl SyncService {
         bagan_ids: Option<Vec<i64>>,
         mirror: bool,
     ) -> Result<String, String> {
-        let payload = Self::build_bagan_push_payload(pool, db_path, local_event_id, bagan_ids, mirror).await?;
+        // Read before the payload: what is marked during the push stays marked.
+        let noted: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM ambrilindo_unsent WHERE event_id = ?")
+            .bind(local_event_id)
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0);
+        let payload = Self::build_bagan_push_payload(pool, db_path, local_event_id, bagan_ids.clone(), mirror).await?;
         let sync_cfg = Self::get_sync_config(db_path);
 
         let client = TimedClient::new(std::time::Duration::from_secs(30));
@@ -1708,6 +1788,7 @@ impl SyncService {
             .and_then(|m| m.as_str())
             .unwrap_or("Bagan berhasil dikirim ke server web public.")
             .to_string();
+        Self::clear_unsent(pool, local_event_id, noted, bagan_ids.as_deref()).await;
 
         info!("{}", msg);
         Ok(msg)
@@ -1894,6 +1975,9 @@ impl SyncService {
             .fetch_one(pool)
             .await
             .unwrap_or(0);
+        if let Some(msg) = Self::send_missed_delete_all(pool, db_path, local_event_id).await? {
+            return Ok(msg);
+        }
         let msg = Self::push_bagans(pool, db_path, local_event_id, None, true).await?;
         match Self::supersede_queued_rows(pool, local_event_id, before).await {
             Ok(0) => Ok(msg),
@@ -1903,6 +1987,30 @@ impl SyncService {
                 Ok(msg)
             }
         }
+    }
+
+    /// Every bracket was deleted while live sync was off: there is nothing to push, so the
+    /// deletion is queued instead (live sync on). `None`: a normal full push applies.
+    async fn send_missed_delete_all(pool: &Pool<Sqlite>, db_path: Option<&PathBuf>, event_id: i64) -> Result<Option<String>, String> {
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM backend_bagan WHERE event_id = ?")
+            .bind(event_id)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| format!("Gagal memuat bagan: {e}"))?;
+        if left > 0 {
+            return Ok(None);
+        }
+        let deleted: Vec<i64> = sqlx::query_scalar("SELECT ref_id FROM ambrilindo_unsent WHERE event_id = ? AND kind = 'kategori'")
+            .bind(event_id)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| format!("Gagal memuat catatan belum terkirim: {e}"))?;
+        if deleted.is_empty() {
+            return Ok(None);
+        }
+        Self::queue_prune_deleted_bagans(pool, db_path, event_id, &deleted).await;
+        let waiting = Self::get_unsent_changes(pool, event_id).await?.categories;
+        Ok((waiting == 0).then(|| "Penghapusan bagan masuk antrean web.".to_string()))
     }
 
     /// Marks the event's unsent live rows up to `max_id` as 'superseded' (sent through the full
@@ -1960,7 +2068,7 @@ impl SyncService {
         //    semifinal sent before the pool finals reached the final without athletes.
         let finished_matches = sqlx::query(
             "SELECT d.id, d.bagan_id, d.round, d.urutan, d.score1, d.score2, d.scorekecil1, d.scorekecil2, \
-             d.vr1, d.vr2, d.kata1, d.kata2, d.selesai, d.pemenang, \
+             d.vr1, d.vr2, d.kata1, d.kata2, d.selesai, d.pemenang, d.win_reason, \
              COALESCE(b.pool, 1) AS b_pool, COALESCE(b.nama_bagan, '') AS b_nama, \
              COALESCE(b.round_robin, 0) AS b_rr, b.nomor_tanding_id AS b_nt \
              FROM backend_detailbagan d \
@@ -1997,6 +2105,7 @@ impl SyncService {
             let kata2: Option<String> = m_row.get("kata2");
             let selesai: bool = m_row.get("selesai");
             let pemenang: Option<String> = m_row.get("pemenang");
+            let win_reason: Option<String> = m_row.get("win_reason");
 
             let kode_realtime = format!("{}-{}-{}", event_code, b_id, d_id);
 
@@ -2029,6 +2138,7 @@ impl SyncService {
                 "kata2": kata2,
                 "selesai": selesai,
                 "pemenang": pemenang,
+                "win_reason": win_reason,
                 "next_kode_realtime": next_kr,
                 "target_slot": target_slot,
             }));
@@ -2108,6 +2218,88 @@ impl SyncService {
 
         info!("{}", msg);
         Ok(msg)
+    }
+
+    /// App-only list of what happened while live sync was off (so nothing was queued): finished
+    /// or reopened bouts (`partai`) and categories whose brackets were drawn or deleted
+    /// (`kategori`). A row goes away once the web has it. `id` grows with every new mark, so a
+    /// push only clears what was marked before it started.
+    pub async fn ensure_unsent_table(pool: &Pool<Sqlite>) {
+        let res = sqlx::query(
+            "CREATE TABLE IF NOT EXISTS ambrilindo_unsent (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_id INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                ref_id INTEGER NOT NULL,
+                UNIQUE (event_id, kind, ref_id)
+            )",
+        )
+        .execute(pool)
+        .await;
+        if let Err(e) = res {
+            warn!("Tabel ambrilindo_unsent gagal dibuat: {e}");
+        }
+    }
+
+    /// `queued`: the change went into the queue, so an older mark is settled; else mark it.
+    /// Never fails the save that calls it.
+    pub(crate) async fn note_unsent(conn: &mut sqlx::SqliteConnection, event_id: i64, kind: &str, ref_id: i64, queued: bool) {
+        let sql = if queued {
+            "DELETE FROM ambrilindo_unsent WHERE event_id = ? AND kind = ? AND ref_id = ?"
+        } else {
+            "INSERT OR REPLACE INTO ambrilindo_unsent (event_id, kind, ref_id) VALUES (?, ?, ?)"
+        };
+        if let Err(e) = sqlx::query(sql).bind(event_id).bind(kind).bind(ref_id).execute(conn).await {
+            warn!("Catatan belum terkirim ({kind} #{ref_id}) gagal disimpan: {e}");
+        }
+    }
+
+    async fn note_unsent_categories(pool: &Pool<Sqlite>, event_id: i64, category_ids: &[i64], queued: bool) {
+        match pool.acquire().await {
+            Ok(mut conn) => {
+                for id in category_ids {
+                    Self::note_unsent(&mut conn, event_id, "kategori", *id, queued).await;
+                }
+            }
+            Err(e) => warn!("Catatan bagan belum terkirim gagal disimpan: {e}"),
+        }
+    }
+
+    /// How many results and categories the web missed while live sync was off.
+    pub async fn get_unsent_changes(pool: &Pool<Sqlite>, event_id: i64) -> Result<UnsentChanges, String> {
+        let (results, categories): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM ambrilindo_unsent u JOIN backend_detailbagan d ON d.id = u.ref_id
+                       JOIN backend_bagan b ON b.id = d.bagan_id AND b.event_id = u.event_id
+                      WHERE u.event_id = ?1 AND u.kind = 'partai'),
+                    (SELECT COUNT(*) FROM ambrilindo_unsent u JOIN backend_nomortanding nt ON nt.id = u.ref_id
+                      WHERE u.event_id = ?1 AND u.kind = 'kategori')",
+        )
+        .bind(event_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| format!("Gagal memuat catatan belum terkirim: {e}"))?;
+        Ok(UnsentChanges { results, categories })
+    }
+
+    /// The web accepted a push: drop the marks it covered. `None` = the whole event; else only
+    /// the bouts of these bagans, and the categories of which every bagan was pushed.
+    async fn clear_unsent(pool: &Pool<Sqlite>, event_id: i64, up_to: i64, bagan_ids: Option<&[i64]>) {
+        let scope = match bagan_ids {
+            None => String::new(),
+            Some(ids) => {
+                // The ids are integers, safe to inline.
+                let ids = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+                format!(
+                    " AND ((kind = 'partai' AND ref_id IN (SELECT id FROM backend_detailbagan WHERE bagan_id IN ({ids})))
+                       OR (kind = 'kategori' AND ref_id IN (SELECT nomor_tanding_id FROM backend_bagan WHERE id IN ({ids}))
+                           AND NOT EXISTS (SELECT 1 FROM backend_bagan b WHERE b.nomor_tanding_id = ref_id AND b.id NOT IN ({ids}))))"
+                )
+            }
+        };
+        let sql = format!("DELETE FROM ambrilindo_unsent WHERE event_id = ? AND id <= ?{scope}");
+        if let Err(e) = sqlx::query(&sql).bind(event_id).bind(up_to).execute(pool).await {
+            warn!("Catatan belum terkirim gagal dibersihkan: {e}");
+        }
     }
 
     /// Toggles is_live_sync_enabled flag for an event
@@ -2402,7 +2594,7 @@ impl SyncService {
         if !Self::get_auto_send(db_path) {
             return Ok((0, 0));
         }
-        Self::run_queue(pool, db_path).await
+        Self::run_queue(pool, db_path, false).await
     }
 
     /// "Kirim sekarang": send the queue right away, in FIFO order, also when "Kirim otomatis" is
@@ -2410,12 +2602,15 @@ impl SyncService {
     pub async fn send_now(pool: &Pool<Sqlite>, db_path: Option<&PathBuf>) -> Result<(usize, usize), String> {
         Self::clear_auth_block();
         WORKER_KICK.store(true, Ordering::SeqCst);
-        Self::run_queue(pool, db_path).await
+        // A run already in progress takes this over (see `run_queue`), so the flag is set first.
+        queue_run_for(db_path).manual.store(true, Ordering::SeqCst);
+        Self::run_queue(pool, db_path, true).await
     }
 
     async fn run_queue(
         pool: &Pool<Sqlite>,
         db_path: Option<&PathBuf>,
+        manual: bool,
     ) -> Result<(usize, usize), String> {
         // One sender at a time: the 12 s worker and the task spawned after every save would
         // otherwise pick the same row and send it twice, or send row 2 before row 1 is done.
@@ -2425,10 +2620,18 @@ impl SyncService {
             run.rerun.store(true, Ordering::SeqCst);
             return Ok((0, 0));
         };
+        if manual {
+            // Again: a pass that was just ending may have cleared it before the lock was free.
+            run.manual.store(true, Ordering::SeqCst);
+        }
         let mut total = (0usize, 0usize);
         loop {
             run.rerun.store(false, Ordering::SeqCst);
-            let (s, f, halted) = Self::process_sync_queue_once(pool, db_path).await?;
+            let once = Self::process_sync_queue_once(pool, db_path, &run.manual).await;
+            if once.is_err() {
+                run.manual.store(false, Ordering::SeqCst);
+            }
+            let (s, f, halted) = once?;
             total.0 += s;
             total.1 += f;
             // Stop when nobody asked for another look, or the whole queue just paused/halted
@@ -2436,6 +2639,7 @@ impl SyncService {
             // One event held by the web does not stop it: a row saved meanwhile for another
             // event must still go now, not after the worker's back-off.
             if !run.rerun.load(Ordering::SeqCst) || halted {
+                run.manual.store(false, Ordering::SeqCst);
                 return Ok(total);
             }
         }
@@ -2444,6 +2648,7 @@ impl SyncService {
     async fn process_sync_queue_once(
         pool: &Pool<Sqlite>,
         db_path: Option<&PathBuf>,
+        manual: &std::sync::atomic::AtomicBool,
     ) -> Result<(usize, usize, bool), String> {
         let mut synced_count = 0;
         let mut failed_count = 0;
@@ -2462,11 +2667,6 @@ impl SyncService {
         if AUTH_BLOCKED_UNTIL.load(Ordering::Relaxed) > now_secs() {
             return Ok((0, 0, true));
         }
-        // No license and no legacy token: keep everything queued; the Sinkronisasi web channel says why.
-        let Ok(auth) = Self::auth_headers() else {
-            return Ok((0, 0, true));
-        };
-        let base_url = Self::get_sync_config(db_path).url.trim_end_matches('/').to_string();
         let client = TimedClient::new(std::time::Duration::from_secs(6));
         let bagan_client = TimedClient::new(std::time::Duration::from_secs(30));
 
@@ -2486,6 +2686,18 @@ impl SyncService {
         }
 
         loop {
+            // The switch, the credentials and the server are read again for every row: a pass over
+            // a long backlog must not go on with what was set when it started. A result sent to
+            // the previous server would be marked synced and never reach the new one.
+            if !manual.load(Ordering::SeqCst) && !Self::get_auto_send(db_path) {
+                break;
+            }
+            // No license and no legacy token: keep everything queued; the Sinkronisasi web channel says why.
+            let Ok(auth) = Self::auth_headers() else {
+                halted = true;
+                break;
+            };
+
             // Oldest pending or failed item of an event with is_live_sync_enabled = 1 (or no
             // event) that is not held. The ids are integers from the DB, safe to inline.
             let held_sql = if held.is_empty() {
@@ -2535,7 +2747,8 @@ impl SyncService {
                 continue;
             }
 
-            let url = format!("{}/{}", base_url, endpoint.trim_start_matches('/'));
+            let target = Self::get_sync_config(db_path);
+            let url = format!("{}/{}", target.url.trim_end_matches('/'), endpoint.trim_start_matches('/'));
 
             // Rows are queued with the local event: the web needs its own event id. Live bout
             // messages carry it too, because `kode_realtime` is only unique within one web event.
@@ -2543,8 +2756,7 @@ impl SyncService {
             let payload_str = if Self::needs_web_event_id(&endpoint) {
                 match (serde_json::from_str::<serde_json::Value>(&payload_str), local_event) {
                     (Ok(mut v), Some(local)) if v.get("event_id").is_none() => {
-                        let mode = Self::get_sync_config(db_path).mode;
-                        if let Some(hosted) = Self::get_event_mapping(db_path, local, None, &mode).hosted_event_id {
+                        if let Some(hosted) = Self::get_event_mapping(db_path, local, None, &target.mode).hosted_event_id {
                             v["event_id"] = serde_json::json!(hosted);
                         }
                         v.to_string()
@@ -2554,9 +2766,22 @@ impl SyncService {
             } else if endpoint.contains("push-bagan") {
                 match (serde_json::from_str::<serde_json::Value>(&payload_str), local_event) {
                     (Ok(mut v), Some(local)) => {
-                        let mode = Self::get_sync_config(db_path).mode;
-                        if let Some(hosted) = Self::get_event_mapping(db_path, local, None, &mode).hosted_event_id {
+                        if let Some(hosted) = Self::get_event_mapping(db_path, local, None, &target.mode).hosted_event_id {
                             v["event_pk"] = serde_json::json!(hosted);
+                        }
+                        if v.get("prune_categories").is_some() {
+                            if let Err(e) = Self::protect_newer_brackets(pool, local, item_id, &mut v).await {
+                                // Not sent half-checked: back to the head, the next pass tries again.
+                                warn!("SyncQueue #{item_id}: {e}");
+                                let _ = sqlx::query("UPDATE backend_syncqueue SET status = 'failed', last_error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+                                    .bind(&e)
+                                    .bind(item_id)
+                                    .execute(pool)
+                                    .await;
+                                failed_count += 1;
+                                held.push(event_key);
+                                continue;
+                            }
                         }
                         v.to_string()
                     }

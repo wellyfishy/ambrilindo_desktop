@@ -7,6 +7,7 @@ pub mod license;
 pub mod models;
 pub mod pdf_export;
 pub mod referee;
+pub mod round_robin;
 pub mod server;
 pub mod sync;
 pub mod tatami_claim;
@@ -132,6 +133,18 @@ fn get_network_info() -> NetworkInfo {
 async fn check_ip_availability() -> Result<Vec<server::IpAvailabilityInfo>, String> {
     let is_running = server::is_server_running().await;
     Ok(server::check_ip_availability(is_running).await)
+}
+
+/// Main laptops found on this network (screen "Gabung ke laptop lain").
+#[tauri::command]
+async fn find_arena_hosts(hints: Option<Vec<String>>) -> Result<Vec<server::FoundHost>, String> {
+    Ok(server::find_hosts(hints.unwrap_or_default()).await)
+}
+
+/// Tells the server which event is open here, so joining laptops open the same one.
+#[tauri::command]
+fn set_host_event(event_id: Option<i64>, event_name: Option<String>) {
+    server::set_host_event(event_id.map(|id| (id, event_name.unwrap_or_default())));
 }
 
 #[tauri::command]
@@ -565,7 +578,7 @@ async fn delete_all_bagans(
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
     let db = state.db_snapshot().await;
-    let res = db.delete_all_bagans(event_id).await;
+    let res = db.delete_all_bagans_and_queue(event_id).await;
     if res.is_ok() {
         notify_bracket_changed(&state);
     }
@@ -578,7 +591,7 @@ async fn delete_all_festival_bagans(
     state: tauri::State<'_, DesktopState>,
 ) -> Result<u64, String> {
     let db = state.db_snapshot().await;
-    let res = db.delete_all_festival_bagans(event_id).await;
+    let res = db.delete_all_festival_bagans_and_queue(event_id).await;
     if res.is_ok() {
         notify_bracket_changed(&state);
     }
@@ -612,7 +625,7 @@ async fn delete_category_bagans(
     if res.is_ok() {
         if let Some(pool) = db.get_pool_cloned() {
             let db_path = db.get_active_db_path_cloned();
-            sync::SyncService::queue_prune_deleted_bagans(&pool, db_path.as_ref(), event_id).await;
+            sync::SyncService::queue_prune_deleted_bagans(&pool, db_path.as_ref(), event_id, &[category_id]).await;
         }
         notify_bracket_changed(&state);
     }
@@ -627,11 +640,16 @@ async fn delete_single_bagan(
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
     let db = state.db_snapshot().await;
+    let pool_opt = db.get_pool_cloned();
+    let category = match &pool_opt {
+        Some(pool) => sync::SyncService::category_of(pool, bagan_id).await,
+        None => None,
+    };
     let res = db.delete_single_bagan(bagan_id, force.unwrap_or(false)).await;
-    if let Ok(event_id_opt) = &res {
-        if let (Some(pool), Some(ev_id)) = (db.get_pool_cloned(), *event_id_opt) {
+    if res.is_ok() {
+        if let (Some(pool), Some((ev_id, cat_id))) = (pool_opt, category) {
             let db_path = db.get_active_db_path_cloned();
-            sync::SyncService::queue_prune_deleted_bagans(&pool, db_path.as_ref(), ev_id).await;
+            sync::SyncService::queue_prune_deleted_bagans(&pool, db_path.as_ref(), ev_id, &[cat_id]).await;
         }
         notify_bracket_changed(&state);
     }
@@ -1815,6 +1833,12 @@ async fn force_sync_results_to_hosted(
 }
 
 #[tauri::command]
+async fn get_unsent_changes(event_id: i64, state: tauri::State<'_, DesktopState>) -> Result<sync::UnsentChanges, String> {
+    let db = state.db_snapshot().await;
+    sync::SyncService::get_unsent_changes(db.get_pool()?, event_id).await
+}
+
+#[tauri::command]
 async fn toggle_live_sync(
     local_event_id: i64,
     enabled: bool,
@@ -2599,6 +2623,26 @@ async fn get_round_robin_data(
 }
 
 #[tauri::command]
+async fn set_round_robin_tiebreak(
+    bagan_id: i64,
+    athlete_ids: Vec<i64>,
+    state: tauri::State<'_, DesktopState>,
+) -> Result<(), String> {
+    let (pool_opt, db_path_opt) = {
+        let db = state.db_snapshot().await;
+        db.set_round_robin_tiebreak(bagan_id, athlete_ids).await?;
+        (db.get_pool_cloned(), db.get_active_db_path_cloned())
+    };
+    notify_bracket_changed(&state);
+    if let Some(pool) = pool_opt {
+        tauri::async_runtime::spawn(async move {
+            let _ = sync::SyncService::process_sync_queue(&pool, db_path_opt.as_ref()).await;
+        });
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn get_available_ips() -> Vec<server::NetworkInterfaceInfo> {
     server::get_available_ips()
 }
@@ -2838,6 +2882,8 @@ pub fn run() {
             get_venue_pin,
             set_venue_pin,
             check_ip_availability,
+            find_arena_hosts,
+            set_host_event,
             start_arena_server,
             stop_arena_server,
             get_server_status,
@@ -2936,6 +2982,7 @@ pub fn run() {
             push_roster_to_hosted,
             force_sync_results_to_hosted,
             toggle_live_sync,
+            get_unsent_changes,
             get_sync_queue_stats,
             get_sync_queue_heads,
             get_sync_queue_items,
@@ -3006,6 +3053,7 @@ pub fn run() {
             create_bob_bagan,
             create_round_robin_bagan,
             get_round_robin_data,
+            set_round_robin_tiebreak,
             export_html_to_pdf,
             choose_pdf_save_path
         ])
