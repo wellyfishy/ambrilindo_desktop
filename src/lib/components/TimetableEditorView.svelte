@@ -1,6 +1,6 @@
 <script lang="ts">
   import { cellDisplayName, missingSplitParts, splitPartShare, SPLIT_PART_LABEL, MIN_SPLIT_ENTRIES } from "$lib/timetable_split";
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, type Snippet } from "svelte";
   import { slide } from "svelte/transition";
   import { bonesOut, deal, flyCards, glideMark, isCalm, keepCards, pop, popOut } from "$lib/motion";
   import { dayName, readStartTime, saveStartTime } from "$lib/timetable_helpers";
@@ -9,13 +9,18 @@
   import { invoke } from "$lib/api_client";
   import { printWithOrientation } from "$lib/print_helper";
   import RosterSheet from "$lib/components/RosterSheet.svelte";
+  import TatamiRosterSheet from "$lib/components/TatamiRosterSheet.svelte";
+  import RosterSettingsFields from "$lib/components/RosterSettingsFields.svelte";
+  import { classLabel, dayWarnings, type DayWarning } from "$lib/roster_sheet";
+  import { applyTiming, makeRoster, notPlayed, readSchedule } from "$lib/roster_adapter";
+  import { loadRosterData, syncFestivalTatamis } from "$lib/roster_data";
+  import { overloadWarnings, validateSchedule } from "$lib/roster_scheduler";
+  import { readRosterSettings, saveRosterSettings, type RosterSettings } from "$lib/roster_settings";
   import {
-    AUTO_SORT_MODES,
     computeColumnTimes,
     customTextAthletes,
     customTextMatches,
     customTextMinutes,
-    festivalSessionText,
     formatMinutesToTime,
     getAgeGroupRank,
     isFestivalText,
@@ -23,9 +28,6 @@
     isLunchText,
     parseTimeToMinutes,
     rowConflicts,
-    runAutoSchedule,
-    textCell,
-    type AutoSortMode,
   } from "$lib/auto_schedule";
   import {
     computeDayConflicts,
@@ -231,7 +233,8 @@
   });
 
   let activeDayIndex = $state(0);
-  let startTimeStr = $state("08:30");
+  let startTimeStr = $state("08:00");
+  let rosterSettings = $state<RosterSettings>(readRosterSettings(0));
 
   // --- Category Pool Sidebar State ---
   let isSidebarOpen = $state(true);
@@ -244,13 +247,13 @@
   let autoScheduleModalOpen = $state(false);
   let autoMoreOpen = $state(false);
   let autoIncludeFestival = $state(true);
-  let autoFestivalDur = $state(45); // in minutes
   let autoIncludeIshoma = $state(true);
   let autoOverwriteExisting = $state(true);
-  let autoSortMode = $state<AutoSortMode>("kata_then_kumite");
-  let autoEqualMatches = $state(true);
+  /** With more days: the open day only, or everything over all days. */
+  let autoAllDays = $state(true);
+  let autoWorking = $state(false);
   let autoSelectedAgeGroups = $state<Record<string, boolean>>({});
-  let autoResultBanner = $state<{ title: string; summary: string } | null>(null);
+  let autoResultBanner = $state<{ title: string; summary: string; problems: string[] } | null>(null);
   let ntAthletesMap = $state<Record<number, string[]>>({});
 
   // --- Kop Surat Modal State ---
@@ -269,7 +272,7 @@
   let ishomaTitleInput = $state("ISHOMA / ISTIRAHAT SIANG");
 
   // --- Print / Export Modals State ---
-  let printMode = $state<"none" | "simple_roster">("none");
+  let printMode = $state<"none" | "master" | "tatami">("none");
 
   // --- Conflict Modal ---
   let conflictModalOpen = $state(false);
@@ -404,6 +407,10 @@
       if (cell.part) items.push({ label: "Gabungkan lagi di sini", run: () => mergeSplit(rowIdx, tatamiId) });
       else if (!cell.is_festival && tatamis.length > 1 && cell.atlet_count >= MIN_SPLIT_ENTRIES && categories.some((x) => x.id === id)) items.push({ label: "Bagi ke 2 tatami", run: () => openSplit(rowIdx, tatamiId) });
     }
+    if (id && days.length > 1) {
+      const pinned = rosterSettings.pins[String(id)];
+      items.push({ label: pinned ? `Lepas kunci Hari ${pinned}` : `Kunci di Hari ${activeDayIndex + 1}`, run: () => togglePin(id) });
+    }
     items.push({ label: "Keluarkan dari jadwal", run: () => clearCell(rowIdx, tatamiId), danger: true });
     return items;
   });
@@ -437,21 +444,21 @@
       undoSteps = [];
       menu = null;
       startTimeStr = readStartTime(id);
+      rosterSettings = readRosterSettings(id);
       moveSource = null;
       placeSource = null;
       autoResultBanner = null;
     } else isRefreshing = true;
     loadFailed = false;
     try {
-      const data = await invoke<TimetableEditorData>("get_timetable_editor_data", { eventId: id });
+      const data = await loadRosterData(id);
       // Another event was chosen meanwhile.
       if (seq !== loadSeq) return;
       loadedEventId = id;
       tatamis = data.tatamis;
       days = data.days;
       festivalSession = data.festival_session ?? null;
-      // In the roster format festival is one session per tatami, never single categories.
-      categories = festivalSession ? data.categories.filter((c) => !c.is_festival) : data.categories;
+      categories = data.categories;
       summary = data.summary;
       kopSurat = data.kop_surat;
       ntAthletesMap = data.nt_athletes || {};
@@ -559,25 +566,6 @@
     }
   });
 
-  function isFestivalSessionCell(c: EnrichedTimetableCell | undefined | null): boolean {
-    return !!c && !c.nomor_tanding_id && isFestivalText(c.custom_text);
-  }
-
-  /** Cells of the roster-format FESTIVAL session, one per tatami (empty where the roster has none). */
-  function buildFestivalSessionCells(): EnrichedTimetableCell[] {
-    return tatamis.map((t) => {
-      const plan = festivalSession?.find((f) => f.tatami_id === t.id);
-      const tNumber = t.tatami_number ?? 1;
-      if (!plan) return { ...textCell(t.id, tNumber, ""), custom_text: "" };
-      return textCell(t.id, tNumber, festivalSessionText(plan.athletes, plan.matches, plan.est_minutes));
-    });
-  }
-
-  /** A FESTIVAL session already exists on another day (the roster runs once). */
-  let festivalSessionOnOtherDay = $derived(
-    days.some((d, i) => i !== activeDayIndex && d.rows.some((r) => r.cells.some(isFestivalSessionCell)))
-  );
-
   let unscheduledTournamentCount = $derived.by(() =>
     countUnscheduledCategories(categories, assignedCategoryIds, missingPartsByCat)
   );
@@ -669,32 +657,49 @@
     return withRows.length > 0 ? withRows : activeDay ? [activeDay] : [];
   });
 
-  // "Roster 1 halaman": the sheet has the exact A4-portrait content box used in print, and
-  // the roster is shrunk (CSS zoom) when it is taller than one page.
-  let rosterPageEl = $state<HTMLDivElement | null>(null);
-  let rosterFitZoom = $state(1);
-  /** A short roster prints on A4 landscape; one that does not fit there at full size goes portrait. */
-  let rosterLandscape = $state(true);
+  /** Still to settle on the open day (no lunch, no date, a category without opponents). */
+  let activeWarnings = $derived(activeDay ? dayWarnings(activeDay, tatamis, parseTimeToMinutes(startTimeStr)) : []);
+  let printWarnings = $derived(rosterDays.flatMap((d) => dayWarnings(d, tatamis, parseTimeToMinutes(startTimeStr))));
+  let dateInputEl = $state<HTMLInputElement | null>(null);
 
-  $effect(() => {
-    const el = rosterPageEl;
-    if (printMode !== "simple_roster" || !el) return;
-    void rosterDays.map((d) => d.rows.length).join(",");
-    void tatamis.length;
-    // 1. try landscape at full size; 2. too tall -> portrait, shrunk if still needed
-    rosterFitZoom = 1;
-    rosterLandscape = true;
-    let frame = requestAnimationFrame(() => {
-      if (el.scrollHeight <= el.clientHeight + 1) return;
-      rosterLandscape = false;
-      frame = requestAnimationFrame(() => {
-        const need = el.scrollHeight;
-        const have = el.clientHeight;
-        rosterFitZoom = need > have + 1 ? Math.max(0.3, have / need) : 1;
-      });
-    });
-    return () => cancelAnimationFrame(frame);
+  function settleWarning(w: DayWarning) {
+    if (w.kind === "lunch") {
+      autoIncludeIshoma = true;
+      openAutoScheduleModal();
+    } else if (w.kind === "date") {
+      dateInputEl?.focus();
+      dateInputEl?.showPicker?.();
+    } else notify(w.text);
+  }
+
+  // --- What is printed: always read back from the rows, so changes by hand are checked too ---
+  let printSchedules = $derived(
+    printMode === "none" ? [] : rosterDays.map((d) => readSchedule(d, tatamis, categories, parseTimeToMinutes(startTimeStr), parseTimeToMinutes(rosterSettings.targetEnd)))
+  );
+  let printOverload = $derived(overloadWarnings(printSchedules));
+  let printEl = $state<HTMLElement | null>(null);
+  let printReport = $derived.by(() => {
+    // the markup is there once the sheet is on screen
+    const markup = printEl ? printEl.innerHTML : undefined;
+    return validateSchedule(printSchedules, { sameCohortRestBufferMin: rosterSettings.restMin }, markup);
   });
+  let printProblems = $derived(printReport.checks.filter((c) => !c.ok));
+  /** The operator looked at the problems and wants it on paper anyway; the paper then says DRAF. */
+  let printAnyway = $state(false);
+  let notPlayedList = $derived(printMode === "none" ? [] : notPlayed(categories));
+  let waitingList = $derived(
+    categories.flatMap((c) => {
+      if (c.atlet_count < 2) return [];
+      if (!assignedCategoryIds.has(c.id)) return [`${classLabel(c.nama)} (${c.atlet_count})`];
+      return (missingPartsByCat.get(c.id) ?? []).map((part) => `${classLabel(c.nama)} (${SPLIT_PART_LABEL[part]})`);
+    })
+  );
+  let mergedNames = $derived(new Map(categories.flatMap((c) => (c.merged_names ? [[c.id, c.merged_names] as const] : []))));
+
+  function openPrint(mode: "master" | "tatami") {
+    printAnyway = false;
+    printMode = mode;
+  }
 
   // --- Auto-Jadwal Cerdas (Smart Auto-Scheduler Engine) ---
   function openAutoScheduleModal() {
@@ -715,105 +720,82 @@
     return rowConflicts(cells, ntAthletesMap);
   }
 
-  function executeAutoScheduler() {
-    if (!activeDay) return;
+  /** New minutes, bracket or changeover: every class on screen gets its new length. */
+  function settingsChanged() {
+    saveRosterSettings(eventId, $state.snapshot(rosterSettings));
+    applyTiming(days, categories, rosterSettings);
+  }
+
+  async function executeAutoScheduler() {
+    if (!activeDay || autoWorking) return;
     if (tatamis.length === 0) {
       notify("Tidak ada tatami aktif untuk event ini.");
       autoScheduleModalOpen = false;
       return;
     }
-
-    const assignedOnOtherDays = new Set<number>();
-    days.forEach((d, dIdx) => {
-      if (dIdx === activeDayIndex) return;
-      d.rows.forEach((r) => r.cells.forEach((c) => c.nomor_tanding_id && assignedOnOtherDays.add(c.nomor_tanding_id)));
-    });
-
-    const result = runAutoSchedule(
-      {
-        dayId: activeDay.id,
+    autoWorking = true;
+    // Let the button show that it is working: a large event takes a second or two.
+    await tick();
+    await new Promise((done) => setTimeout(done, 30));
+    try {
+      const all = autoAllDays && autoOverwriteExisting && days.length > 1;
+      const result = makeRoster({
+        days: $state.snapshot(days) as EnrichedTimetableDay[],
+        dayIndexes: all ? days.map((_, i) => i) : [activeDayIndex],
+        rebuild: autoOverwriteExisting,
         categories: $state.snapshot(categories) as TimetableCategoryOption[],
         tatamis: tatamis.map((t) => ({ id: t.id, tatami_number: t.tatami_number })),
-        dayRows: $state.snapshot(activeDay.rows) as EnrichedTimetableRow[],
-        assignedOnOtherDays,
-        ntAthletes: $state.snapshot(ntAthletesMap),
-      },
-      {
         startMin: parseTimeToMinutes(startTimeStr),
-        sortMode: autoSortMode,
-        includeFestival: autoIncludeFestival,
-        festivalSessionMinutes: autoFestivalDur,
-        festivalSession: festivalSession
-          ? festivalSession.map((f) => ({
-              tatamiId: f.tatami_id,
-              text: festivalSessionText(f.athletes, f.matches, f.est_minutes),
-              minutes: f.est_minutes,
-            }))
-          : null,
-        festivalSessionElsewhere: festivalSessionOnOtherDay,
+        settings: $state.snapshot(rosterSettings),
         includeLunch: autoIncludeIshoma,
-        balanceFinish: autoEqualMatches,
-        rebuildDay: autoOverwriteExisting,
-        isAgeGroupSelected: (c) => {
+        include: (c) => {
+          if (c.is_festival && !autoIncludeFestival) return false;
           const grp = ORDERED_GROUPS[getAgeGroupRank(c.age_group, c.nama)] || "Lainnya";
-          return autoSelectedAgeGroups[grp] !== false && autoSelectedAgeGroups[c.age_group] !== false;
+          return autoSelectedAgeGroups[grp] !== false;
         },
+        ntAthletes: $state.snapshot(ntAthletesMap),
+      });
+      if (result.scheduled === 0) {
+        const empty = result.unscheduled.length > 0 ? ` (${result.unscheduled.length} kelas tidak ditandingkan)` : "";
+        notify(`Tidak ada kategori yang bisa dijadwalkan otomatis${empty}.`);
+        autoScheduleModalOpen = false;
+        return;
       }
-    );
 
-    if (result.scheduled === 0 && !result.festivalSessionAdded) {
-      const empty = result.skippedEmpty.length > 0 ? ` (${result.skippedEmpty.length} kategori tanpa atlet dilewati)` : "";
-      notify(`Tidak ada kategori yang bisa dijadwalkan otomatis${empty}.`);
+      result.rows.forEach((rows, i) => (days[i].rows = rows));
+      keepBanner = true;
+      markDirty();
       autoScheduleModalOpen = false;
-      return;
+      gridEl?.scrollTo(0, 0);
+
+      const report = validateSchedule(result.schedules, { sameCohortRestBufferMin: rosterSettings.restMin });
+      const parts = [`${result.scheduled} kelas`];
+      if (result.clashes.length > 0) parts.push(`${result.clashes.length} atlet bentrok`);
+      if (result.unscheduled.length > 0) parts.push(`${result.unscheduled.length} tidak ditandingkan`);
+      autoResultBanner = {
+        title: `Jadwal disusun: ${parts.join(", ")}`,
+        summary: result.schedules
+          .map((d) => (result.schedules.length > 1 ? `Hari ${d.dayIndex}: ` : "") + d.tatamis.map((t) => `T${t.tatamiNumber} ${t.totalMatches} partai, selesai ±${formatMinutesToTime(t.endMin)}`).join(" · "))
+          .join(" | "),
+        problems: [...result.warnings, ...report.checks.filter((c) => !c.ok).map((c) => `${c.name}: ${c.problems[0]}`)],
+      };
+    } catch (err: any) {
+      console.error("Gagal menyusun jadwal:", err);
+      notify(`Gagal menyusun jadwal: ${err?.message || err}`);
+    } finally {
+      autoWorking = false;
     }
+  }
 
-    activeDay.rows = result.rows;
-    keepBanner = true;
-    markDirty();
-    autoScheduleModalOpen = false;
-    gridEl?.scrollTo(0, 0);
-
-    const parts = [`${result.scheduled} kategori`];
-    if (result.clashes.length > 0) parts.push(`${result.clashes.length} atlet bentrok`);
-    if (result.festivalSessionAdded) parts.unshift("sesi festival");
-    if (result.skippedEmpty.length > 0) parts.push(`${result.skippedEmpty.length} kategori tanpa atlet dilewati`);
-    autoResultBanner = {
-      title: `Jadwal disusun: ${parts.join(", ")}`,
-      summary: result.perTatami
-        .map((t) => `Tatami ${t.tatamiNumber}: ${t.matches} partai, selesai ± ${formatMinutesToTime(t.finish)}`)
-        .join(" · "),
-    };
+  /** Keeps a class on this day when the days are filled automatically. */
+  function togglePin(categoryId: number) {
+    const key = String(categoryId);
+    if (rosterSettings.pins[key]) delete rosterSettings.pins[key];
+    else rosterSettings.pins[key] = activeDayIndex + 1;
+    settingsChanged();
   }
 
   // --- Quick Session Prompts ---
-  function openFestivalSessionPrompt() {
-    if (!festivalSession) {
-      festivalPromptOpen = true;
-      return;
-    }
-    if (!activeDay) return;
-    if (activeDay.rows.some((r) => r.cells.some(isFestivalSessionCell)) || festivalSessionOnOtherDay) {
-      notify("Sesi FESTIVAL sudah ada di jadwal.");
-      return;
-    }
-    activeDay.rows = [
-      ...activeDay.rows,
-      {
-        id: 0,
-        day_id: activeDay.id,
-        order: activeDay.rows.length,
-        row_type: "slot",
-        time_label: "",
-        label_text: "",
-        cells: buildFestivalSessionCells(),
-        conflicts: [],
-      },
-    ];
-    markDirty();
-    void showRow(activeDay.rows.length - 1);
-  }
-
   function insertFestivalSession() {
     if (!activeDay) return;
     const festAthletesPerTatami = Math.round(festivalAthletesInput / Math.max(1, tatamis.length));
@@ -1336,12 +1318,20 @@
     }
   }
 
+  /** Next to each other in the grid is not at the same time: only what really overlaps. */
+  function clashesOf(row: EnrichedTimetableRow): AthleteConflictDetail[] {
+    const real = liveConflictsByDay[activeDayIndex] || [];
+    return row.conflicts.filter((c) =>
+      real.some((r) => r.athleteName === c.athlete_name && [r.category1Id, r.category2Id].includes(c.category1_id) && [r.category1Id, r.category2Id].includes(c.category2_id))
+    );
+  }
+
   /** Opens conflict modal for one specific slot row. */
   function openRowConflictModal(row: EnrichedTimetableRow, rIdx: number) {
     const sesiNum = activeDaySessionNumbers[rIdx] || rIdx + 1;
     conflictModalTitle = `Atlet bentrok di Sesi ${sesiNum}`;
     const dayConflicts = liveConflictsByDay[activeDayIndex] || [];
-    conflictModalItems = row.conflicts.map((c) => {
+    conflictModalItems = clashesOf(row).map((c) => {
       const matched = dayConflicts.find(
         (dc) =>
           dc.athleteName === c.athlete_name &&
@@ -1501,6 +1491,10 @@
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("ambrilindo:timetable_updated", { detail: { eventId } }));
       }
+      if (festivalSession) {
+        // The festival roster tells the tables which class they have: it has to be the same tatami.
+        await syncFestivalTatamis(eventId, $state.snapshot(days) as EnrichedTimetableDay[]).catch((err) => notify(`Jadwal tersimpan, tapi tatami di roster festival belum ikut berubah: ${err}`));
+      }
       spoken = "Jadwal tersimpan.";
       await loadTimetable();
       return true;
@@ -1525,17 +1519,17 @@
     });
   }
 
-  // Trigger browser print for "Roster 1 halaman"
   function triggerPrint() {
+    if (printProblems.length > 0 && !printAnyway) return;
     const prevTitle = document.title;
     const name = (eventName || "").replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim();
-    document.title = `ROSTER JADWAL ${name}`.trim();
+    document.title = `${printMode === "tatami" ? "ROSTER PER TATAMI" : "ROSTER JADWAL"} ${name}`.trim();
     const restore = () => {
       document.title = prevTitle;
       window.removeEventListener("afterprint", restore);
     };
     window.addEventListener("afterprint", restore);
-    printWithOrientation(rosterLandscape ? "landscape" : "portrait", "6mm");
+    printWithOrientation(printMode === "tatami" ? "portrait" : "landscape", "6mm");
     setTimeout(restore, 1000);
   }
 
@@ -1603,7 +1597,7 @@
         <svg class="w-[18px] h-[18px] shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3" /></svg>
         <span class="reveal-label"><span>Urungkan</span></span>
       </button>
-      <button type="button" onclick={() => (printMode = "simple_roster")} class="reveal bg-white/[0.04] hover:bg-white/[0.12] text-zinc-200 hover:text-white border-white/[0.1]" aria-label="Cetak roster">
+      <button type="button" onclick={() => openPrint("master")} class="reveal bg-white/[0.04] hover:bg-white/[0.12] text-zinc-200 hover:text-white border-white/[0.1]" aria-label="Cetak roster">
         <svg class="w-[18px] h-[18px] shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M7 8V3h10v5M7 17H4v-7a2 2 0 012-2h12a2 2 0 012 2v7h-3M7 14h10v7H7z" /></svg>
         <span class="reveal-label"><span>Cetak roster</span></span>
       </button>
@@ -1649,7 +1643,10 @@
         <svg class="w-5 h-5 text-emerald-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
         <div class="min-w-0">
           <strong class="block text-sm text-emerald-200 font-bold">{autoResultBanner.title}</strong>
-          <span class="block text-xs text-zinc-300 mt-0.5">{autoResultBanner.summary}</span>
+          <span class="block text-xs text-zinc-200 mt-0.5">{autoResultBanner.summary}</span>
+          {#each autoResultBanner.problems as problem}
+            <span class="block text-xs font-semibold text-amber-200 mt-0.5">{problem}</span>
+          {/each}
         </div>
       </div>
       <div class="flex items-center gap-2 shrink-0">
@@ -1699,6 +1696,12 @@
           {/if}
         </span>
       {/key}
+      {#each activeWarnings as w (w.kind)}
+        <button type="button" onclick={() => settleWarning(w)} title={w.text} class="inline-flex items-center gap-1.5 h-8 px-2.5 -mx-1 rounded-lg text-amber-300 hover:bg-amber-500/10 transition cursor-pointer">
+          <svg class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z" /></svg>
+          {w.short}
+        </button>
+      {/each}
     {/if}
   </div>
 
@@ -1926,7 +1929,7 @@
           {#if activeDay}
             <label class="h-9 flex items-center gap-2 bg-[#181a20] px-3 rounded-xl border border-white/[0.08]">
               <span class="text-sm text-zinc-400">Tanggal</span>
-              <input type="date" bind:value={activeDay.tanggal} onchange={markDirty} class="bg-transparent text-sm text-white outline-none cursor-pointer" />
+              <input type="date" bind:this={dateInputEl} bind:value={activeDay.tanggal} onchange={markDirty} class="bg-transparent text-sm text-white outline-none cursor-pointer" />
             </label>
           {/if}
 
@@ -2027,7 +2030,8 @@
                 {:else}
                   <!-- Slot Row -->
                   {@const sesiNum = activeDaySessionNumbers[rIdx] || rIdx + 1}
-                  <tr class="hover:bg-white/[0.02] transition group {row.conflicts.length > 0 ? 'bg-rose-500/[0.03]' : ''}">
+                  {@const rowClashes = clashesOf(row)}
+                  <tr class="hover:bg-white/[0.02] transition group {rowClashes.length > 0 ? 'bg-rose-500/[0.03]' : ''}">
                     <!-- Time Column -->
                     <td class="sticky left-0 z-[7] bg-[#181a20] border-r border-white/[0.06] py-3 px-4 align-top w-36 min-w-36">
                       <div class="space-y-1">
@@ -2042,7 +2046,7 @@
                           title="Label bebas untuk sesi ini. Jam mulai tiap kategori dihitung otomatis."
                           class="w-full bg-[#14161b] text-zinc-200 text-xs px-2 py-1 rounded-lg border border-white/[0.08] focus:border-white/40 outline-none placeholder:text-zinc-600 select-text"
                         />
-                        {#if row.conflicts.length > 0}
+                        {#if rowClashes.length > 0}
                           <button
                             onclick={() => openRowConflictModal(row, rIdx)}
                             class="w-full mt-1 px-2 py-1 bg-rose-500/10 border border-rose-500/40 rounded-md text-xs font-semibold text-rose-300 text-left flex items-center space-x-1 hover:bg-rose-500/20 transition cursor-pointer"
@@ -2050,7 +2054,7 @@
                             <svg class="w-3 h-3 text-rose-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/>
                             </svg>
-                            <span class="truncate">{row.conflicts.length} atlet bentrok</span>
+                            <span class="truncate">{rowClashes.length} atlet bentrok</span>
                           </button>
                         {/if}
                       </div>
@@ -2144,7 +2148,7 @@
                             {/if}
                           </div>
                         {:else if cell && cell.custom_text}
-                          {@const festCard = isFestivalSessionCell(cell)}
+                          {@const festCard = isFestivalText(cell.custom_text)}
                           <!-- Custom Text Card -->
                           <div data-card="text:{tatami.id}:{cell.custom_text}" data-from="" class="rounded-xl p-2.5 relative group/cell transition-colors {festCard ? 'bg-emerald-500/[0.12] border border-emerald-500/40 hover:border-emerald-400/70' : 'bg-[#14161b] border border-amber-500/20 hover:border-amber-500/40'}">
                             <div class="flex items-center justify-between mb-1">
@@ -2201,7 +2205,10 @@
         <div class="pt-3 flex items-center gap-2 shrink-0">
           <button type="button" onclick={addRowAtEnd} class="h-10 px-4 rounded-xl border border-dashed border-white/[0.18] text-zinc-300 hover:text-white hover:border-white/40 hover:bg-white/[0.05] text-sm font-semibold transition cursor-pointer whitespace-nowrap flex-1">+ Sesi</button>
           <button type="button" onclick={() => (ishomaPromptOpen = true)} class="h-10 px-4 rounded-xl border border-dashed border-white/[0.18] text-zinc-300 hover:text-white hover:border-white/40 hover:bg-white/[0.05] text-sm font-semibold transition cursor-pointer whitespace-nowrap">+ Istirahat</button>
-          <button type="button" onclick={openFestivalSessionPrompt} class="h-10 px-4 rounded-xl border border-dashed border-white/[0.18] text-zinc-300 hover:text-white hover:border-white/40 hover:bg-white/[0.05] text-sm font-semibold transition cursor-pointer whitespace-nowrap">+ Festival</button>
+          <!-- one block "FESTIVAL" hides which class is on; with festival classes those are placed themselves -->
+          {#if !hasFestivalCategories}
+            <button type="button" onclick={() => (festivalPromptOpen = true)} class="h-10 px-4 rounded-xl border border-dashed border-white/[0.18] text-zinc-300 hover:text-white hover:border-white/40 hover:bg-white/[0.05] text-sm font-semibold transition cursor-pointer whitespace-nowrap">+ Festival</button>
+          {/if}
         </div>
       {/if}
 
@@ -2449,36 +2456,53 @@
           </div>
         </div>
 
-        <div class="space-y-2">
-          <label for="auto-start-time-input" class="block text-sm font-bold text-zinc-300">Jam mulai</label>
-          <input
-            id="auto-start-time-input"
-            type="time"
-            bind:value={startTimeStr}
-            onchange={() => saveStartTime(eventId, startTimeStr)}
-            class="w-full h-11 bg-[#14161b] text-white text-sm px-3.5 rounded-xl border border-white/10 outline-none focus:border-white"
-          />
+        {#if days.length > 1 && autoOverwriteExisting}
+          <div class="grid grid-cols-2 p-1 rounded-xl bg-[#111215] border border-white/[0.08]" role="radiogroup" aria-label="Hari yang disusun">
+            {#each [{ all: true, label: `Semua ${days.length} hari` }, { all: false, label: `${dayName(activeDay?.label ?? "").split(",")[0]} saja` }] as way (way.all)}
+              <button
+                type="button"
+                role="radio"
+                aria-checked={autoAllDays === way.all}
+                onclick={() => (autoAllDays = way.all)}
+                class="relative isolate h-11 rounded-lg text-sm font-bold transition-colors cursor-pointer {autoAllDays === way.all ? 'text-black' : 'text-zinc-300 hover:text-white'}"
+              >
+                {way.label}
+                <span class="mark bg-white" use:glideMark={{ group: "timetable-auto-days", on: autoAllDays === way.all }} aria-hidden="true"></span>
+              </button>
+            {/each}
+          </div>
+        {/if}
+
+        <div class="grid grid-cols-2 gap-3">
+          <label class="space-y-2 block text-sm font-bold text-zinc-200">
+            Jam mulai
+            <input
+              type="time"
+              bind:value={startTimeStr}
+              onchange={() => saveStartTime(eventId, startTimeStr)}
+              class="w-full h-11 bg-[#14161b] text-white text-sm px-3.5 rounded-xl border border-white/10 outline-none focus:border-white"
+            />
+          </label>
+          <label class="space-y-2 block text-sm font-bold text-zinc-200">
+            Target selesai
+            <input
+              type="time"
+              bind:value={rosterSettings.targetEnd}
+              onchange={settingsChanged}
+              class="w-full h-11 bg-[#14161b] text-white text-sm px-3.5 rounded-xl border border-white/10 outline-none focus:border-white"
+            />
+          </label>
         </div>
 
         <div class="space-y-2">
           <label class="flex items-center gap-3 min-h-11 px-3.5 rounded-xl bg-[#14161b] border border-white/[0.08] hover:border-white/30 transition-colors cursor-pointer text-sm font-semibold text-white">
             <input type="checkbox" bind:checked={autoIncludeIshoma} class="w-4 h-4 accent-amber-500" />
-            Istirahat siang 12.00–13.00
+            Istirahat siang {rosterSettings.lunchStart}–{rosterSettings.lunchEnd}
           </label>
-          <label class="flex items-center gap-3 min-h-11 px-3.5 rounded-xl bg-[#14161b] border border-white/[0.08] hover:border-white/30 transition-colors cursor-pointer text-sm font-semibold text-white">
+          <label class:hidden={!hasFestivalCategories} class="flex items-center gap-3 min-h-11 px-3.5 rounded-xl bg-[#14161b] border border-white/[0.08] hover:border-white/30 transition-colors cursor-pointer text-sm font-semibold text-white">
             <input type="checkbox" bind:checked={autoIncludeFestival} class="w-4 h-4 accent-amber-500" />
-            {festivalSession || !hasFestivalCategories ? "Sesi festival di semua tatami" : "Kategori festival"}
+            Kelas festival
           </label>
-          {#if autoIncludeFestival && !hasFestivalCategories && !festivalSession}
-            <div transition:slide={{ duration: isCalm() ? 0 : 220 }}>
-              <select bind:value={autoFestivalDur} aria-label="Lama sesi festival" class="w-full h-11 bg-[#14161b] text-sm text-white px-3 rounded-xl border border-white/10 outline-none">
-                <option value={30}>Festival 30 menit</option>
-                <option value={45}>Festival 45 menit</option>
-                <option value={60}>Festival 60 menit</option>
-                <option value={90}>Festival 90 menit</option>
-              </select>
-            </div>
-          {/if}
         </div>
 
         <button type="button" onclick={() => (autoMoreOpen = !autoMoreOpen)} aria-expanded={autoMoreOpen} class="h-10 px-3 -mx-1 rounded-lg flex items-center gap-2 text-sm font-semibold text-zinc-300 hover:text-white cursor-pointer">
@@ -2487,20 +2511,7 @@
         </button>
         {#if autoMoreOpen}
           <div transition:slide={{ duration: isCalm() ? 0 : 260 }} class="space-y-4">
-            <div class="space-y-2">
-              <label class="flex items-center gap-3 min-h-11 px-3.5 rounded-xl bg-[#14161b] border border-white/[0.08] hover:border-white/30 transition-colors cursor-pointer text-sm font-semibold text-white">
-            <input type="checkbox" bind:checked={autoEqualMatches} class="w-4 h-4 accent-amber-500" />
-            Semua tatami selesai hampir bersamaan
-          </label>
-            </div>
-            <div class="space-y-2">
-              <label for="auto-sort-mode-select" class="block text-sm font-bold text-zinc-300">Urutan main</label>
-              <select id="auto-sort-mode-select" bind:value={autoSortMode} class="w-full h-11 bg-[#14161b] text-sm text-white px-3 rounded-xl border border-white/10 outline-none">
-                {#each AUTO_SORT_MODES as m}
-                  <option value={m.value}>{m.label}</option>
-                {/each}
-              </select>
-            </div>
+            <RosterSettingsFields bind:settings={rosterSettings} dayCount={days.length} onchange={settingsChanged} />
         <!-- Age Groups Checkboxes -->
         <div>
           <div class="flex items-center justify-between mb-1.5">
@@ -2538,9 +2549,10 @@
         </button>
         <button
           onclick={executeAutoScheduler}
-          class="h-11 px-4 bg-white hover:bg-zinc-200 text-black font-bold text-sm rounded-xl shadow-md transition"
+          disabled={autoWorking}
+          class="h-11 px-4 bg-white hover:bg-zinc-200 text-black font-bold text-sm rounded-xl shadow-md transition disabled:opacity-60"
         >
-          Susun jadwal
+          {autoWorking ? "Menyusun…" : "Susun jadwal"}
         </button>
       </div>
     </div>
@@ -2627,57 +2639,97 @@
 {/if}
 
 {:else}
-<!-- Printable Roster 1 Halaman Preview -->
+{#snippet landscapePaper(content: Snippet)}
+  <div class="roster-paper is-landscape">{@render content()}</div>
+{/snippet}
+{#snippet portraitPaper(content: Snippet)}
+  <div class="roster-paper">{@render content()}</div>
+{/snippet}
+<!-- Roster on paper: preview and print -->
   <div class="print-overlay-wrapper fixed inset-0 z-50 bg-[#111215] flex flex-col overflow-y-auto p-6 select-text text-black">
     <!-- Screen-Only Toolbar -->
-    <div class="no-print mb-4 pb-3 border-b border-white/10 flex items-center justify-between text-zinc-200 mx-auto w-full {rosterLandscape ? 'max-w-[297mm]' : 'max-w-[210mm]'}">
-      <div class="flex items-center space-x-3">
-        <h3 class="text-sm font-black text-white uppercase tracking-tight">
-          Cetak Roster
-        </h3>
-        <span class="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-white/[0.06] text-zinc-300 border border-white/[0.1]">
-          A4 {rosterLandscape ? "LANDSCAPE" : "PORTRAIT"}{rosterFitZoom < 1 ? ` • DIPERKECIL ${Math.round(rosterFitZoom * 100)}%` : ""}
-        </span>
+    <div class="no-print mb-4 pb-3 border-b border-white/10 flex flex-wrap items-center justify-between gap-3 text-zinc-200 mx-auto w-full max-w-[297mm]">
+      <div class="grid grid-cols-2 p-1 rounded-xl bg-[#0c0d10] border border-white/[0.12]" role="radiogroup" aria-label="Bentuk roster">
+        {#each [{ mode: "master", label: "Cetak roster" }, { mode: "tatami", label: "Cetak roster per tatami" }] as const as kind (kind.mode)}
+          <button
+            type="button"
+            role="radio"
+            aria-checked={printMode === kind.mode}
+            onclick={() => (printMode = kind.mode)}
+            class="h-9 px-4 rounded-lg text-sm font-bold cursor-pointer {printMode === kind.mode ? 'bg-white text-black' : 'text-zinc-100 hover:bg-white/10'}">{kind.label}</button
+          >
+        {/each}
       </div>
-      <div class="flex items-center space-x-2">
+      <div class="flex items-center gap-2">
+        <button type="button" onclick={() => (printMode = "none")} class="h-10 px-4 bg-white/[0.06] hover:bg-white/[0.12] text-zinc-100 border border-white/[0.14] font-semibold text-sm rounded-xl cursor-pointer transition">Tutup</button>
         <button
-          onclick={() => (printMode = "none")}
-          class="h-9 px-3.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl cursor-pointer transition"
-        >
-          Tutup
-        </button>
-        <button
+          type="button"
           onclick={triggerPrint}
-          class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl shadow-md flex items-center space-x-1.5 cursor-pointer transition"
+          disabled={printProblems.length > 0 && !printAnyway}
+          class="h-10 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-sm rounded-xl shadow-md cursor-pointer transition disabled:opacity-40 disabled:cursor-not-allowed">Cetak / Simpan PDF</button
         >
-          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4H7v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
-          </svg>
-          <span>Cetak / Simpan PDF</span>
-        </button>
       </div>
     </div>
 
-    <!-- Print Paper Page Container -->
-    <div class="print-page-box roster-a4-sheet {rosterLandscape ? 'is-landscape' : ''}">
-      {#if rosterDays.length > 0}
-        <!-- Roster 1 halaman: shared with the results booklet and Roster Bagan (Cetak) -->
-        <RosterSheet
-          {days}
-          {tatamis}
-          {categories}
-          {eventName}
-          {kopNama}
-          {kopAlamat}
-          {kopKontak}
-          {kopLogo}
-          fallbackDay={activeDay}
-          startTime={startTimeStr}
-          zoom={rosterFitZoom}
-          bind:pageEl={rosterPageEl}
-        />
-      {/if}
-    </div>
+    {#if printProblems.length > 0}
+      <div class="no-print mb-4 px-4 py-3 rounded-xl bg-rose-500/10 border border-rose-500/50 text-sm text-rose-50 mx-auto w-full max-w-[297mm]" role="alert">
+        <strong class="block font-bold">Roster belum lolos {printProblems.length} dari {printReport.checks.length} pemeriksaan.</strong>
+        <ul class="mt-1.5 space-y-1.5">
+          {#each printProblems as check}
+            <li>
+              <span class="font-semibold">{check.name}</span>
+              <ul class="list-disc pl-5">
+                {#each check.problems.slice(0, 4) as problem}<li>{problem}</li>{/each}
+                {#if check.problems.length > 4}<li>dan {check.problems.length - 4} lagi</li>{/if}
+              </ul>
+            </li>
+          {/each}
+        </ul>
+        <div class="mt-3 flex flex-wrap items-center gap-4">
+          <button
+            type="button"
+            onclick={() => {
+              printMode = "none";
+              openAutoScheduleModal();
+            }}
+            class="h-9 px-3.5 rounded-lg bg-white text-black font-bold cursor-pointer">Susun ulang</button
+          >
+          <label class="flex items-center gap-2 font-semibold cursor-pointer">
+            <input type="checkbox" bind:checked={printAnyway} class="w-4 h-4 accent-rose-500" />
+            Tetap cetak sebagai draf
+          </label>
+        </div>
+      </div>
+    {/if}
+
+    {#if printWarnings.length + printOverload.length > 0}
+      <div class="no-print mb-4 px-4 py-3 rounded-xl bg-amber-500/10 border border-amber-500/40 text-sm text-amber-50 mx-auto w-full max-w-[297mm]" role="status">
+        <ul class="list-disc pl-5 space-y-0.5">
+          {#each printOverload as text}<li>{text}</li>{/each}
+          {#each printWarnings as w}<li>{w.text}</li>{/each}
+        </ul>
+      </div>
+    {/if}
+
+    {#if printMode === "tatami"}
+      <TatamiRosterSheet days={printSchedules} merged={mergedNames} timezone={rosterSettings.timezoneLabel} {eventName} {kopNama} {kopLogo} draft={printProblems.length > 0} frame={portraitPaper} bind:el={printEl} />
+    {:else}
+      <RosterSheet
+        days={printSchedules}
+        notPlayed={notPlayedList}
+        waiting={waitingList}
+        merged={mergedNames}
+        timezone={rosterSettings.timezoneLabel}
+        {eventName}
+        {kopNama}
+        {kopAlamat}
+        {kopKontak}
+        {kopLogo}
+        draft={printProblems.length > 0}
+        frame={landscapePaper}
+        bind:el={printEl}
+      />
+    {/if}
   </div>
 {/if}
 
@@ -2837,21 +2889,19 @@
     translate: 0 0;
   }
 
-  /* A4 sheet preview for "Roster 1 halaman": 210 x 297 mm (or landscape 297 x 210 mm)
-     with the 6 mm print margin, so the preview matches the printed page. */
-  .roster-a4-sheet {
+  /* One A4 page with the 6 mm print margin, so the preview matches the printed page. */
+  .roster-paper {
     width: 210mm;
     height: 297mm;
     padding: 6mm;
-    margin: 0 auto;
+    margin: 0 auto 24px;
     box-sizing: border-box;
     background: #ffffff;
     color: #0f172a;
     box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.45);
     flex-shrink: 0;
-    overflow: hidden;
   }
-  .roster-a4-sheet.is-landscape {
+  .roster-paper.is-landscape {
     width: 297mm;
     height: 210mm;
   }
@@ -2919,39 +2969,23 @@
       border: none !important;
     }
 
-    .print-page-box {
-      position: static !important;
-      overflow: visible !important;
-      height: auto !important;
+    /* a hair less than the 285 mm (landscape 198 mm) between the margins, or a blank page follows */
+    .roster-paper {
       width: 100% !important;
-      max-width: 100% !important;
-      box-shadow: none !important;
-      border: none !important;
-      background: transparent !important;
+      height: auto !important;
+      min-height: 0 !important;
       padding: 0 !important;
       margin: 0 !important;
-      display: block !important;
+      break-after: page;
+      page-break-after: always;
     }
-
-    .print-page-box.roster-a4-sheet {
-      width: 100% !important;
-      height: 285mm !important;
-      padding: 0 !important;
+    .roster-paper.is-landscape {
+      height: 197.4mm !important;
       overflow: hidden !important;
-      display: block !important;
     }
-    /* landscape: 210 mm minus the 6 mm margins */
-    .print-page-box.roster-a4-sheet.is-landscape {
-      height: 198mm !important;
-    }
-    /* Compact roster: never stretch the table to fill the page (the booklet roster does). */
-    .roster-a4-sheet :global(.simple-roster-day-section) {
-      flex: 0 0 auto !important;
-      display: block !important;
-    }
-    .roster-a4-sheet :global(.simple-roster-table) {
-      height: auto !important;
-      flex: none !important;
+    .roster-paper:last-of-type {
+      break-after: auto;
+      page-break-after: auto;
     }
   }
 </style>

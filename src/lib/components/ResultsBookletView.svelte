@@ -1,6 +1,6 @@
 <script lang="ts">
   import { readStartTime } from "$lib/timetable_helpers";
-  import { tick } from "svelte";
+  import { tick, type Snippet } from "svelte";
   import { apiCall, getConnectionConfig } from "$lib/api_client";
   import type { BaganDaysResult } from "$lib/types";
   import type {
@@ -11,6 +11,11 @@
     TimetableEditorData,
   } from "$lib/types";
   import RosterSheet from "$lib/components/RosterSheet.svelte";
+  import { notPlayed, readSchedule } from "$lib/roster_adapter";
+  import { loadRosterData } from "$lib/roster_data";
+  import { readRosterSettings } from "$lib/roster_settings";
+  import { validateSchedule } from "$lib/roster_scheduler";
+  import { parseTimeToMinutes } from "$lib/auto_schedule";
   import { printWithOrientation } from "$lib/print_helper";
   import { resolveMediaLogos } from "$lib/media_helper";
   import { FORKI_LOGO_DATA_URL, AMBRILINDO_LOGO_DATA_URL } from "$lib/assets_base64";
@@ -59,9 +64,19 @@
   let bracketGroups = $state<BracketGroup[]>([]);
   // Jadwal day of each bagan: Juara per bagan is listed per day
   let baganDays = $state<BaganDaysResult | null>(null);
-  let rosterCategories = $derived(
-    timetable ? (timetable.festival_session ? timetable.categories.filter((c) => !c.is_festival) : timetable.categories) : []
+  let rosterSettings = $derived.by(() => {
+    void timetable;
+    return readRosterSettings(eventId);
+  });
+  let rosterSchedules = $derived(
+    timetable
+      ? timetable.days
+          .filter((d) => d.rows.length > 0)
+          .map((d) => readSchedule(d, timetable!.tatamis, timetable!.categories, parseTimeToMinutes(readStartTime(eventId)), parseTimeToMinutes(rosterSettings.targetEnd)))
+      : []
   );
+  let rosterProblems = $derived(validateSchedule(rosterSchedules, { sameCohortRestBufferMin: rosterSettings.restMin }).checks.filter((c) => !c.ok));
+  let rosterMerged = $derived(new Map((timetable?.categories ?? []).flatMap((c) => (c.merged_names ? [[c.id, c.merged_names] as const] : []))));
   let rosterHasDays = $derived(!!timetable && timetable.days.some((d) => d.rows.length > 0));
   let rosterKopLogo = $derived.by(() => {
     const path = timetable?.kop_surat?.logo;
@@ -296,7 +311,7 @@ $effect(() => {
 
       // Jadwal roster + Day -> Tatami bracket order (a booklet still prints without them)
       const [tt, groups, days] = await Promise.all([
-        apiCall<TimetableEditorData>("get_timetable_editor_data", { eventId }).catch(() => null),
+        loadRosterData(eventId).catch(() => null),
         apiCall<BracketGroup[]>("get_bracket_groups", { eventId }).catch(() => []),
         apiCall<BaganDaysResult>("get_bagan_days", { eventId }).catch(() => null),
       ]);
@@ -1138,32 +1153,35 @@ ${inlinedCss}
               </button>
             </div>
 
-            <!-- Roster 1 halaman (the same sheet as Jadwal's print) -->
+            <!-- The same sheets as Jadwal's print -->
             {#if timetable && rosterHasDays}
-              <section id="page-roster" class="booklet-page booklet-page-landscape">
-                <div class="no-print max-w-[297mm] mx-auto mb-2 flex items-center justify-between px-1 text-[11px] font-mono text-zinc-400">
-                  <span class="inline-flex items-center space-x-1.5 px-2 py-0.5 rounded bg-sky-500/10 text-sky-300 border border-sky-500/20 font-bold">
-                    <span>A4 LANDSCAPE (297 × 210 mm)</span>
-                  </span>
-                  <span class="text-zinc-500">Roster pertandingan (dari Jadwal)</span>
+              {#if rosterProblems.length > 0}
+                <div class="no-print max-w-[297mm] mx-auto mb-4 px-4 py-3 rounded-xl bg-rose-500/10 border border-rose-500/50 text-sm text-rose-50" role="alert">
+                  <strong class="block">Roster di Jadwal belum lolos {rosterProblems.length} pemeriksaan. Perbaiki di Jadwal sebelum dibagikan.</strong>
+                  <ul class="list-disc pl-5">
+                    {#each rosterProblems as check}<li>{check.name}</li>{/each}
+                  </ul>
                 </div>
-                <div class="paper-sheet paper-sheet-landscape">
-                  <div class="roster-paper-box">
-                    <RosterSheet
-                      days={timetable.days}
-                      tatamis={timetable.tatamis}
-                      categories={rosterCategories}
-                      eventName={editableEventName || eventName}
-                      kopNama={timetable.kop_surat?.nama_organisasi || ""}
-                      kopAlamat={timetable.kop_surat?.alamat || ""}
-                      kopKontak={timetable.kop_surat?.kontak || ""}
-                      kopLogo={rosterKopLogo}
-                      startTime={readStartTime(eventId)}
-                      autoFit
-                    />
+              {/if}
+              {#snippet rosterPaper(content: Snippet, i: number)}
+                <section id={i === 0 ? "page-roster" : `page-roster-${i + 1}`} class="booklet-page booklet-page-landscape">
+                  <div class="paper-sheet paper-sheet-landscape">
+                    <div class="roster-paper-box">{@render content()}</div>
                   </div>
-                </div>
-              </section>
+                </section>
+              {/snippet}
+              <RosterSheet
+                days={rosterSchedules}
+                notPlayed={notPlayed(timetable.categories)}
+                merged={rosterMerged}
+                timezone={rosterSettings.timezoneLabel}
+                eventName={editableEventName || eventName}
+                kopNama={timetable.kop_surat?.nama_organisasi || ""}
+                kopAlamat={timetable.kop_surat?.alamat || ""}
+                kopKontak={timetable.kop_surat?.kontak || ""}
+                kopLogo={rosterKopLogo}
+                frame={rosterPaper}
+              />
             {/if}
 
             {#if activeBrackets.length === 0}

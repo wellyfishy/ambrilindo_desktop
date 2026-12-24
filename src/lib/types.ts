@@ -624,6 +624,10 @@ export interface TimetableCategoryOption {
   is_assigned: boolean;
   assigned_tatami: number | null;
   assigned_day_order: number | null;
+  /** The category as the roster engine sees it; filled in by roster_adapter.ts. */
+  roster_class?: import("./roster_scheduler").RawClassInput;
+  /** Festival classes played together as this one, itself first. */
+  merged_names?: string[];
 }
 
 export interface TatamiLiveStatus {
@@ -679,6 +683,8 @@ export interface FestivalSessionTatami {
   athletes: number;
   matches: number;
   est_minutes: number;
+  /** Categories in playing order; a mixed group is listed as the categories it was made from. */
+  category_list?: { nama: string; athletes: number }[];
 }
 
 export interface SaveTimetableCellInput {

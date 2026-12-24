@@ -1097,6 +1097,16 @@ pub struct FestivalSessionTatami {
     /// Roster rows (1-vs-1 pairs, an athlete without opponent counts as one).
     pub matches: usize,
     pub est_minutes: i64,
+    /// Categories in playing order, for the printed roster. A mixed group is listed as the
+    /// categories it was made from: that is the name parents and coaches look for.
+    #[serde(default)]
+    pub category_list: Vec<FestivalSessionCategory>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FestivalSessionCategory {
+    pub nama: String,
+    pub athletes: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

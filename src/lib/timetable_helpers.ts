@@ -54,13 +54,15 @@ export function dayName(label: string): string {
 
 const START_TIME_KEY = (eventId: number) => `ambrilindo_jadwal_mulai_${eventId}`;
 
+export const DEFAULT_START_TIME = "08:00";
+
 /** Start of the competition day. Kept on this laptop: the database has no field for it. */
 export function readStartTime(eventId: number): string {
   try {
     const saved = localStorage.getItem(START_TIME_KEY(eventId));
     if (saved && /^\d{2}:\d{2}$/.test(saved)) return saved;
   } catch {}
-  return "08:30";
+  return DEFAULT_START_TIME;
 }
 
 export function saveStartTime(eventId: number, time: string) {
@@ -111,8 +113,8 @@ function conflictDedupeKey(
 
 /**
  * Live athlete conflict detector for a full day: combines wall-clock overlap clashes
- * across rows (`findTimeClashes`) with same-row session clashes (`rowConflicts`, which
- * also catches zero-duration categories), deduplicating overlapping pairs.
+ * across rows (`findTimeClashes`) with same-row clashes (`rowConflicts`) of categories without a
+ * duration. Every tatami is a queue of its own: next to each other is not at the same time.
  */
 export function computeDayConflicts(
   rows: EnrichedTimetableRow[],
@@ -144,7 +146,8 @@ export function computeDayConflicts(
 
   for (const row of rows) {
     if (row.row_type !== "slot") continue;
-    const rc = rowConflicts(row.cells, ntAthletes);
+    const timed = new Set(row.cells.filter((c) => c.est_duration_minutes > 0).map((c) => c.nomor_tanding_id));
+    const rc = rowConflicts(row.cells, ntAthletes).filter((c) => !timed.has(c.category1_id) || !timed.has(c.category2_id));
     for (const c of rc) {
       const key = conflictDedupeKey(c.athlete_name, c.category1_id, c.category2_id, c.tatami1_number, c.tatami2_number);
       if (seen.has(key)) continue;

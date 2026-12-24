@@ -12,7 +12,7 @@ use crate::models::{EventOverview,
     EnrichedPerguruan, EnrichedUtusan,
     EnrichedTimetableCell, EnrichedTimetableDay, EnrichedTimetableRow, Event, FestivalAthlete,
     FestivalCategory, FestivalFormatInfo, FestivalMatch, FestivalRosterData, FestivalRosterState, FestivalTatamiSection,
-    FestivalBookletCategory, FestivalBookletData, FestivalMixGroup, FestivalMixMember, FestivalSessionTatami,
+    FestivalBookletCategory, FestivalBookletData, FestivalMixGroup, FestivalMixMember, FestivalSessionCategory, FestivalSessionTatami,
     KopSurat, NomorTanding, Perguruan, PodiumAthlete, SaveMatchInput, SaveTimetablePayload,
     StandingItem, SummaryBaganItem, SummaryBaganResult, SummaryBaganWinner, SummaryJuaraResult,
     SummaryWinnerAthlete, Tatami, TatamiBookletCategory, TatamiBookletData, TatamiLiveStatus,
@@ -8420,6 +8420,19 @@ impl DatabaseManager {
                                 athletes: sec.total_athletes,
                                 matches: sec.total_matches,
                                 est_minutes: helper_festival_session_minutes(minutes),
+                                category_list: sec
+                                    .categories
+                                    .iter()
+                                    .flat_map(|c| {
+                                        if c.mixed_from.is_empty() {
+                                            vec![(c.nama.clone(), c.atlet_count)]
+                                        } else {
+                                            c.mixed_from.iter().map(|m| (m.nama.clone(), m.atlet_count)).collect()
+                                        }
+                                    })
+                                    .filter(|(_, athletes)| *athletes > 0)
+                                    .map(|(nama, athletes)| FestivalSessionCategory { nama, athletes })
+                                    .collect(),
                             }
                         })
                         .collect(),

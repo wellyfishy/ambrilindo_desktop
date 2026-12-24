@@ -195,8 +195,8 @@ describe("dayName and start time", () => {
     expect(dayName("Hari 3")).toBe("Hari 3");
   });
 
-  it("falls back to 08:30 without storage", () => {
-    expect(readStartTime(1)).toBe("08:30");
+  it("falls back to 08:00 without storage", () => {
+    expect(readStartTime(1)).toBe("08:00");
     expect(() => saveStartTime(1, "09:00")).not.toThrow();
   });
 });

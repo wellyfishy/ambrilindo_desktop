@@ -1731,6 +1731,24 @@ mod tests {
         assert!(!ba.nomor_surat.is_empty());
         assert_eq!(ba.signatories.len(), 3);
 
+        // Jadwal and the printed roster know which festival categories each tatami plays, and a
+        // mixed group keeps the names parents and coaches look for.
+        let roster = t.db.get_festival_roster_data(res.event.id).await.unwrap();
+        let [first, second] = &roster.sections[0].categories[..2] else { unreachable!() };
+        let mix = crate::models::FestivalMixGroup {
+            bagan_name: "FESTIVAL CAMPURAN".to_string(),
+            primary_category_id: first.id,
+            secondary_category_ids: vec![second.id],
+        };
+        t.db.save_festival_mix_groups(res.event.id, vec![mix]).await.unwrap();
+        let tt = t.db.get_timetable_editor_data(res.event.id).await.unwrap();
+        let session = tt.festival_session.expect("the raw demo event runs festival in the roster format");
+        for s in &session {
+            assert_eq!(s.category_list.iter().map(|c| c.athletes).sum::<usize>(), s.athletes, "tatami {}", s.tatami_number);
+        }
+        let listed: Vec<&str> = session.iter().flat_map(|s| s.category_list.iter().map(|c| c.nama.as_str())).collect();
+        assert!(listed.contains(&first.nama.as_str()) && listed.contains(&second.nama.as_str()), "{listed:?}");
+
         // No sync queue pollution
         let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM backend_syncqueue WHERE event_id = ?")
             .bind(res.event.id)
