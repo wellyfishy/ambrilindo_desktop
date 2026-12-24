@@ -6,7 +6,7 @@ use std::time::Duration;
 use tracing::info;
 
 use crate::bracket::{build_bracket_in_memory, split_athletes_into_pools, AthleteInput, generate_round_robin_schedule};
-use crate::models::{
+use crate::models::{EventOverview, 
     AthleteConflictDetail, Atlet, AthleteMutationInput, Bagan, BaganPodium, BeritaAcaraConfig, CategoryMutationInput,
     DrawingCategoryInfo, DrawingSummary, EnrichedAtlet, EnrichedDetailBagan, EnrichedNomorTanding,
     EnrichedPerguruan, EnrichedUtusan,
@@ -660,6 +660,47 @@ impl DatabaseManager {
         .fetch_all(pool)
         .await
         .map_err(|e| format!("Gagal memuat daftar event: {}", e))
+    }
+
+    /// Size and progress of every event (or only `event_id`), for the landing page. Bouts are counted
+    /// as in the bagan list. An event whose bagans cannot be read is left out, so the others still show.
+    pub async fn get_event_overviews(&self, event_id: Option<i64>) -> Result<Vec<EventOverview>, String> {
+        let pool = self.get_pool()?;
+        let counts: Vec<(i64, i64, i64, i64, i64)> = sqlx::query_as(
+            "SELECT e.id,
+                    (SELECT COUNT(*) FROM backend_atlet a WHERE a.event_id = e.id
+                        AND (a.additional_code IS NULL OR a.additional_code NOT LIKE 'MEMBER_%')),
+                    (SELECT COUNT(*) FROM backend_utusan u WHERE u.event_id = e.id),
+                    (SELECT COUNT(*) FROM backend_nomortanding n WHERE n.event_id = e.id),
+                    (SELECT COUNT(*) FROM backend_tatami t WHERE t.event_id = e.id)
+             FROM backend_event e WHERE ?1 IS NULL OR e.id = ?1 ORDER BY e.id DESC"
+        )
+        .bind(event_id)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| format!("Gagal memuat ringkasan turnamen: {}", e))?;
+
+        let mut overviews = Vec::with_capacity(counts.len());
+        for (event_id, athletes, contingents, categories, tatamis) in counts {
+            let bagans = match self.get_bagans(event_id).await {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("Ringkasan event {event_id} dilewati: {e}");
+                    continue;
+                }
+            };
+            overviews.push(EventOverview {
+                event_id,
+                athletes,
+                contingents,
+                categories,
+                tatamis,
+                bagans: bagans.len() as i64,
+                total_matches: bagans.iter().map(|b| b.total_matches).sum(),
+                finished_matches: bagans.iter().map(|b| b.finished_matches).sum(),
+            });
+        }
+        Ok(overviews)
     }
 
     /// Creates a new championship/event in the active database
@@ -14583,6 +14624,23 @@ mod summary_team_members_tests {
         }
         eprintln!("team golds with members checked: {checked_with_members}");
         drop(pool);
+    }
+
+    #[tokio::test]
+    async fn event_overviews_match_the_event_itself() {
+        let Some(t) = real_db_copy().await else { return };
+        let overviews = t.db.get_event_overviews(None).await.expect("get_event_overviews failed");
+        let events = t.db.get_events().await.unwrap();
+        assert_eq!(
+            overviews.iter().map(|o| o.event_id).collect::<Vec<_>>(),
+            events.iter().map(|e| e.id).collect::<Vec<_>>()
+        );
+        for o in &overviews {
+            assert!(o.finished_matches <= o.total_matches, "{o:?}");
+            assert_eq!(o.tatamis, t.db.get_tatamis(o.event_id).await.unwrap().len() as i64);
+        }
+        let one = t.db.get_event_overviews(Some(events[0].id)).await.unwrap();
+        assert_eq!(one.iter().map(|o| o.event_id).collect::<Vec<_>>(), vec![events[0].id]);
     }
 
     #[tokio::test]

@@ -23,6 +23,8 @@ import type {
 export const LUNCH_MINUTES = 60;
 const JEDA_DEFAULT_MINUTES = 15;
 const CUSTOM_DEFAULT_MINUTES = 45;
+/** A tatami that would wait longer than this starts a category of a later stage instead. */
+const LONGEST_WAIT = 15;
 const LUNCH_FROM = 12 * 60;
 /** A category that starts after this may not run past LUNCH_LATEST_END. */
 const LUNCH_GUARD_FROM = 11 * 60;
@@ -103,7 +105,9 @@ export function labelRowWindow(row: Pick<EnrichedTimetableRow, "time_label">): {
   return { start: LUNCH_FROM, end: LUNCH_FROM + LUNCH_MINUTES };
 }
 
-function labelRowResume(cur: number, row: EnrichedTimetableRow): number {
+const LUNCH_ROW = { time_label: "12:00 - 13:00", label_text: "ISHOMA" };
+
+function labelRowResume(cur: number, row: Pick<EnrichedTimetableRow, "time_label">): number {
   const w = labelRowWindow(row);
   return cur <= w.start ? w.end : cur + (w.end - w.start);
 }
@@ -119,7 +123,10 @@ export function cellMinutes(cell: EnrichedTimetableCell | undefined | null): num
 export interface ColumnTimes {
   /** Start/end minutes per row index (only rows where this tatami has something). */
   slots: Record<number, { start: number; end: number }>;
+  /** When the tatami is free again, breaks included. */
   finish: number;
+  /** End of the last category or session, without a break or closing after it. */
+  lastEnd: number;
   matches: number;
   athletes: number;
 }
@@ -127,6 +134,7 @@ export interface ColumnTimes {
 export function computeColumnTimes(rows: EnrichedTimetableRow[], tatamiId: number, startMin: number): ColumnTimes {
   const slots: ColumnTimes["slots"] = {};
   let cur = startMin;
+  let lastEnd = startMin;
   let matches = 0;
   let athletes = 0;
   rows.forEach((row, rIdx) => {
@@ -139,6 +147,7 @@ export function computeColumnTimes(rows: EnrichedTimetableRow[], tatamiId: numbe
     if (!cell || dur === null) return;
     slots[rIdx] = { start: cur, end: cur + dur };
     cur += dur;
+    if (cell.nomor_tanding_id || !isBreakText(cell.custom_text)) lastEnd = cur;
     if (cell.nomor_tanding_id) {
       matches += cell.matches || 0;
       // a final on its own plays the winners of the two pools: no new athletes
@@ -149,7 +158,7 @@ export function computeColumnTimes(rows: EnrichedTimetableRow[], tatamiId: numbe
       matches += cell.matches || customTextMatches(cell.custom_text) || n;
     }
   });
-  return { slots, finish: cur, matches, athletes };
+  return { slots, finish: cur, lastEnd, matches, athletes };
 }
 
 // ---------------------------------------------------------------------------
@@ -158,8 +167,10 @@ export function computeColumnTimes(rows: EnrichedTimetableRow[], tatamiId: numbe
 
 function isDisjointSplitPair(a: EnrichedTimetableCell, b: EnrichedTimetableCell): boolean {
   if (a.nomor_tanding_id !== b.nomor_tanding_id) return false;
-  // Only top + bottom halves are truly disjoint; final overlaps with top/bottom, and two whole cells are duplicates.
-  return (a.part === "top" && b.part === "bottom") || (a.part === "bottom" && b.part === "top");
+  // The two halves are different athletes, also when one of them ends with the final (the usual
+  // split). A separate final overlaps with both halves; two finals or two whole cells are duplicates.
+  const parts = [a.part, b.part].sort().join("+");
+  return parts === "bottom+top" || parts === "bottom+top_final" || parts === "bottom_final+top";
 }
 
 /** Clashes between cells of one session (same row, different tatami). */
@@ -304,6 +315,15 @@ export const AUTO_SORT_MODES: { value: AutoSortMode; label: string }[] = [
   { value: "age_desc", label: "Per kelompok usia, tua → muda (Kata lalu Kumite)" },
 ];
 
+/**
+ * Individual and team event of one discipline, age and gender: mostly the same athletes, also when
+ * the names of the team members are not filled in yet.
+ */
+function lineUpOf(c: TimetableCategoryOption): { group: string; team: boolean } {
+  const t = categoryTuple(c);
+  return { group: [t.disc, t.age, t.gender, c.is_festival ? 1 : 0].join("|"), team: t.team === 1 };
+}
+
 /** Stage = the "wave" a category belongs to; a stage starts only after the previous one is fully placed. */
 function stageOf(t: ReturnType<typeof categoryTuple>, mode: AutoSortMode): number {
   if (mode === "age_asc") return t.age * 10 + t.disc;
@@ -331,7 +351,6 @@ export interface AutoScheduleOptions {
   includeLunch: boolean;
   /** Within a stage, start the longest categories first so tatamis finish closer together. */
   balanceFinish: boolean;
-  preventClashes: boolean;
   /** true: rebuild the whole day. false: keep the day and append categories not scheduled yet. */
   rebuildDay: boolean;
   isAgeGroupSelected: (c: TimetableCategoryOption) => boolean;
@@ -413,8 +432,15 @@ interface Candidate {
   rank: number;
   dur: number;
   athletes: string[];
+  group: string;
+  team: boolean;
 }
 
+/**
+ * Fills the tatamis one category at a time, always on the tatami that is free first. Athletes are
+ * never due on two tatamis at once, and a team event comes right after the individual events of the
+ * same athletes, on the same tatami. This is not an option: nobody wants a schedule that clashes.
+ */
 export function runAutoSchedule(input: AutoScheduleInput, opt: AutoScheduleOptions): AutoScheduleResult {
   const { tatamis, ntAthletes } = input;
   const tNum = (tid: number) => tatamis.find((t) => t.id === tid)?.tatami_number ?? 1;
@@ -446,6 +472,7 @@ export function runAutoSchedule(input: AutoScheduleInput, opt: AutoScheduleOptio
     rank,
     dur: c.est_duration_minutes > 0 ? c.est_duration_minutes : 15,
     athletes: ntAthletes[c.id] || [],
+    ...lineUpOf(c),
   }));
 
   // Per-tatami state; new cells are appended below the kept rows.
@@ -465,7 +492,22 @@ export function runAutoSchedule(input: AutoScheduleInput, opt: AutoScheduleOptio
   const clock: Record<number, number> = {};
   const matches: Record<number, number> = {};
   const lunchDone: Record<number, boolean> = {};
-  const intervals: { tid: number; start: number; end: number; athletes: Set<string> }[] = [];
+  type Busy = { athletes: Set<string>; group: string; team: boolean };
+  /**
+   * Lunch is one row for all tatamis, so everybody eats at the same time. Only a day that already
+   * has an ISHOMA cell on some tatami keeps separate ones.
+   */
+  const sharedLunch = !kept.some((r) => r.cells.some((c) => !c.nomor_tanding_id && isLunchText(c.custom_text)));
+  /** Where the afternoon starts in a tatami's column. */
+  const afternoon: Record<number, number> = {};
+  const intervals: (Busy & { tid: number; start: number; end: number })[] = [];
+  const categoryById = new Map(input.categories.map((c) => [c.id, c]));
+  const busyIn = (categoryId: number): Busy => {
+    const c = categoryById.get(categoryId);
+    return { athletes: new Set(ntAthletes[categoryId] || []), ...(c ? lineUpOf(c) : { group: "", team: false }) };
+  };
+  const sharesAthletes = (cand: Candidate, busy: Busy) =>
+    (cand.group === busy.group && cand.team !== busy.team) || cand.athletes.some((a) => busy.athletes.has(a));
 
   for (const tid of ids) {
     columns[tid] = [];
@@ -479,7 +521,7 @@ export function runAutoSchedule(input: AutoScheduleInput, opt: AutoScheduleOptio
     for (const [rIdx, t] of Object.entries(times.slots)) {
       const cell = kept[+rIdx].cells.find((c) => c.tatami_id === tid);
       if (cell?.nomor_tanding_id) {
-        intervals.push({ tid, start: t.start, end: t.end, athletes: new Set(ntAthletes[cell.nomor_tanding_id] || []) });
+        intervals.push({ tid, start: t.start, end: t.end, ...busyIn(cell.nomor_tanding_id) });
       }
     }
   }
@@ -512,6 +554,12 @@ export function runAutoSchedule(input: AutoScheduleInput, opt: AutoScheduleOptio
   }
 
   const pushLunch = (tid: number) => {
+    if (sharedLunch) {
+      afternoon[tid] = columns[tid].length;
+      clock[tid] = labelRowResume(clock[tid], LUNCH_ROW);
+      lunchDone[tid] = true;
+      return;
+    }
     push(tid, textCell(tid, tNum(tid), "ISHOMA"), LUNCH_MINUTES);
     lunchDone[tid] = true;
   };
@@ -519,7 +567,7 @@ export function runAutoSchedule(input: AutoScheduleInput, opt: AutoScheduleOptio
   const pushJeda = (tid: number, minutes: number) => {
     const col = columns[tid];
     const last = col[col.length - 1];
-    if (last && !last.nomor_tanding_id && isJedaText(last.custom_text)) {
+    if (last && col.length !== afternoon[tid] && !last.nomor_tanding_id && isJedaText(last.custom_text)) {
       const total = customTextMinutes(last.custom_text) + minutes;
       col[col.length - 1] = textCell(tid, tNum(tid), `JEDA ${total} MENIT`);
       clock[tid] += minutes;
@@ -528,37 +576,52 @@ export function runAutoSchedule(input: AutoScheduleInput, opt: AutoScheduleOptio
     }
   };
 
-  /** Athletes of the other tatamis' cells in session `rowIdx` (kept rows first, then new ones). */
-  const rowAthletes = (rowIdx: number, tid: number): Set<string> => {
-    const out = new Set<string>();
-    for (const other of ids) {
-      if (other === tid) continue;
-      const cell =
-        rowIdx < kept.length
-          ? kept[rowIdx].cells.find((c) => c.tatami_id === other)
-          : columns[other][rowIdx - kept.length];
-      if (cell?.nomor_tanding_id) (ntAthletes[cell.nomor_tanding_id] || []).forEach((a) => out.add(a));
-    }
-    return out;
+  /** The other tatamis' categories in the session that `tid` fills next. */
+  const sameSession = (tid: number): Busy[] => {
+    const part = (id: number) =>
+      afternoon[tid] === undefined
+        ? columns[id].slice(0, afternoon[id])
+        : afternoon[id] === undefined
+          ? []
+          : columns[id].slice(afternoon[id]);
+    const idx = part(tid).length;
+    return ids
+      .filter((other) => other !== tid)
+      .map((other) => part(other)[idx]?.nomor_tanding_id)
+      .filter((id): id is number => !!id)
+      .map(busyIn);
   };
 
   const timeClash = (cand: Candidate, tid: number, s: number, e: number) =>
-    intervals.some((iv) => iv.tid !== tid && s < iv.end && e > iv.start && cand.athletes.some((a) => iv.athletes.has(a)));
+    intervals.some((iv) => iv.tid !== tid && s < iv.end && e > iv.start && sharesAthletes(cand, iv));
 
   const place = (tid: number, cand: Candidate) => {
     const s = clock[tid];
     push(tid, categoryCell(tid, tNum(tid), cand.cat), cand.dur);
-    intervals.push({ tid, start: s, end: s + cand.dur, athletes: new Set(cand.athletes) });
+    intervals.push({ tid, start: s, end: s + cand.dur, ...busyIn(cand.cat.id) });
     matches[tid] += cand.cat.matches;
     pool = pool.filter((p) => p !== cand);
   };
+
+  /** The tatami a team event belongs to: where its last individual event ends. "wait" until all are placed. */
+  const tatamiFor = (cand: Candidate): number | "any" | "wait" => {
+    if (!cand.team) return "any";
+    if (pool.some((p) => !p.team && p.group === cand.group)) return "wait";
+    const before = intervals.filter((iv) => !iv.team && iv.group === cand.group);
+    return before.length > 0 ? before.reduce((a, b) => (b.end > a.end ? b : a)).tid : "any";
+  };
+
+  /** Would take athletes away from a team event of an earlier stage that has not started yet. */
+  const takesTeamAthletes = (cand: Candidate) =>
+    pool.some((p) => p.team && p.stage < cand.stage && p.athletes.some((a) => cand.athletes.includes(a)));
 
   let scheduled = 0;
   let forced = 0;
   let guard = 0;
 
   while (pool.length > 0 && guard++ < 20000) {
-    const tid = [...ids].sort(
+    const open = pool.map((cand) => ({ cand, at: tatamiFor(cand) })).filter((o) => o.at !== "wait");
+    const tid = ids.filter((id) => open.some((o) => o.at === "any" || o.at === id)).sort(
       (a, b) => clock[a] - clock[b] || (opt.balanceFinish ? matches[a] - matches[b] : 0) || tNum(a) - tNum(b)
     )[0];
     const s = clock[tid];
@@ -568,22 +631,31 @@ export function runAutoSchedule(input: AutoScheduleInput, opt: AutoScheduleOptio
       continue;
     }
 
-    const stage = Math.min(...pool.map((p) => p.stage));
-    const stageCands = pool
-      .filter((p) => p.stage === stage)
-      .sort((a, b) => (opt.balanceFinish ? b.dur - a.dur : 0) || a.rank - b.rank);
+    const fits = open.filter((o) => o.at === "any" || o.at === tid);
+    const free = fits.filter((o) => !takesTeamAthletes(o.cand));
+    const here = free.length > 0 ? free : fits;
+    const stage = Math.min(...here.map((o) => o.cand.stage));
+    const stageCands = here
+      .filter((o) => o.cand.stage === stage)
+      .sort(
+        (a, b) =>
+          Number(b.at === tid) - Number(a.at === tid) ||
+          (opt.balanceFinish ? b.cand.dur - a.cand.dur : 0) ||
+          a.cand.rank - b.cand.rank
+      )
+      .map((o) => o.cand);
 
     let chosen: Candidate | null = null;
     let lunchOnly: Candidate | null = null;
     let lunchBlocked = false; // some candidate is free of time clashes but would run into lunch
     let rowBlocked = false; // some candidate is free of time clashes but clashes within the session
-    const rowAths = opt.preventClashes ? rowAthletes(kept.length + columns[tid].length, tid) : null;
+    const beside = sameSession(tid);
 
     for (const cand of stageCands) {
       const e = s + cand.dur;
       const lunchBlock = !lunchDone[tid] && s >= LUNCH_GUARD_FROM && e > LUNCH_LATEST_END;
-      const tClash = opt.preventClashes && timeClash(cand, tid, s, e);
-      const rClash = !!rowAths && cand.athletes.some((a) => rowAths.has(a));
+      const tClash = timeClash(cand, tid, s, e);
+      const rClash = beside.some((busy) => sharesAthletes(cand, busy));
       if (!lunchBlock && !tClash && !rClash) {
         chosen = cand;
         break;
@@ -621,8 +693,25 @@ export function runAutoSchedule(input: AutoScheduleInput, opt: AutoScheduleOptio
     // Athletes are busy on another tatami: wait (visibly) until the next category there ends.
     const nextEnd = Math.min(...intervals.filter((iv) => iv.tid !== tid && iv.end > s).map((iv) => iv.end));
     if (Number.isFinite(nextEnd)) {
+      if (nextEnd - s > LONGEST_WAIT) {
+        const ahead = here
+          .map((o) => o.cand)
+          .filter((c) => c.stage !== stage)
+          .sort((a, b) => a.stage - b.stage || a.rank - b.rank)
+          .find(
+            (c) =>
+              (lunchDone[tid] || s < LUNCH_GUARD_FROM || s + c.dur <= LUNCH_LATEST_END) &&
+              !timeClash(c, tid, s, s + c.dur) &&
+              !beside.some((busy) => sharesAthletes(c, busy))
+          );
+        if (ahead) {
+          place(tid, ahead);
+          scheduled++;
+          continue;
+        }
+      }
       if (!lunchDone[tid] && nextEnd > LUNCH_FROM) {
-        if (s >= LUNCH_EARLIEST) {
+        if (sharedLunch || s >= LUNCH_EARLIEST) {
           pushLunch(tid);
           continue;
         }
@@ -639,26 +728,35 @@ export function runAutoSchedule(input: AutoScheduleInput, opt: AutoScheduleOptio
     forced++;
   }
 
-  // Assemble rows: kept rows untouched, then one row per new session index.
-  const newRowCount = Math.max(0, ...ids.map((tid) => columns[tid].length));
+  // Assemble rows: kept rows untouched, then one row per new session index, with lunch in between.
   const rows: EnrichedTimetableRow[] = [...kept];
-  for (let r = 0; r < newRowCount; r++) {
-    const cells = ids.map((tid) => columns[tid][r] ?? blankCell(tid, tNum(tid)));
-    rows.push({
-      id: 0,
-      day_id: input.dayId,
-      order: rows.length,
-      row_type: "slot",
-      time_label: "",
-      label_text: "",
-      cells,
-      conflicts: rowConflicts(cells, ntAthletes),
-    });
+  const addSessions = (parts: Record<number, EnrichedTimetableCell[]>) => {
+    const count = Math.max(0, ...ids.map((tid) => parts[tid].length));
+    for (let r = 0; r < count; r++) {
+      const cells = ids.map((tid) => parts[tid][r] ?? blankCell(tid, tNum(tid)));
+      rows.push({
+        id: 0,
+        day_id: input.dayId,
+        order: rows.length,
+        row_type: "slot",
+        time_label: "",
+        label_text: "",
+        cells,
+        conflicts: rowConflicts(cells, ntAthletes),
+      });
+    }
+  };
+  addSessions(Object.fromEntries(ids.map((tid) => [tid, columns[tid].slice(0, afternoon[tid])])));
+  if (Object.keys(afternoon).length > 0) {
+    rows.push({ id: 0, day_id: input.dayId, order: rows.length, row_type: "label", ...LUNCH_ROW, cells: [], conflicts: [] });
+    addSessions(
+      Object.fromEntries(ids.map((tid) => [tid, afternoon[tid] === undefined ? [] : columns[tid].slice(afternoon[tid])]))
+    );
   }
 
   const perTatami = ids.map((tid) => {
     const t = computeColumnTimes(rows, tid, opt.startMin);
-    return { tatamiId: tid, tatamiNumber: tNum(tid), matches: t.matches, finish: t.finish };
+    return { tatamiId: tid, tatamiNumber: tNum(tid), matches: t.matches, finish: t.lastEnd };
   });
 
   return {

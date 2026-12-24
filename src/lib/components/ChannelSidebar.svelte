@@ -12,6 +12,8 @@
     type DayFilterValue,
     type TatamiFilterValue,
   } from "$lib/baganFilter";
+  import { dayName } from "$lib/timetable_helpers";
+  import { glideMark } from "$lib/motion";
   import { hasModule } from "$lib/license.svelte";
   import BaganCompletionRing from "$lib/components/BaganCompletionRing.svelte";
 
@@ -168,8 +170,8 @@
     { type: "sync", id: "cloud-sync", name: "Sinkronisasi web", subtitle: "Live sync ke ambrilindo.com", icon: ICONS.cloud },
     { type: "master", id: "master-data", name: "Cadangan & Reset", subtitle: "Cadangan database dan reset data", icon: ICONS.database },
   ];
-  const TATAMI_ITEM: NavItem = { type: "tatami", id: "tatami-manager", name: "Tatami", subtitle: "Arena dan akses venue", icon: ICONS.tatami };
-  const JADWAL_ITEM: NavItem = { type: "timetable", id: "timetable-editor", name: "Jadwal", subtitle: "Jadwal pertandingan", icon: ICONS.calendar };
+  const TATAMI_ITEM: NavItem = { type: "tatami", id: "tatami-manager", name: "Tatami", subtitle: "", icon: ICONS.tatami };
+  const JADWAL_ITEM: NavItem = { type: "timetable", id: "timetable-editor", name: "Jadwal", subtitle: "", icon: ICONS.calendar };
 
   function selectNav(item: NavItem) {
     onSelectChannel({ type: item.type, id: item.id, name: item.name, subtitle: item.subtitle });
@@ -696,11 +698,12 @@
       type="button"
       onclick={() => selectNav(item)}
       aria-current={active ? "page" : undefined}
-      class="w-full h-8 flex items-center gap-2.5 px-2.5 rounded-lg text-[13px] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 {active ? 'bg-white/[0.08] text-white font-semibold' : 'text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-100'}"
+      class="relative isolate w-full h-8 flex items-center gap-2.5 px-2.5 rounded-lg text-[13px] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 {active ? 'text-white font-semibold' : 'text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-100'}"
     >
       {@render navIcon(item.icon)}
       <span class="flex-1 min-w-0 truncate text-left">{item.name}</span>
-      {#if badge}<span class="text-[11px] text-zinc-500 shrink-0">{badge}</span>{/if}
+      {#if badge}<span class="text-[11px] text-zinc-400 shrink-0">{badge}</span>{/if}
+      <span class="mark bg-white/[0.12]" use:glideMark={{ group: "channel", on: active }} aria-hidden="true"></span>
     </button>
   {/snippet}
 
@@ -937,12 +940,12 @@
                   <button
                     type="button"
                     onclick={() => (selectedDayId = d.dayId)}
-                    title={d.date ? `${d.label} (${d.date}${d.isToday ? ' · Hari ini' : ''})` : d.label}
+                    title={d.date ? `${dayName(d.label)} (${d.date}${d.isToday ? ' · Hari ini' : ''})` : dayName(d.label)}
                     class="px-1.5 py-0.5 rounded-md text-[10px] leading-tight transition cursor-pointer inline-flex items-center gap-1 {selectedDayId === d.dayId
                       ? 'bg-white text-black font-bold border border-transparent'
                       : 'bg-white/[0.04] text-zinc-400 hover:text-white hover:bg-white/[0.09] border border-white/[0.06]'}"
                   >
-                    <span>{d.label}</span>
+                    <span>{dayName(d.label)}</span>
                     {#if d.isToday}
                       <span
                         class="w-1.5 h-1.5 rounded-full {selectedDayId === d.dayId ? 'bg-emerald-600' : 'bg-emerald-400'}"

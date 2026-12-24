@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { invoke, isHostReachable, setConnectionConfig, venueFetch, withHostParam } from "$lib/api_client";
   import { venueFromAlamat } from "$lib/venue";
   import { formatTanggalIndonesia, loadCoverSettings } from "$lib/cover_settings";
@@ -48,6 +48,8 @@
   import BobDrawingModal from "$lib/components/BobDrawingModal.svelte";
   import VenueWebPortal from "$lib/components/VenueWebPortal.svelte";
   import LicensePanel from "$lib/components/LicensePanel.svelte";
+  import { morphPage, switchPages } from "$lib/motion";
+  import { startPunch } from "$lib/punch";
   import { lastHostEvent, readHostIp, readLastSession, saveLastSession } from "$lib/lastSession";
   import { hasModule, loadLicense, watchLicense, lockedMessage, openLicensePanel } from "$lib/license.svelte";
   import { guardedNavigate, leaveRequest, cancelLeave, saveAndLeave, discardAndLeave } from "$lib/unsavedGuard.svelte";
@@ -112,7 +114,6 @@
     type: "tatami",
     id: "tatami-manager",
     name: "Tatami",
-    subtitle: "Arena dan akses venue",
   };
 
   /** A bracket channel from another event must not stay open after switching. */
@@ -127,7 +128,6 @@
     type: "tatami",
     id: "tatami-manager",
     name: "Tatami",
-    subtitle: "Arena dan akses venue",
   });
 
   // Tournament Data State
@@ -269,8 +269,21 @@
     await enterWorkspace("solo");
   }
 
+  /** Named only while it moves: a named element changes how everything inside it is layered. */
+  let shellMoving = $state(false);
+  /** Landing <-> workspace: the pressed card grows into the workspace, and back. */
+  async function switchScreen(change: () => void) {
+    shellMoving = true;
+    document.documentElement.dataset.screen = appMode === "landing" ? "opening" : "closing";
+    await tick();
+    await morphPage(change, () => {
+      shellMoving = false;
+      delete document.documentElement.dataset.screen;
+    });
+  }
+
   async function enterWorkspace(mode: AppMode) {
-    appMode = mode;
+    await switchScreen(() => (appMode = mode));
     // Client mode reads the host's license; solo/host read this computer's.
     await loadLicense();
   }
@@ -363,14 +376,18 @@
   /** Back to the landing page. After a joined laptop, this laptop's own data is opened again. */
   async function returnToLanding() {
     const wasClient = appMode === "client";
-    appMode = "landing";
-    setConnectionConfig("solo", wasClient ? LOCAL_HOST_URL : undefined);
+    await switchScreen(() => {
+      appMode = "landing";
+      setConnectionConfig("solo", wasClient ? LOCAL_HOST_URL : undefined);
+      if (!wasClient) return;
+      isDbLoading = true;
+      hostUrl = LOCAL_HOST_URL;
+      databaseSummary = null;
+      selectedEventId = null;
+      tatamis = [];
+      bagans = [];
+    });
     if (!wasClient) return;
-    hostUrl = LOCAL_HOST_URL;
-    databaseSummary = null;
-    selectedEventId = null;
-    tatamis = [];
-    bagans = [];
     // The license shown was the main laptop's.
     await Promise.all([autoMountDefaultDb(), loadLicense()]);
   }
@@ -465,11 +482,14 @@
   // Increments on every selectEvent call so a slow response for an event the user
   // already left cannot overwrite the data of the event now on screen.
   let eventLoadSeq = 0;
+  /** Another event was chosen and its tatami and brackets are not here yet. */
+  let isEventLoading = $state(false);
 
   async function selectEvent(eventId: number) {
     const seq = ++eventLoadSeq;
     const eventChanged = selectedEventId !== eventId;
     selectedEventId = eventId;
+    if (eventChanged) isEventLoading = true;
     try {
       const [tatamiList, baganList] = await Promise.all([
         invoke<TatamiItem[]>("get_tatamis", { eventId }),
@@ -486,6 +506,7 @@
       bagans = withFestivalBagan([], eventId);
       showToast("Gagal memuat data event. Coba pilih event lagi.");
     }
+    isEventLoading = false;
     applyRoleForEvent(eventId, eventChanged);
     validateActiveChannel();
   }
@@ -506,6 +527,7 @@
       await selectEvent(next.id);
     } else {
       eventLoadSeq++;
+      isEventLoading = false;
       selectedEventId = null;
       tatamis = [];
       bagans = [];
@@ -563,7 +585,7 @@
         });
         newEv = res.event;
         const baganPart = res.bagans > 0 ? `, ${res.bagans} bagan` : "";
-        toastMessage = `Event demo "${newEv.nama_event}" dibuat (${res.categories} kategori, ${res.athletes} entri atlet${baganPart}).`;
+        toastMessage = `Event demo "${newEv.nama_event}" dibuat: ${res.people ?? res.athletes} atlet, ${res.categories} kategori${baganPart}.`;
       } else {
         newEv = await invoke<EventItem>("create_event", {
           namaEvent: nama,
@@ -602,6 +624,12 @@
   }
 
   /** Readable navbar/window titles for the fixed channels (other views still pass old slugs). */
+  /** From top to bottom in the sidebar: a page comes in from the side of its channel. */
+  const PAGE_ORDER: ActiveChannel["type"][] = [
+    "tatami", "timetable", "perguruan", "contingent", "nomor_tanding", "roster", "wasit",
+    "summary_bagan", "summary_juara", "cetak", "sync", "master", "bagan", "festival",
+  ];
+
   const CHANNEL_LABELS: Partial<Record<ActiveChannel["type"], string>> = {
     tatami: "Tatami",
     roster: "Atlet",
@@ -682,6 +710,8 @@
   );
 
   let isSessionLoaded = $state(false);
+
+  onMount(startPunch);
 
   onMount(async () => {
     isBrowserClient = typeof window !== "undefined" && !(window as any).__TAURI_INTERNALS__;
@@ -944,7 +974,7 @@
   <title>Ambrilindo — {activeChannel.name}</title>
 </svelte:head>
 
-<div class="app-shell h-dvh w-screen bg-[#0d0e12] text-zinc-200 flex overflow-hidden font-sans select-none">
+<div style:view-transition-name={shellMoving && appMode !== "landing" ? "tournament" : undefined} class="app-shell h-dvh w-screen bg-[#0d0e12] text-zinc-200 flex overflow-hidden font-sans select-none">
   {#if isBrowserClient}
     <!-- Dedicated Web Browser Venue Mobile & Tablet Portal (auth.html inspired) -->
     <VenueWebPortal />
@@ -1016,131 +1046,137 @@
       />
 
       <!-- Main Workspace Views -->
-      <main class="main-content flex-1 overflow-hidden relative bg-[#14161b]">
-        {#if activeChannel.type === "tatami"}
-          <!-- Tatami CRUD Manager View -->
-          <TatamiManagerView
-            eventId={selectedEventId || 1}
-            {tatamis}
-            hostAddress={appMode === "host" ? (networkInfo?.server_url || "http://127.0.0.1:8000") : hostUrl}
-            onRefreshTatamis={() => selectedEventId && selectEvent(selectedEventId)}
-            onShowToast={showToast}
-          />
-        {:else if activeChannel.type === "bagan"}
-          <!-- Visual Bracket Tree View -->
-          <BaganView
-            baganId={typeof activeChannel.id === "number" ? activeChannel.id : (bagans[0]?.id || 1)}
-            baganName={activeChannel.name}
-            baganInfo={bagans.find((b) => b.id === (typeof activeChannel.id === "number" ? activeChannel.id : (bagans[0]?.id || 1)))}
-            allBagans={bagans}
-            eventName={activeEvent?.nama_event || ""}
-            {eventVenue}
-            {eventDate}
-            hostUrl={hostUrl}
-            {tatamis}
-            {activeRole}
-            onBaganUpdated={() => selectedEventId && selectEvent(selectedEventId)}
-            onSelectBagan={(id, name) => openBaganById(id, name)}
-            onShowToast={showToast}
-          />
-        {:else if activeChannel.type === "sync"}
-          <!-- Web Sync Monitor View -->
-          <SyncMonitorView
-            eventId={selectedEventId || 1}
-            {activeEvent}
-            onShowToast={showToast}
-          />
-        {:else if activeChannel.type === "contingent"}
-          <!-- Contingents & Utusan Management View -->
-          <ContingentManagerView
-            eventId={selectedEventId || 1}
-            eventName={activeEvent?.nama_event || ""}
-            hostAddress={hostUrl}
-            onNavigate={(channel) => handleSelectChannel(channel)}
-            onShowToast={showToast}
-          />
-        {:else if activeChannel.type === "perguruan"}
-          <!-- Perguruan Karate Management View -->
-          <PerguruanManagerView
-            eventId={selectedEventId || 1}
-            eventName={activeEvent?.nama_event || ""}
-            hostAddress={hostUrl}
-            onNavigate={(channel) => handleSelectChannel(channel)}
-            onShowToast={showToast}
-          />
-        {:else if activeChannel.type === "roster"}
-          <!-- Athletes Roster View -->
-          <RosterView
-            viewType="roster"
-            eventId={selectedEventId || 1}
-            hostAddress={hostUrl}
-            onShowToast={showToast}
-            initialUtusanId={activeChannel.filter?.utusanId}
-            initialPerguruanId={activeChannel.filter?.perguruanId}
-            initialCategoryId={activeChannel.filter?.categoryId}
-          />
-        {:else if activeChannel.type === "master"}
-          <!-- Tournament Data Master & Reset Control View -->
-          <DataMasterView
-            eventId={selectedEventId || 1}
-            eventName={activeEvent?.nama_event || ""}
-            onRefreshEvent={() => selectedEventId && selectEvent(selectedEventId)}
-            onEventDeleted={handleEventDeleted}
-            onNavigate={(channel) => handleSelectChannel(channel)}
-            onShowToast={showToast}
-          />
-        {:else if activeChannel.type === "summary_juara"}
-          <!-- Summary Juara Standings & Medalist View -->
-          <SummaryJuaraView
-            eventId={selectedEventId || 1}
-            eventName={activeEvent?.nama_event || ""}
-            hostAddress={hostUrl}
-          />
-        {:else if activeChannel.type === "summary_bagan"}
-          <!-- Summary Bagan (Daftar Juara Seluruh Bagan) -->
-          <SummaryBaganView
-            eventId={selectedEventId || 1}
-            eventName={activeEvent?.nama_event || ""}
-            hostAddress={hostUrl}
-            onOpenBobModal={() => openDrawing("bob")}
-          />
-        {:else if activeChannel.type === "nomor_tanding"}
-          <!-- Nomor Tanding (Competition Categories & Division Management) -->
-          <NomorTandingView
-            eventId={selectedEventId || 1}
-            eventName={activeEvent?.nama_event || ""}
-            hostAddress={hostUrl}
-            onNavigate={(channel) => handleSelectChannel(channel)}
-            onOpenDrawingModal={() => openDrawing("bagan")}
-            onOpenDrawingFestivalModal={() => openDrawing("festival")}
-            onShowToast={showToast}
-          />
-        {:else if activeChannel.type === "timetable"}
-          <!-- Timetable Editor View -->
-          <TimetableEditorView
-            eventId={selectedEventId || 1}
-            eventName={activeEvent?.nama_event || ""}
-            hostAddress={hostUrl}
-            onShowToast={showToast}
-            onOpenCategoryBagan={openCategoryBagan}
-          />
-        {:else if activeChannel.type === "festival"}
-          <!-- Festival Roster Maker View -->
-          <FestivalRosterView
-            eventId={selectedEventId || 1}
-            onShowToast={showToast}
-          />
-        {:else if activeChannel.type === "wasit"}
-          <!-- Referee database (assignment happens in the Tatami Manager) -->
-          <WasitManagerView eventId={selectedEventId || 1} onShowToast={showToast} />
-        {:else if activeChannel.type === "cetak"}
-          <PrintCenterView
-            eventId={selectedEventId || 1}
-            eventName={activeEvent?.nama_event || ""}
-            hostAddress={hostUrl}
-            onShowToast={showToast}
-          />
-        {/if}
+      <main use:switchPages={PAGE_ORDER.indexOf(activeChannel.type)} class="main-content flex-1 overflow-hidden relative bg-[#14161b]">
+        {#key activeChannel.type}
+          <div class="page h-full">
+            {#if activeChannel.type === "tatami"}
+              <!-- Tatami CRUD Manager View -->
+              <TatamiManagerView
+                eventId={selectedEventId || 1}
+                {tatamis}
+                isLoading={isEventLoading}
+                hostAddress={appMode === "host" ? (networkInfo?.server_url || "http://127.0.0.1:8000") : hostUrl}
+                onRefreshTatamis={() => selectedEventId && selectEvent(selectedEventId)}
+                onShowToast={showToast}
+              />
+            {:else if activeChannel.type === "bagan"}
+              <!-- Visual Bracket Tree View -->
+              <BaganView
+                baganId={typeof activeChannel.id === "number" ? activeChannel.id : (bagans[0]?.id || 1)}
+                baganName={activeChannel.name}
+                baganInfo={bagans.find((b) => b.id === (typeof activeChannel.id === "number" ? activeChannel.id : (bagans[0]?.id || 1)))}
+                allBagans={bagans}
+                eventName={activeEvent?.nama_event || ""}
+                {eventVenue}
+                {eventDate}
+                hostUrl={hostUrl}
+                {tatamis}
+                {activeRole}
+                onBaganUpdated={() => selectedEventId && selectEvent(selectedEventId)}
+                onSelectBagan={(id, name) => openBaganById(id, name)}
+                onShowToast={showToast}
+              />
+            {:else if activeChannel.type === "sync"}
+              <!-- Web Sync Monitor View -->
+              <SyncMonitorView
+                eventId={selectedEventId || 1}
+                {activeEvent}
+                onShowToast={showToast}
+              />
+            {:else if activeChannel.type === "contingent"}
+              <!-- Contingents & Utusan Management View -->
+              <ContingentManagerView
+                eventId={selectedEventId || 1}
+                eventName={activeEvent?.nama_event || ""}
+                hostAddress={hostUrl}
+                onNavigate={(channel) => handleSelectChannel(channel)}
+                onShowToast={showToast}
+              />
+            {:else if activeChannel.type === "perguruan"}
+              <!-- Perguruan Karate Management View -->
+              <PerguruanManagerView
+                eventId={selectedEventId || 1}
+                eventName={activeEvent?.nama_event || ""}
+                hostAddress={hostUrl}
+                onNavigate={(channel) => handleSelectChannel(channel)}
+                onShowToast={showToast}
+              />
+            {:else if activeChannel.type === "roster"}
+              <!-- Athletes Roster View -->
+              <RosterView
+                viewType="roster"
+                eventId={selectedEventId || 1}
+                hostAddress={hostUrl}
+                onShowToast={showToast}
+                initialUtusanId={activeChannel.filter?.utusanId}
+                initialPerguruanId={activeChannel.filter?.perguruanId}
+                initialCategoryId={activeChannel.filter?.categoryId}
+              />
+            {:else if activeChannel.type === "master"}
+              <!-- Tournament Data Master & Reset Control View -->
+              <DataMasterView
+                eventId={selectedEventId || 1}
+                eventName={activeEvent?.nama_event || ""}
+                onRefreshEvent={() => selectedEventId && selectEvent(selectedEventId)}
+                onEventDeleted={handleEventDeleted}
+                onNavigate={(channel) => handleSelectChannel(channel)}
+                onShowToast={showToast}
+              />
+            {:else if activeChannel.type === "summary_juara"}
+              <!-- Summary Juara Standings & Medalist View -->
+              <SummaryJuaraView
+                eventId={selectedEventId || 1}
+                eventName={activeEvent?.nama_event || ""}
+                hostAddress={hostUrl}
+              />
+            {:else if activeChannel.type === "summary_bagan"}
+              <!-- Summary Bagan (Daftar Juara Seluruh Bagan) -->
+              <SummaryBaganView
+                eventId={selectedEventId || 1}
+                eventName={activeEvent?.nama_event || ""}
+                hostAddress={hostUrl}
+                onOpenBobModal={() => openDrawing("bob")}
+              />
+            {:else if activeChannel.type === "nomor_tanding"}
+              <!-- Nomor Tanding (Competition Categories & Division Management) -->
+              <NomorTandingView
+                eventId={selectedEventId || 1}
+                eventName={activeEvent?.nama_event || ""}
+                hostAddress={hostUrl}
+                onNavigate={(channel) => handleSelectChannel(channel)}
+                onOpenDrawingModal={() => openDrawing("bagan")}
+                onOpenDrawingFestivalModal={() => openDrawing("festival")}
+                onShowToast={showToast}
+              />
+            {:else if activeChannel.type === "timetable"}
+              <!-- Timetable Editor View -->
+              <TimetableEditorView
+                eventId={selectedEventId || 1}
+                expectedTatamis={tatamis.length}
+                eventName={activeEvent?.nama_event || ""}
+                hostAddress={hostUrl}
+                onShowToast={showToast}
+                onOpenCategoryBagan={openCategoryBagan}
+              />
+            {:else if activeChannel.type === "festival"}
+              <!-- Festival Roster Maker View -->
+              <FestivalRosterView
+                eventId={selectedEventId || 1}
+                onShowToast={showToast}
+              />
+            {:else if activeChannel.type === "wasit"}
+              <!-- Referee database (assignment happens in the Tatami Manager) -->
+              <WasitManagerView eventId={selectedEventId || 1} onShowToast={showToast} />
+            {:else if activeChannel.type === "cetak"}
+              <PrintCenterView
+                eventId={selectedEventId || 1}
+                eventName={activeEvent?.nama_event || ""}
+                hostAddress={hostUrl}
+                onShowToast={showToast}
+              />
+            {/if}
+          </div>
+        {/key}
       </main>
     </div>
   {/if}
@@ -1282,7 +1318,7 @@
 
   <!-- Toast Notification Overlay -->
   {#if toastMessage}
-    <div class="fixed bottom-6 right-6 z-50 bg-[#181a20] border border-white/[0.12] text-white font-medium text-xs px-4 py-3 rounded-xl shadow-2xl flex items-center space-x-2 animate-in slide-in-from-bottom duration-200">
+    <div class="fixed {activeChannel?.type === 'timetable' ? 'bottom-24' : 'bottom-6'} right-6 z-50 bg-[#181a20] border border-white/[0.12] text-white font-medium text-xs px-4 py-3 rounded-xl shadow-2xl flex items-center space-x-2 animate-in slide-in-from-bottom duration-200">
       <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
       <span>{toastMessage}</span>
     </div>

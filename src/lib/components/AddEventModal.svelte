@@ -1,8 +1,15 @@
 <script lang="ts">
+  import { slide } from "svelte/transition";
+  import { dim, glideHeight, growIn, growOut, isCalm, retype, swapIn, swapOut } from "$lib/motion";
   import type { DemoEventPreset } from "$lib/types";
 
   const DEFAULT_DEMO_NAME = "KEJUARAAN KARATE DEMO AMBRILINDO 2026";
   const TATAMI_PRESETS = [0, 1, 2, 3, 4, 6, 8];
+  const PRESETS: { id: DemoEventPreset; title: string; has: string[] }[] = [
+    { id: "ready", title: "Siap pakai", has: ["Atlet", "Bagan", "Jadwal", "Hasil"] },
+    { id: "raw", title: "Belum drawing", has: ["Atlet"] },
+  ];
+  const PARTS = ["Atlet", "Bagan", "Jadwal", "Hasil"];
 
   interface Props {
     isSubmitting: boolean;
@@ -22,6 +29,8 @@
   let namaEvent = $state("");
   let kodeEvent = $state("");
   let errorMessage = $state("");
+  let nameField = $state<HTMLInputElement | null>(null);
+  let codeField = $state<HTMLInputElement | null>(null);
 
   function focusOnMount(node: HTMLInputElement) {
     node.focus();
@@ -38,6 +47,10 @@
     } else if (namaEvent.trim() === DEFAULT_DEMO_NAME) {
       namaEvent = "";
     }
+    // Only fields whose text (or example) changed with the tab.
+    const from = next === "demo" ? 1 : -1;
+    if (!namaEvent || namaEvent === DEFAULT_DEMO_NAME) retype(nameField, from);
+    if (!kodeEvent) retype(codeField, from);
   }
 
   async function handleSubmit() {
@@ -77,17 +90,17 @@
 <svelte:window onkeydown={handleKeydown} />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div
+<div in:dim|global out:dim|global
   class="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 select-none font-sans"
   onmousedown={(e) => {
     if (e.target === e.currentTarget && !isSubmitting) onClose();
   }}
 >
-  <div
+  <div in:growIn|global out:growOut|global
     role="dialog"
     aria-modal="true"
     aria-labelledby="add-event-modal-title"
-    class="bg-[#181a20] border border-white/[0.12] rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-5 animate-in zoom-in-95 duration-150"
+    class="grows bg-[#181a20] border border-white/[0.12] rounded-2xl max-w-lg w-full max-h-full overflow-y-auto p-6 shadow-2xl space-y-5"
   >
     <!-- Header -->
     <div class="flex items-center justify-between border-b border-white/[0.08] pb-3">
@@ -97,13 +110,13 @@
             <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
           </svg>
         </div>
-        <h3 id="add-event-modal-title" class="text-sm font-bold text-white uppercase tracking-wider">TAMBAH EVENT BARU</h3>
+        <h3 id="add-event-modal-title" class="text-lg font-black text-white tracking-tight">Tambah event baru</h3>
       </div>
       <button
         type="button"
         onclick={onClose}
         disabled={isSubmitting}
-        class="w-7 h-7 rounded-lg text-zinc-500 hover:text-white hover:bg-white/[0.06] transition flex items-center justify-center disabled:opacity-40 cursor-pointer"
+        class="w-11 h-11 -my-2 -mr-2 rounded-xl text-zinc-400 hover:text-white hover:bg-white/[0.06] transition flex items-center justify-center disabled:opacity-40 cursor-pointer"
         aria-label="Tutup"
       >
         <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -113,14 +126,15 @@
     </div>
 
     <!-- Mode Switcher -->
-    <div class="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#111215] border border-white/[0.08]">
+    <div class="relative grid grid-cols-2 p-1 rounded-xl bg-[#111215] border border-white/[0.08]">
+      <span class="glide {mode}" aria-hidden="true"></span>
       <button
         type="button"
         disabled={isSubmitting}
         onclick={() => switchMode("empty")}
-        class="py-2 rounded-lg text-xs font-bold transition cursor-pointer {mode === 'empty'
-          ? 'bg-white text-black shadow'
-          : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'}"
+        class="relative h-11 rounded-lg text-sm font-bold transition cursor-pointer {mode === 'empty'
+          ? 'text-black'
+          : 'text-zinc-400 hover:text-white'}"
       >
         Event Kosong
       </button>
@@ -128,9 +142,9 @@
         type="button"
         disabled={isSubmitting}
         onclick={() => switchMode("demo")}
-        class="py-2 rounded-lg text-xs font-bold transition cursor-pointer {mode === 'demo'
-          ? 'bg-white text-black shadow'
-          : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'}"
+        class="relative h-11 rounded-lg text-sm font-bold transition cursor-pointer {mode === 'demo'
+          ? 'text-black'
+          : 'text-zinc-400 hover:text-white'}"
       >
         Event Demo
       </button>
@@ -138,7 +152,7 @@
 
     <!-- Error Banner -->
     {#if errorMessage}
-      <div role="alert" class="p-3 bg-rose-500/10 border border-rose-500/25 text-rose-300 text-xs rounded-xl leading-relaxed select-text">
+      <div transition:slide={{ duration: isCalm() ? 0 : 220 }} role="alert" class="p-3 bg-rose-500/10 border border-rose-500/25 text-rose-300 text-sm rounded-xl leading-relaxed select-text">
         {errorMessage}
       </div>
     {/if}
@@ -146,105 +160,95 @@
     <!-- Form Fields -->
     <form onsubmit={(e) => { e.preventDefault(); handleSubmit(); }} class="space-y-4">
       <div class="space-y-1.5">
-        <label for="event-name-input" class="text-xs font-bold text-zinc-300 block">
+        <label for="event-name-input" class="text-sm font-bold text-zinc-300 block">
           Nama Event / Kejuaraan <span class="text-rose-400">*</span>
         </label>
         <input
           use:focusOnMount
+          bind:this={nameField}
           id="event-name-input"
           type="text"
           bind:value={namaEvent}
           oninput={() => (errorMessage = "")}
-          placeholder={mode === "demo" ? DEFAULT_DEMO_NAME : "Contoh: KEJUARAAN KARATE AMBRILINDO OPEN 2026"}
-          class="w-full bg-[#111215] border border-white/[0.1] text-white text-xs px-3.5 py-2.5 rounded-xl outline-none focus:border-white transition select-text"
+          placeholder={mode === "demo" ? DEFAULT_DEMO_NAME : "Contoh: AMBRILINDO OPEN 2026"}
+          class="w-full bg-[#111215] border border-white/[0.1] text-white text-sm px-3.5 h-11 rounded-xl outline-none focus:border-white transition select-text"
           required
         />
       </div>
 
       <div class="space-y-1.5">
-        <label for="event-code-input" class="text-xs font-bold text-zinc-300 block">
+        <label for="event-code-input" class="text-sm font-bold text-zinc-300 block">
           Kode Event (Opsional)
         </label>
         <input
           id="event-code-input"
+          bind:this={codeField}
           type="text"
           bind:value={kodeEvent}
           oninput={() => (errorMessage = "")}
-          placeholder={mode === "demo" ? "Kosongkan untuk auto-generate DEMO-..." : "Contoh: EV-AMB2026 (kosongkan untuk auto-generate)"}
-          class="w-full bg-[#111215] border border-white/[0.1] text-white font-mono text-xs px-3.5 py-2.5 rounded-xl outline-none focus:border-white transition uppercase select-text"
+          placeholder={mode === "demo" ? "Dibuat otomatis: DEMO-…" : "Dibuat otomatis kalau dikosongkan"}
+          class="w-full bg-[#111215] border border-white/[0.1] text-white text-sm px-3.5 h-11 rounded-xl outline-none focus:border-white transition uppercase placeholder:normal-case select-text"
         />
       </div>
 
-      {#if mode === "empty"}
-        <div class="space-y-1.5">
-          <span class="text-xs font-bold text-zinc-300 block">Jumlah Tatami Awal</span>
-          <div class="grid grid-cols-7 gap-1.5" role="radiogroup" aria-label="Jumlah tatami awal">
-            {#each TATAMI_PRESETS as count (count)}
-              {@const selected = initialTatamis === count}
-              <button
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                disabled={isSubmitting}
-                onclick={() => (initialTatamis = count)}
-                class="h-8 rounded-lg font-mono text-xs font-bold transition cursor-pointer disabled:opacity-40 {selected
-                  ? 'bg-white text-black shadow'
-                  : 'bg-[#111215] text-zinc-300 border border-white/[0.08] hover:border-white/25 hover:text-white'}"
-              >
-                {count}
-              </button>
-            {/each}
+      <div class="swap" use:glideHeight={mode}>
+        {#if mode === "empty"}
+          <div in:swapIn={{ from: -1 }} out:swapOut={{ to: -1 }} class="space-y-2">
+            <span class="text-sm font-bold text-zinc-300 block">Jumlah tatami</span>
+            <div class="relative grid grid-cols-7 gap-2" role="radiogroup" aria-label="Jumlah tatami">
+              <span class="chosen tatami" style:--at={TATAMI_PRESETS.indexOf(initialTatamis)} aria-hidden="true"></span>
+              {#each TATAMI_PRESETS as count (count)}
+                {@const selected = initialTatamis === count}
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  disabled={isSubmitting}
+                  onclick={() => (initialTatamis = count)}
+                  class="relative h-11 rounded-xl text-base font-bold tabular-nums border transition cursor-pointer disabled:opacity-40 {selected
+                    ? 'text-black border-transparent'
+                    : 'text-zinc-300 border-white/[0.1] hover:border-white/40 hover:text-white'}"
+                >
+                  {count}
+                </button>
+              {/each}
+            </div>
           </div>
-          <p class="text-[11px] text-zinc-500">
-            {#if initialTatamis > 0}
-              Otomatis membuat Tatami 1{initialTatamis > 1 ? `–${initialTatamis}` : ""} saat event dibuat.
-            {:else}
-              Tanpa tatami awal (bisa ditambahkan nanti di menu Tatami).
-            {/if}
-          </p>
-        </div>
-      {/if}
+        {/if}
 
-      {#if mode === "demo"}
-        <div class="space-y-2 pt-1">
-          <span class="text-xs font-bold text-zinc-300 block">Preset Data Demo</span>
-
-          <button
-            type="button"
-            disabled={isSubmitting}
-            onclick={() => (preset = "ready")}
-            class="w-full text-left p-3 rounded-xl border transition cursor-pointer {preset === 'ready'
-              ? 'bg-white/[0.06] border-white/40 text-white'
-              : 'bg-[#111215] border-white/[0.08] text-zinc-300 hover:border-white/20'}"
-          >
-            <div class="flex items-center justify-between">
-              <span class="text-xs font-bold">Siap Pakai (Lengkap)</span>
-              <span class="text-[10px] font-mono px-1.5 py-0.5 rounded {preset === 'ready' ? 'bg-white text-black font-bold' : 'bg-white/[0.06] text-zinc-400'}">
-                Rekomendasi
-              </span>
+        {#if mode === "demo"}
+          <div in:swapIn={{ from: 1 }} out:swapOut={{ to: 1 }} class="space-y-2">
+            <span class="text-sm font-bold text-zinc-300 block">Isi contoh</span>
+            <div class="relative grid auto-rows-fr gap-2" role="radiogroup" aria-label="Isi contoh">
+              <span class="chosen preset" style:--at={PRESETS.findIndex((p) => p.id === preset)} aria-hidden="true"></span>
+              {#each PRESETS as p (p.id)}
+                {@const selected = preset === p.id}
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  aria-label="{p.title}: {p.has.join(', ')}"
+                  disabled={isSubmitting}
+                  onclick={() => (preset = p.id)}
+                  class="relative w-full text-left px-4 py-3 rounded-xl border border-white/[0.1] hover:border-white/40 transition cursor-pointer space-y-2 {selected ? 'text-white' : 'text-zinc-300'}"
+                >
+                  <span class="block text-base font-bold">{p.title}</span>
+                  <span class="flex gap-1.5">
+                    {#each PARTS as part (part)}
+                      <span class="h-7 px-2.5 rounded-lg text-sm font-semibold flex items-center gap-1.5 {p.has.includes(part) ? 'bg-emerald-500/15 text-emerald-300' : 'text-zinc-500 line-through'}">
+                        {#if p.has.includes(part)}
+                          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
+                        {/if}
+                        {part}
+                      </span>
+                    {/each}
+                  </span>
+                </button>
+              {/each}
             </div>
-            <p class="text-[11px] text-zinc-400 mt-1 leading-relaxed">
-              25 perguruan &amp; logo WebP, 26 kontingen, 4 tatami, 28 wasit, kop surat, bagan (Single, 2/4 Pool, Round Robin, Beregu, Repechage, BOB, Festival 1–5 grup), contoh hasil selesai, jadwal 2 hari, serta kategori belum drawing untuk uji undian &amp; auto-mix.
-            </p>
-          </button>
-
-          <button
-            type="button"
-            disabled={isSubmitting}
-            onclick={() => (preset = "raw")}
-            class="w-full text-left p-3 rounded-xl border transition cursor-pointer {preset === 'raw'
-              ? 'bg-white/[0.06] border-white/40 text-white'
-              : 'bg-[#111215] border-white/[0.08] text-zinc-300 hover:border-white/20'}"
-          >
-            <div class="flex items-center justify-between">
-              <span class="text-xs font-bold">Data Mentah (Belum Drawing)</span>
-            </div>
-            <p class="text-[11px] text-zinc-400 mt-1 leading-relaxed">
-              Seluruh kategori, atlet, beregu, kontingen ber-logo perguruan, 4 tatami, wasit, dan kop surat — tanpa bagan dan jadwal.
-            </p>
-          </button>
-        </div>
-      {/if}
+          </div>
+        {/if}
+      </div>
 
       <!-- Action Buttons -->
       <div class="flex items-center justify-end space-x-2 pt-3 border-t border-white/[0.08]">
@@ -252,22 +256,92 @@
           type="button"
           onclick={onClose}
           disabled={isSubmitting}
-          class="h-9 px-4 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-300 border border-white/[0.1] font-semibold text-xs rounded-xl transition cursor-pointer disabled:opacity-40"
+          class="h-11 px-5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-300 border border-white/[0.1] font-semibold text-sm rounded-xl transition cursor-pointer disabled:opacity-40"
         >
           Batal
         </button>
         <button
           type="submit"
           disabled={isSubmitting}
-          class="h-9 px-5 bg-white hover:bg-zinc-200 text-black font-bold text-xs rounded-xl shadow-md transition active:scale-[0.98] disabled:opacity-50 flex items-center space-x-1.5 cursor-pointer"
+          class="{isSubmitting ? 'working' : ''} h-11 px-5 bg-white hover:bg-zinc-200 text-black font-bold text-sm rounded-xl shadow-md transition flex items-center cursor-pointer"
         >
           {#if isSubmitting}
             <span>{mode === "demo" ? "Membuat Event Demo..." : "Menyimpan..."}</span>
           {:else}
-            <span>{mode === "demo" ? "Buat Event Demo" : "Buat Event"}</span>
+            Buat Event<span class="extra" class:open={mode === "demo"} aria-hidden={mode !== "demo"}><span>&nbsp;Demo</span></span>
           {/if}
         </button>
       </div>
     </form>
   </div>
 </div>
+
+<style>
+  /* The white pill glides to the chosen tab: the leading edge first, the trailing edge after it. */
+  .glide {
+    position: absolute;
+    top: 4px;
+    bottom: 4px;
+    left: 4px;
+    right: 50%;
+    border-radius: 0.5rem;
+    background: #fff;
+    transition:
+      left 180ms cubic-bezier(0.22, 1, 0.36, 1),
+      right 340ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .glide.demo {
+    left: 50%;
+    right: 4px;
+    transition:
+      left 340ms cubic-bezier(0.22, 1, 0.36, 1),
+      right 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  /* The chosen option: one white mark that moves, instead of one going out and another on. */
+  .chosen {
+    position: absolute;
+    border-radius: 0.75rem;
+    transition: transform 300ms cubic-bezier(0.3, 1.4, 0.5, 1);
+  }
+  .chosen.tatami {
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: calc((100% - 6 * 0.5rem) / 7);
+    background: #fff;
+    transform: translateX(calc(var(--at) * (100% + 0.5rem)));
+  }
+  .chosen.preset {
+    left: 0;
+    right: 0;
+    top: 0;
+    height: calc((100% - 0.5rem) / 2);
+    background: rgb(255 255 255 / 0.08);
+    box-shadow: inset 0 0 0 2px #fff;
+    transform: translateY(calc(var(--at) * (100% + 0.5rem)));
+  }
+  /* "Demo" slides out of the button, which widens with it. */
+  .extra {
+    display: inline-grid;
+    grid-template-columns: 0fr;
+    opacity: 0;
+    transition:
+      grid-template-columns 300ms cubic-bezier(0.3, 1.3, 0.5, 1),
+      opacity 200ms;
+  }
+  .extra.open {
+    grid-template-columns: 1fr;
+    opacity: 1;
+  }
+  .extra > span {
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .chosen,
+    .extra,
+    .glide {
+      transition: none !important;
+    }
+  }
+</style>

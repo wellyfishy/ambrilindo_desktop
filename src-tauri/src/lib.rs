@@ -26,7 +26,7 @@ use tauri::{Emitter, Listener, Manager};
 
 use audio::{AudioService, SoundType};
 use db::DatabaseManager;
-use models::{
+use models::{EventOverview, 
     AthleteMutationInput, Atlet, Bagan, BaganPodium, DrawingCategoryInfo, DrawingSummary, EnrichedAtlet,
     EnrichedDetailBagan, EnrichedPerguruan, EnrichedUtusan, Event, NomorTanding, Perguruan, SaveMatchInput, SummaryBaganResult, SummaryJuaraResult, Tatami,
     UpdateMatchAthletesInput, Utusan,
@@ -438,6 +438,15 @@ async fn create_event(
 ) -> Result<Event, String> {
     let db = state.db_snapshot().await;
     db.create_event(&nama_event, kode_event).await
+}
+
+#[tauri::command]
+async fn get_event_overviews(
+    event_id: Option<i64>,
+    state: tauri::State<'_, DesktopState>,
+) -> Result<Vec<EventOverview>, String> {
+    let db = state.db_snapshot().await;
+    db.get_event_overviews(event_id).await
 }
 
 #[tauri::command]
@@ -2896,6 +2905,7 @@ pub fn run() {
             backup_database,
             backup_database_to_file,
             get_events,
+            get_event_overviews,
             create_event,
             create_demo_event,
             get_tatamis,

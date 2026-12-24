@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dim, growIn, growOut } from "$lib/motion";
   import { invoke, isClientMode } from "$lib/api_client";
   import {
     license,
@@ -111,12 +112,12 @@
 />
 
 {#if license.panelOpen}
-  <div
+  <div in:dim|global out:dim|global
     class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs"
     role="presentation"
     onclick={(e) => e.target === e.currentTarget && close()}
   >
-    <div class="w-full max-w-lg bg-[#181a20] border border-white/10 rounded-2xl p-6 shadow-2xl text-zinc-200 font-sans" role="dialog" aria-modal="true" aria-labelledby="license-title">
+    <div in:growIn|global out:growOut|global class="grows w-full max-w-lg bg-[#181a20] border border-white/10 rounded-2xl p-6 shadow-2xl text-zinc-200 font-sans" role="dialog" aria-modal="true" aria-labelledby="license-title">
       <div class="flex items-center justify-between mb-5">
         <div class="flex items-center gap-2">
           <h2 id="license-title" class="text-xl font-black text-white tracking-tight uppercase">Lisensi</h2>

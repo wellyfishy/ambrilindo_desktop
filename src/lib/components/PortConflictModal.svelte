@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dim, growIn, growOut } from "$lib/motion";
   interface Props {
     /** Ambrilindo itself already runs on this laptop (instead of some other program). */
     alreadyOpen: boolean;
@@ -20,8 +21,8 @@
 
 <svelte:window onkeydown={(e) => { if (e.key === "Escape" && !isRetrying) onClose(); }} />
 
-<div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs select-none font-sans">
-  <div class="w-full max-w-lg bg-[#181a20] border border-white/10 rounded-2xl p-6 shadow-2xl" role="alertdialog" aria-modal="true" aria-labelledby="port-title" aria-describedby="port-steps">
+<div in:dim|global out:dim|global class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs select-none font-sans">
+  <div in:growIn|global out:growOut|global class="grows w-full max-w-lg bg-[#181a20] border border-white/10 rounded-2xl p-6 shadow-2xl" role="alertdialog" aria-modal="true" aria-labelledby="port-title" aria-describedby="port-steps">
     <h2 id="port-title" class="text-lg font-black text-white tracking-tight">
       {alreadyOpen ? "Ambrilindo sudah terbuka di laptop ini" : "Turnamen belum bisa dibuka"}
     </h2>

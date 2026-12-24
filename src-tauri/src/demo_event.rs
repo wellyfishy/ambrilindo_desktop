@@ -1,7 +1,8 @@
 //! Generator untuk membuat Event Demo lengkap dengan semua kasus nomor tanding,
 //! logo perguruan Indonesia (WebP statis), kontingen, perguruan, tatami, wasit,
 //! kop surat, berita acara, serta (pada preset "ready") bagan, contoh hasil,
-//! repechage, BOB, jadwal 2 hari, dan penugasan tim tatami.
+//! repechage, BOB, jadwal 3 hari, dan penugasan tim tatami. Semua kelompok usia ada, dan
+//! banyak atlet merangkap: kata, kumite, kata beregu, dan kumite beregu.
 
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
@@ -164,7 +165,10 @@ pub struct CreateDemoEventResult {
     pub event: Event,
     pub preset: String,
     pub categories: usize,
+    /// Entries: someone in both kata and kumite counts twice.
     pub athletes: usize,
+    /// Different people, team members included.
+    pub people: usize,
     pub contingents: usize,
     pub perguruans: usize,
     pub wasits: usize,
@@ -216,7 +220,44 @@ const FEST_PAT_10_CLASH: &[Option<usize>] = &[
 ];
 const FEST_PAT_4_NO_CONTINGENT: &[Option<usize>] = &[None, None, Some(1), Some(2)];
 
+const fn category(key: &'static str, name: &'static str, count: usize, has_vr: bool, seeds: usize, ready_action: ReadyAction) -> TournamentCatSpec {
+    TournamentCatSpec { key, name, count, has_vr, seeds, same_contingent: None, last_no_perguruan: false, ready_action }
+}
+
+const fn team(key: &'static str, name: &'static str, teams: usize, members: usize, has_vr: bool) -> TeamCatSpec {
+    TeamCatSpec { key, name, teams, members, has_vr }
+}
+
 const TOURNAMENT_SPECS: &[TournamentCatSpec] = &[
+    // Every age group, in order. 17 to 32 athletes are drawn as 2 pools, more than 32 as 4.
+    category("pud_kata_pa", "TOURNAMENT PRA USIA DINI - KATA PERORANGAN PUTRA", 8, false, 0, ReadyAction::DrawAndFinish),
+    category("pud_kata_pi", "TOURNAMENT PRA USIA DINI - KATA PERORANGAN PUTRI", 6, false, 0, ReadyAction::DrawOnly),
+    category("pud_kumite_pa", "TOURNAMENT PRA USIA DINI - KUMITE -20 KG PUTRA", 6, false, 0, ReadyAction::DrawOnly),
+    category("pud_kumite_pi", "TOURNAMENT PRA USIA DINI - KUMITE -20 KG PUTRI", 4, false, 0, ReadyAction::DrawOnly),
+    category("ud_kata_pa", "TOURNAMENT USIA DINI - KATA PERORANGAN PUTRA", 16, false, 2, ReadyAction::DrawOnly),
+    category("ud_kata_pi", "TOURNAMENT USIA DINI - KATA PERORANGAN PUTRI", 12, false, 2, ReadyAction::DrawAndFinish),
+    category("ud_kumite_25_pa", "TOURNAMENT USIA DINI - KUMITE -25 KG PUTRA", 12, false, 0, ReadyAction::DrawOnly),
+    category("ud_kumite_30_pa", "TOURNAMENT USIA DINI - KUMITE -30 KG PUTRA", 8, false, 0, ReadyAction::DrawOnly),
+    category("ud_kumite_25_pi", "TOURNAMENT USIA DINI - KUMITE -25 KG PUTRI", 8, false, 0, ReadyAction::DrawOnly),
+    category("pp_kata_pa", "TOURNAMENT PRA PEMULA - KATA PERORANGAN PUTRA", 24, false, 2, ReadyAction::DrawOnly),
+    category("pp_kata_pi", "TOURNAMENT PRA PEMULA - KATA PERORANGAN PUTRI", 18, false, 2, ReadyAction::DrawOnly),
+    category("pp_kumite_30_pa", "TOURNAMENT PRA PEMULA - KUMITE -30 KG PUTRA", 16, false, 2, ReadyAction::DrawOnly),
+    category("pp_kumite_35_pa", "TOURNAMENT PRA PEMULA - KUMITE -35 KG PUTRA", 14, false, 2, ReadyAction::DrawOnly),
+    category("pp_kumite_30_pi", "TOURNAMENT PRA PEMULA - KUMITE -30 KG PUTRI", 10, false, 0, ReadyAction::DrawOnly),
+    category("p_kata_pa", "TOURNAMENT PEMULA - KATA PERORANGAN PUTRA", 34, false, 4, ReadyAction::DrawOnly),
+    category("p_kata_pi", "TOURNAMENT PEMULA - KATA PERORANGAN PUTRI", 16, false, 2, ReadyAction::DrawOnly),
+    category("p_kumite_40_pa", "TOURNAMENT PEMULA - KUMITE -40 KG PUTRA", 22, false, 2, ReadyAction::DrawOnly),
+    category("p_kumite_45_pa", "TOURNAMENT PEMULA - KUMITE -45 KG PUTRA", 12, false, 2, ReadyAction::DrawOnly),
+    category("p_kumite_35_pi", "TOURNAMENT PEMULA - KUMITE -35 KG PUTRI", 12, false, 2, ReadyAction::DrawOnly),
+    category("k_kumite_57_pa", "TOURNAMENT KADET - KUMITE -57 KG PUTRA", 12, true, 2, ReadyAction::DrawOnly),
+    category("k_kumite_47_pi", "TOURNAMENT KADET - KUMITE -47 KG PUTRI", 18, true, 2, ReadyAction::DrawOnly),
+    category("j_kumite_53_pi", "TOURNAMENT JUNIOR - KUMITE -53 KG PUTRI", 8, true, 2, ReadyAction::DrawOnly),
+    category("u21_kata_pa", "TOURNAMENT UNDER 21 - KATA PERORANGAN PUTRA", 8, false, 2, ReadyAction::DrawOnly),
+    category("u21_kata_pi", "TOURNAMENT UNDER 21 - KATA PERORANGAN PUTRI", 6, false, 0, ReadyAction::DrawOnly),
+    category("u21_kumite_75_pa", "TOURNAMENT UNDER 21 - KUMITE -75 KG PUTRA", 10, true, 2, ReadyAction::DrawOnly),
+    category("s_kumite_84_pa", "TOURNAMENT SENIOR - KUMITE -84 KG PUTRA", 6, true, 0, ReadyAction::DrawOnly),
+    category("s_kumite_61_pi", "TOURNAMENT SENIOR - KUMITE -61 KG PUTRI", 8, true, 2, ReadyAction::DrawOnly),
+    // Special cases: empty, one, two, round robin, BYE, same contingent, referchange, pools.
     TournamentCatSpec {
         key: "t_empty",
         name: "TOURNAMENT KADET - KATA PERORANGAN PUTRI",
@@ -380,6 +421,12 @@ const TOURNAMENT_SPECS: &[TournamentCatSpec] = &[
 ];
 
 const TEAM_SPECS: &[TeamCatSpec] = &[
+    team("p_team_kata_pa", "TOURNAMENT PEMULA - KATA BEREGU PUTRA", 5, 3, false),
+    team("k_team_kata_pi", "TOURNAMENT KADET - KATA BEREGU PUTRI", 4, 3, false),
+    team("j_team_kata_pa", "TOURNAMENT JUNIOR - KATA BEREGU PUTRA", 6, 3, false),
+    team("s_team_kata_pa", "TOURNAMENT SENIOR - KATA BEREGU PUTRA", 4, 3, false),
+    team("k_team_kumite_pi", "TOURNAMENT KADET - KUMITE BEREGU PUTRI", 4, 3, true),
+    team("j_team_kumite_pa", "TOURNAMENT JUNIOR - KUMITE BEREGU PUTRA", 6, 5, true),
     TeamCatSpec {
         key: "team_kata_pi",
         name: "TOURNAMENT SENIOR - KATA BEREGU PUTRI",
@@ -566,6 +613,99 @@ impl NameGen {
     }
 }
 
+/// Age group and gender: "PEMULA PUTRA" for "TOURNAMENT PEMULA - KATA PERORANGAN PUTRA".
+fn group_of(cat_name: &str) -> String {
+    let age = cat_name.split(" - ").next().unwrap_or("").split_once(' ').map_or("", |(_, age)| age);
+    format!("{} {}", age, if is_putri_name(cat_name) { "PUTRI" } else { "PUTRA" })
+}
+
+/// Someone who competes: one name and contingent, with an entry (`backend_atlet`) per category.
+struct Person {
+    name: String,
+    contingent: usize,
+    has_perguruan: bool,
+    kata: bool,
+    kumite: bool,
+}
+
+/// Everybody of the tournament categories, per age group and gender.
+#[derive(Default)]
+struct People {
+    groups: HashMap<String, Vec<Person>>,
+    turn: usize,
+}
+
+impl People {
+    /// Contingents take turns; the first eight send more athletes, so they can also fill teams.
+    fn next_contingent(&mut self) -> usize {
+        let n = DEMO_CONTINGENTS.len();
+        let k = self.turn % (n + 8);
+        self.turn += 1;
+        if k < n { k } else { k - n }
+    }
+
+    /// The line-up of one individual category. Three out of five kata athletes also compete in
+    /// kumite, so the kumite categories have to come first.
+    fn line_up(&mut self, spec: &TournamentCatSpec, names: &mut NameGen) -> Vec<(String, usize, bool)> {
+        let kata = is_kata_cat(spec.name);
+        let group = group_of(spec.name);
+        let mut out: Vec<(String, usize, bool)> = Vec::with_capacity(spec.count);
+        for i in 0..spec.count {
+            let fixed = spec.same_contingent.filter(|&(n, _)| i < n).map(|(_, u)| u);
+            if kata && i % 5 < 3 {
+                let free = |p: &Person| !p.kata && p.has_perguruan && fixed.is_none_or(|u| p.contingent == u);
+                let people = self.groups.entry(group.clone()).or_default();
+                let pick = people
+                    .iter()
+                    .position(|p| free(p) && !out.iter().any(|o| o.1 == p.contingent))
+                    .or_else(|| people.iter().position(free));
+                if let Some(at) = pick {
+                    people[at].kata = true;
+                    out.push((people[at].name.clone(), people[at].contingent, true));
+                    continue;
+                }
+            }
+            let contingent = fixed.unwrap_or_else(|| self.next_contingent());
+            let has_perguruan = !(spec.last_no_perguruan && i + 1 == spec.count);
+            let name = names.next(is_putri_name(spec.name));
+            out.push((name.clone(), contingent, has_perguruan));
+            self.groups.entry(group.clone()).or_default().push(Person { name, contingent, has_perguruan, kata, kumite: !kata });
+        }
+        out
+    }
+
+    /// The teams of one category: contingent and members. The contingents with the most athletes of
+    /// that age send a team, those who do both kata and kumite first; reserves fill it up.
+    fn teams(&mut self, spec: &TeamCatSpec, names: &mut NameGen) -> Vec<(usize, Vec<String>)> {
+        let people = self.groups.entry(group_of(spec.name)).or_default();
+        let size = |u: usize, people: &[Person]| {
+            let of = people.iter().filter(|p| p.contingent == u);
+            (of.clone().any(|p| p.kata && p.kumite), of.count())
+        };
+        let mut order: Vec<usize> = (0..DEMO_CONTINGENTS.len()).collect();
+        order.sort_by_key(|&u| std::cmp::Reverse(size(u, people)));
+        order
+            .into_iter()
+            .take(spec.teams)
+            .map(|u| {
+                let mut own: Vec<&Person> = people.iter().filter(|p| p.contingent == u).collect();
+                own.sort_by_key(|p| !(p.kata && p.kumite));
+                let mut members: Vec<String> = own.into_iter().take(spec.members).map(|p| p.name.clone()).collect();
+                while members.len() < spec.members {
+                    let name = names.next(is_putri_name(spec.name));
+                    members.push(name.clone());
+                    people.push(Person { name, contingent: u, has_perguruan: true, kata: false, kumite: false });
+                }
+                (u, members)
+            })
+            .collect()
+    }
+
+    fn count(&self) -> usize {
+        self.groups.values().map(Vec::len).sum()
+    }
+}
+
 fn is_putri_name(cat_name: &str) -> bool {
     cat_name.to_ascii_uppercase().contains("PUTRI")
 }
@@ -591,7 +731,7 @@ impl DatabaseManager {
     /// Creates a comprehensive Demo Event with all Indonesian perguruan logos (static WebP),
     /// all tournament & festival category edge cases, contingents, tatamis, referees,
     /// kop surat, berita acara, and (for `DemoEventPreset::Ready`) pre-drawn brackets,
-    /// realistic completed results, repechage, BOB, 2-day timetable, and tatami referee teams.
+    /// realistic completed results, repechage, BOB, 3-day timetable, and tatami referee teams.
     pub async fn create_demo_event(
         &self,
         nama_event: Option<String>,
@@ -613,6 +753,8 @@ impl DatabaseManager {
         };
 
         let mut names = NameGen::new();
+        let mut people = People::default();
+        let mut festival_people: usize = 0;
         let mut cat_ids: HashMap<&'static str, i64> = HashMap::new();
         let mut tatami_ids: Vec<i64> = Vec::with_capacity(4);
         let mut wasit_ids: Vec<i64> = Vec::with_capacity(DEMO_WASITS.len());
@@ -733,7 +875,10 @@ impl DatabaseManager {
             let mut rot: usize = 0;
             let n_active_u = DEMO_CONTINGENTS.len();
 
-            for spec in TOURNAMENT_SPECS {
+            // Kumite first: the kata categories take part of their athletes from there.
+            let mut specs: Vec<&TournamentCatSpec> = TOURNAMENT_SPECS.iter().collect();
+            specs.sort_by_key(|s| is_kata_cat(s.name));
+            for spec in specs {
                 let cid = sqlx::query(
                     "INSERT INTO backend_nomortanding (nama_nomor_tanding, event_id, is_bob, has_vr) VALUES (?, ?, 0, ?)",
                 )
@@ -746,25 +891,10 @@ impl DatabaseManager {
                 .last_insert_rowid();
                 cat_ids.insert(spec.key, cid);
 
-                let putri = is_putri_name(spec.name);
-                for i in 0..spec.count {
-                    let u_idx = match spec.same_contingent {
-                        Some((cnt, fixed_u)) if i < cnt => fixed_u,
-                        _ => {
-                            // Spread across all 25 contingents while giving the first 4 slightly higher share
-                            let pick = rot % n_active_u;
-                            rot += 1;
-                            pick
-                        }
-                    };
-                    let p_id = if spec.last_no_perguruan && i + 1 == spec.count {
-                        None
-                    } else {
-                        Some(perguruan_ids[utusan_perguruan[u_idx]])
-                    };
+                for (i, (athlete_name, u_idx, has_perguruan)) in people.line_up(spec, &mut names).into_iter().enumerate() {
+                    let p_id = has_perguruan.then(|| perguruan_ids[utusan_perguruan[u_idx]]);
                     let u_id = Some(utusan_ids[u_idx]);
                     let priority = if i < spec.seeds { 1 } else { 0 };
-                    let athlete_name = names.next(putri);
 
                     sqlx::query(
                         "INSERT INTO backend_atlet (nama_atlet, event_id, nomor_tanding_id, perguruan_id, utusan_id, nik, kode_atlet, additional_code, is_priority)
@@ -785,6 +915,7 @@ impl DatabaseManager {
 
             // 7. Team Categories (Kata Beregu & Kumite Beregu) + Team Captain & MEMBER_* Rows
             let mut team_seq: usize = 0;
+            let mut team_labels: std::collections::HashSet<String> = std::collections::HashSet::new();
             for spec in TEAM_SPECS {
                 let cid = sqlx::query(
                     "INSERT INTO backend_nomortanding (nama_nomor_tanding, event_id, is_bob, has_vr) VALUES (?, ?, 0, ?)",
@@ -798,19 +929,19 @@ impl DatabaseManager {
                 .last_insert_rowid();
                 cat_ids.insert(spec.key, cid);
 
-                let putri = is_putri_name(spec.name);
-                for _t in 0..spec.teams {
+                for (u_idx, members) in people.teams(spec, &mut names) {
                     team_seq += 1;
-                    let u_idx = (team_seq - 1) % n_active_u;
                     let u_id = utusan_ids[u_idx];
                     let p_id = perguruan_ids[utusan_perguruan[u_idx]];
-                    let members: Vec<String> = (0..spec.members).map(|_| names.next(putri)).collect();
-                    let first_token = members
-                        .first()
-                        .and_then(|m| m.split_whitespace().next())
-                        .unwrap_or("TIM");
                     let team_code = format!("B_DEMO{}_{}", ev_id, team_seq);
-                    let team_label = format!("TEAM {} CS", first_token);
+                    // Named after a member whose first name no other team has: clashes go by name.
+                    let label_of = |m: &String| format!("TEAM {} CS", m.split_whitespace().next().unwrap_or("TIM"));
+                    let team_label = members
+                        .iter()
+                        .map(label_of)
+                        .find(|l| !team_labels.contains(l))
+                        .unwrap_or_else(|| format!("TEAM {} CS", members[0]));
+                    team_labels.insert(team_label.clone());
 
                     sqlx::query(
                         "INSERT INTO backend_atlet (nama_atlet, event_id, nomor_tanding_id, perguruan_id, utusan_id, nik, kode_atlet, additional_code, is_priority)
@@ -886,6 +1017,7 @@ impl DatabaseManager {
                     .await
                     .map_err(|e| format!("Gagal membuat atlet festival {}: {}", athlete_name, e))?;
                     athlete_entries_count += 1;
+                    festival_people += 1;
                 }
             }
 
@@ -1086,7 +1218,7 @@ impl DatabaseManager {
                 total_bagans += 1;
             }
 
-            // Phase 2F: Build 2-Day Timetable across 4 Tatamis (leaving some categories in pool for scheduling tests)
+            // Phase 2F: Build 3-Day Timetable across 4 Tatamis (leaving some categories in pool for scheduling tests)
             timetable_days = self.seed_demo_timetable(event_id, &tatami_ids, &cat_ids).await?;
 
             // Phase 2G: Assign referee panels to Tatami 1, 2, and 3 (6 seats each = 18 referees),
@@ -1127,6 +1259,7 @@ impl DatabaseManager {
             preset: preset.as_str().to_string(),
             categories: categories_count as usize,
             athletes: athlete_entries_count,
+            people: people.count() + festival_people,
             contingents: DEMO_CONTINGENTS.len() + 1,
             perguruans: PERGURUAN_CATALOG.len() + 1,
             wasits: DEMO_WASITS.len(),
@@ -1285,8 +1418,9 @@ impl DatabaseManager {
         Ok(played)
     }
 
-    /// Seeds a realistic 2-day timetable across 4 tatamis, including split pool cells (`top`/`bottom`/`final`)
-    /// and label break rows (`ISHOMA`), while intentionally leaving a few categories unscheduled in the pool.
+    /// Seeds a 3-day timetable on 4 tatamis: the youngest on day 1, kadet to senior on day 2, teams
+    /// and BOB on day 3. Kata is before the break and kumite after it, so nobody who does both is
+    /// due on two tatamis at once. Categories without a bracket stay unscheduled on purpose.
     async fn seed_demo_timetable(
         &self,
         event_id: i64,
@@ -1296,107 +1430,130 @@ impl DatabaseManager {
         if tatami_ids.len() < 4 {
             return Ok(0);
         }
-        let d1 = self.add_timetable_day(event_id).await?;
-        let d2 = self.add_timetable_day(event_id).await?;
+        type Item = (&'static str, Option<&'static str>);
+        /// Biggest categories first, each on the tatami with the least work; then by age again.
+        fn spread(columns: &mut [Vec<Item>; 4], load: &mut [usize; 4], items: Vec<(&'static str, usize)>) {
+            let mut sized: Vec<(usize, (&'static str, usize))> = items.into_iter().enumerate().collect();
+            sized.sort_by_key(|&(_, (_, bouts))| std::cmp::Reverse(bouts));
+            let mut placed: [Vec<(usize, Item)>; 4] = Default::default();
+            for (age, (key, bouts)) in sized {
+                let t = (0..4).min_by_key(|&t| load[t]).unwrap_or(0);
+                load[t] += bouts.max(4);
+                placed[t].push((age, (key, None)));
+            }
+            for (column, mut items) in columns.iter_mut().zip(placed) {
+                items.sort_by_key(|&(age, _)| age);
+                column.extend(items.into_iter().map(|(_, item)| item));
+            }
+        }
 
-        let cell = |t_idx: usize, key: Option<&str>, part: Option<&str>| SaveTimetableCellInput {
-            tatami_id: tatami_ids[t_idx],
-            nomor_tanding_id: key.and_then(|k| cat_ids.get(k).copied()),
-            custom_text: String::new(),
-            part: part.map(|s| s.to_string()),
+        let is_young = |name: &str| ["USIA DINI", "PEMULA"].iter().any(|age| name.contains(age));
+        let drawn = |young: bool, kata: bool| -> Vec<(&'static str, usize)> {
+            let mut specs: Vec<&TournamentCatSpec> = TOURNAMENT_SPECS
+                .iter()
+                .filter(|s| !matches!(s.ready_action, ReadyAction::Undrawn))
+                .filter(|s| is_young(s.name) == young && is_kata_cat(s.name) == kata)
+                .filter(|s| !matches!(s.key, "t_20_2pool" | "t_36_4pool"))
+                .collect();
+            let ages = ["PRA USIA DINI", "USIA DINI", "PRA PEMULA", "PEMULA", "KADET", "JUNIOR", "UNDER 21", "SENIOR"];
+            specs.sort_by_key(|s| ages.iter().position(|a| group_of(s.name).starts_with(a)));
+            specs.into_iter().map(|s| (s.key, s.count.saturating_sub(1))).collect()
+        };
+        let teams = |kata: bool| -> Vec<(&'static str, usize)> {
+            TEAM_SPECS.iter().filter(|s| is_kata_cat(s.name) == kata).map(|s| (s.key, s.teams)).collect()
+        };
+        // A category split over two tatamis comes first: both halves start together, then its final.
+        let split = |key: &'static str, count: usize| -> ([Vec<Item>; 4], [usize; 4]) {
+            (
+                [vec![(key, Some("top")), (key, Some("final"))], vec![(key, Some("bottom"))], Vec::new(), Vec::new()],
+                [count / 2, count / 2, 0, 0],
+            )
         };
 
-        let label_row = |order: i32, time: &str, text: &str| SaveTimetableRowInput {
+        // Day 1 morning: the drawn festival categories, on the tatami of the festival roster, then kata.
+        let mut morning: ([Vec<Item>; 4], [usize; 4]) = Default::default();
+        let fest = FESTIVAL_SPECS.iter().filter(|s| !matches!(s.ready_action, ReadyAction::Undrawn));
+        for (i, spec) in fest.enumerate() {
+            morning.0[i % 4].push((spec.key, None));
+            morning.1[i % 4] += spec.count;
+        }
+        spread(&mut morning.0, &mut morning.1, drawn(true, true));
+        let mut afternoon: ([Vec<Item>; 4], [usize; 4]) = Default::default();
+        spread(&mut afternoon.0, &mut afternoon.1, drawn(true, false));
+        let day1 = (morning.0, afternoon.0);
+
+        let mut morning = split("t_20_2pool", 20);
+        spread(&mut morning.0, &mut morning.1, drawn(false, true));
+        let mut afternoon = split("t_36_4pool", 36);
+        spread(&mut afternoon.0, &mut afternoon.1, drawn(false, false));
+        let day2 = (morning.0, afternoon.0);
+
+        let mut morning: ([Vec<Item>; 4], [usize; 4]) = Default::default();
+        spread(&mut morning.0, &mut morning.1, teams(true));
+        let mut afternoon: ([Vec<Item>; 4], [usize; 4]) = Default::default();
+        spread(&mut afternoon.0, &mut afternoon.1, teams(false));
+        // The champions may also be in their contingent's team: BOB follows on that tatami.
+        if let Some(column) = afternoon.0.iter_mut().find(|c| c.iter().any(|i| i.0 == "team_kumite_pa")) {
+            column.push(("bob_kumite_pa", None));
+        }
+        let day3 = (morning.0, afternoon.0);
+
+        let label = |time: &str, text: &str| SaveTimetableRowInput {
             id: None,
-            order,
+            order: 0,
             row_type: "label".to_string(),
             time_label: time.to_string(),
             label_text: text.to_string(),
             cells: Vec::new(),
         };
-
-        let slot_row = |order: i32, time: &str, cells: Vec<SaveTimetableCellInput>| SaveTimetableRowInput {
-            id: None,
-            order,
-            row_type: "slot".to_string(),
-            time_label: time.to_string(),
-            label_text: String::new(),
-            cells,
+        let slots = |columns: &[Vec<Item>; 4]| -> Vec<SaveTimetableRowInput> {
+            (0..columns.iter().map(Vec::len).max().unwrap_or(0))
+                .map(|r| SaveTimetableRowInput {
+                    id: None,
+                    order: 0,
+                    row_type: "slot".to_string(),
+                    time_label: String::new(),
+                    label_text: String::new(),
+                    cells: (0..4)
+                        .map(|t| {
+                            let item = columns[t].get(r);
+                            SaveTimetableCellInput {
+                                tatami_id: tatami_ids[t],
+                                nomor_tanding_id: item.and_then(|i| cat_ids.get(i.0).copied()),
+                                custom_text: String::new(),
+                                part: item.and_then(|i| i.1).map(str::to_string),
+                            }
+                        })
+                        .collect(),
+                })
+                .collect()
         };
 
-        let day1_rows = vec![
-            label_row(0, "08:00 - 08:30", "UPACARA PEMBUKAAN & BRIEFING WASIT"),
-            slot_row(1, "08:30 - 10:00", vec![
-                cell(0, Some("f_1g_done"), None),
-                cell(1, Some("f_2g"), None),
-                cell(2, Some("f_3g"), None),
-                cell(3, Some("f_4g"), None),
-            ]),
-            slot_row(2, "10:00 - 12:00", vec![
-                cell(0, Some("f_5g"), None),
-                cell(1, Some("f_2_atlet"), None),
-                cell(2, Some("f_5_bye"), None),
-                cell(3, Some("t_solo"), None),
-            ]),
-            label_row(3, "12:00 - 13:00", "ISTIRAHAT / ISHOMA"),
-            slot_row(4, "13:00 - 15:00", vec![
-                cell(0, Some("t_2_kata_pi"), None),
-                cell(1, Some("t_8_rep_done"), None),
-                cell(2, Some("t_20_2pool"), Some("top")),
-                cell(3, Some("t_20_2pool"), Some("bottom")),
-            ]),
-            slot_row(5, "15:00 - 17:00", vec![
-                cell(0, Some("team_kata_pi"), None),
-                cell(1, Some("t_20_2pool"), Some("final")),
-                cell(2, Some("t_36_4pool"), Some("top")),
-                cell(3, Some("t_36_4pool"), Some("bottom")),
-            ]),
+        // The day starts at 08:30 in the Jadwal page.
+        let plan = [
+            ("2026-12-20", "UPACARA PEMBUKAAN & BRIEFING WASIT", day1),
+            ("2026-12-21", "CHECK-IN ATLET & TIMBANG BADAN", day2),
+            ("2026-12-22", "CHECK-IN TIM BEREGU", day3),
         ];
+        let mut days = Vec::with_capacity(plan.len());
+        for (date, opening, (morning, afternoon)) in plan {
+            let day = self.add_timetable_day(event_id).await?;
+            let mut rows = vec![label("08:30 - 09:00", opening)];
+            rows.extend(slots(&morning));
+            rows.push(label("12:00 - 13:00", "ISTIRAHAT / ISHOMA"));
+            rows.extend(slots(&afternoon));
+            if date == "2026-12-22" {
+                rows.push(label("16:00 - 17:00", "UPP & PENUTUPAN KEJUARAAN"));
+            }
+            for (i, row) in rows.iter_mut().enumerate() {
+                row.order = i as i32;
+            }
+            days.push(SaveTimetableDayInput { day_id: day.id, tanggal: Some(date.to_string()), rows });
+        }
+        let count = days.len();
 
-        let day2_rows = vec![
-            label_row(0, "08:00 - 08:30", "CHECK-IN ATLET & TIMBANG BADAN"),
-            slot_row(1, "08:30 - 10:30", vec![
-                cell(0, Some("t_3_rr_kumite"), None),
-                cell(1, Some("t_4_kumite_pi"), None),
-                cell(2, Some("t_4_kumite_60"), None),
-                cell(3, Some("t_5_bye"), None),
-            ]),
-            slot_row(2, "10:30 - 12:00", vec![
-                cell(0, Some("t_8_rep_vr"), None),
-                cell(1, Some("t_8_kumite_75"), None),
-                cell(2, Some("t_12_u21"), None),
-                cell(3, Some("t_16_full"), None),
-            ]),
-            label_row(3, "12:00 - 13:00", "ISTIRAHAT / ISHOMA"),
-            slot_row(4, "13:00 - 15:30", vec![
-                cell(0, Some("team_kumite_pa"), None),
-                cell(1, Some("team_kumite_pi"), None),
-                cell(2, Some("t_36_4pool"), Some("final")),
-                cell(3, Some("bob_kumite_pa"), None),
-            ]),
-            label_row(5, "16:00 - 17:00", "UPP & PENUTUPAN KEJUARAAN"),
-        ];
-
-        self.save_timetable_data(
-            event_id,
-            SaveTimetablePayload {
-                days: vec![
-                    SaveTimetableDayInput {
-                        day_id: d1.id,
-                        tanggal: Some("2026-12-20".to_string()),
-                        rows: day1_rows,
-                    },
-                    SaveTimetableDayInput {
-                        day_id: d2.id,
-                        tanggal: Some("2026-12-21".to_string()),
-                        rows: day2_rows,
-                    },
-                ],
-            },
-        )
-        .await?;
-
-        Ok(2)
+        self.save_timetable_data(event_id, SaveTimetablePayload { days }).await?;
+        Ok(count)
     }
 }
 
@@ -1596,7 +1753,7 @@ mod tests {
         assert_eq!(res.event.nama_event.as_deref(), Some(DEFAULT_DEMO_EVENT_NAME));
         assert!(res.bagans >= 25, "expected >= 25 bagans, got {}", res.bagans);
         assert!(res.finished_matches >= 25, "expected >= 25 finished matches, got {}", res.finished_matches);
-        assert_eq!(res.timetable_days, 2);
+        assert_eq!(res.timetable_days, 3);
 
         // Verify all key bracket kinds exist
         let bagans = t.db.get_bagans(res.event.id).await.unwrap();
@@ -1632,7 +1789,8 @@ mod tests {
         assert!(!booklet.category_brackets.is_empty());
 
         let tt = t.db.get_timetable_editor_data(res.event.id).await.unwrap();
-        assert_eq!(tt.days.len(), 2);
+        assert_eq!(tt.days.len(), 3);
+        assert_eq!(tt.summary.total_conflicts, 0, "nobody is due on two tatamis in one session");
 
         let assigned_wasits: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM backend_wasittatami WHERE event_id = ?")
             .bind(res.event.id)
@@ -1653,6 +1811,65 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(queued, 0);
+    }
+
+    #[tokio::test]
+    async fn demo_event_has_every_age_and_athletes_in_several_categories() {
+        let Some(t) = real_db_copy().await else { return };
+        let res = t.db.create_demo_event(None, None, DemoEventPreset::Ready).await.unwrap();
+
+        // name, contingent, category; team entries themselves ("TEAM ... CS") are not people
+        let rows: Vec<(String, Option<i64>, String)> = sqlx::query_as(
+            "SELECT a.nama_atlet, a.utusan_id, n.nama_nomor_tanding FROM backend_atlet a
+             JOIN backend_nomortanding n ON n.id = a.nomor_tanding_id
+             WHERE a.event_id = ? AND n.is_bob = 0
+               AND (a.additional_code IS NULL OR a.additional_code LIKE 'MEMBER_%')",
+        )
+        .bind(res.event.id)
+        .fetch_all(&t.pool())
+        .await
+        .unwrap();
+        let mut entries: HashMap<(String, Option<i64>), Vec<String>> = HashMap::new();
+        for (name, contingent, category) in rows {
+            entries.entry((name, contingent)).or_default().push(category);
+        }
+        assert_eq!(entries.len(), res.people);
+        assert!(res.people >= 300, "only {} athletes", res.people);
+        let names: std::collections::HashSet<&String> = entries.keys().map(|k| &k.0).collect();
+        assert_eq!(names.len(), entries.len(), "a name belongs to one person");
+
+        let kind = |c: &str| (is_kata_cat(c), c.contains("BEREGU"));
+        let with = |kinds: &[(bool, bool)]| {
+            entries.values().filter(|cats| kinds.iter().all(|k| cats.iter().any(|c| kind(c) == *k))).count()
+        };
+        let (kata, kumite, team_kata, team_kumite) = ((true, false), (false, false), (true, true), (false, true));
+        assert!(with(&[kata, kumite]) >= 60, "kata + kumite: {}", with(&[kata, kumite]));
+        assert!(with(&[team_kata, team_kumite]) >= 15, "both teams: {}", with(&[team_kata, team_kumite]));
+        assert!(with(&[kata, kumite, team_kata, team_kumite]) >= 5, "all four: {}", with(&[kata, kumite, team_kata, team_kumite]));
+        for (who, cats) in &entries {
+            let mut kinds: Vec<_> = cats.iter().map(|c| kind(c)).collect();
+            kinds.sort();
+            kinds.dedup();
+            assert_eq!(kinds.len(), cats.len(), "{who:?} is twice in one kind: {cats:?}");
+            let groups: std::collections::HashSet<String> = cats.iter().map(|c| group_of(c)).collect();
+            assert_eq!(groups.len(), 1, "{who:?} is in two age groups: {cats:?}");
+        }
+
+        let bagans = t.db.get_bagans(res.event.id).await.unwrap();
+        for age in ["PRA USIA DINI", "USIA DINI", "PRA PEMULA", "PEMULA", "KADET", "JUNIOR", "UNDER 21", "SENIOR"] {
+            for sort in ["KATA", "KUMITE"] {
+                let start = format!("TOURNAMENT {age} - {sort} ");
+                assert!(entries.values().flatten().any(|c| c.starts_with(&start)), "nobody in {start}");
+            }
+        }
+        for pools in [2, 4] {
+            let n = bagans.iter().filter(|b| b.bagan_kind.as_deref() == Some("pool") && b.pool == pools).count();
+            assert!(n >= 2, "only {n} brackets of {pools} pools");
+        }
+        if let Ok(path) = std::env::var("AMBRILINDO_DEMO_DUMP") {
+            let tt = t.db.get_timetable_editor_data(res.event.id).await.unwrap();
+            std::fs::write(path, serde_json::json!({ "result": res, "timetable": tt, "bagans": bagans }).to_string()).unwrap();
+        }
     }
 
     #[tokio::test]

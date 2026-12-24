@@ -54,5 +54,9 @@ describe("split category over two tatamis", () => {
       cellDisplayName({ nomor_tanding_nama: "", custom_text: "", part: "bottom_final" })
     ).toBe("POOL BAWAH + FINAL");
     expect(rowConflicts([cell(1, "top"), cell(2, "bottom")], { 7: ["A", "B", "C", "D"] })).toEqual([]);
+    // the half that ends with the final is still another half
+    expect(rowConflicts([cell(1, "top_final"), cell(2, "bottom")], { 7: ["A", "B"] })).toEqual([]);
+    expect(rowConflicts([cell(1, "top"), cell(2, "bottom_final")], { 7: ["A", "B"] })).toEqual([]);
+    expect(rowConflicts([cell(1, "top"), cell(2, "final")], { 7: ["A", "B"] })).toHaveLength(2);
   });
 });

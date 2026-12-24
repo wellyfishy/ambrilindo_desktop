@@ -1,6 +1,10 @@
 <script lang="ts">
   import { cellDisplayName, missingSplitParts, splitPartShare, SPLIT_PART_LABEL, MIN_SPLIT_ENTRIES } from "$lib/timetable_split";
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
+  import { slide } from "svelte/transition";
+  import { bonesOut, deal, flyCards, glideMark, isCalm, keepCards, pop, popOut } from "$lib/motion";
+  import { dayName, readStartTime, saveStartTime } from "$lib/timetable_helpers";
+  import TimetableSkeleton from "$lib/components/TimetableSkeleton.svelte";
   import { registerUnsavedGuard } from "$lib/unsavedGuard.svelte";
   import { invoke } from "$lib/api_client";
   import { printWithOrientation } from "$lib/print_helper";
@@ -16,6 +20,7 @@
     getAgeGroupRank,
     isFestivalText,
     isJedaText,
+    isLunchText,
     parseTimeToMinutes,
     rowConflicts,
     runAutoSchedule,
@@ -52,18 +57,25 @@
     eventId: number;
     eventName: string;
     hostAddress?: string;
+    /** Columns of the skeleton, so it has the shape of the schedule that follows. */
+    expectedTatamis?: number;
     onShowToast?: (msg: string) => void;
     onOpenCategoryBagan?: (categoryId: number, categoryName: string) => void;
   }
 
-  let { eventId, eventName, onShowToast, onOpenCategoryBagan }: Props = $props();
+  let { eventId, eventName, expectedTatamis = 4, onShowToast, onOpenCategoryBagan }: Props = $props();
 
   // --- Main Data State ---
+  /** The schedule of this event is read for the first time: skeleton. */
   let isLoading = $state(true);
+  /** Read again after a save or reset: what is on screen stays. */
+  let isRefreshing = $state(false);
+  let loadFailed = $state(false);
+  let gridEl = $state<HTMLElement | null>(null);
   let isSaving = $state(false);
   let isDirty = $state(false);
-  /** Open header dropdown (Atur Jadwal, + Sesi). */
-  let openMenu = $state<"atur" | "sesi" | null>(null);
+  /** Open "⋯" menu: of a category card, of a session, or of the page. */
+  let menu = $state<{ kind: "cell" | "row" | "page"; rowIdx: number; tatamiId: number; opener: HTMLElement; style: string } | null>(null);
 
   // --- Confirmation Modal State (Explicit Bulletproof Confirmation) ---
   let showConfirmModal = $state(false);
@@ -119,7 +131,7 @@
         await invoke("reset_timetable", { eventId });
         moveSource = null;
         placeSource = null;
-        notify("Seluruh jadwal pertandingan berhasil di-reset!");
+        notify("Seluruh jadwal dihapus.");
         showConfirmModal = false;
         await loadTimetable();
       } else if (confirmModalConfig.action === "delete_day") {
@@ -134,8 +146,9 @@
         });
         activeDayIndex = Math.max(0, Math.min(activeDayIndex, days.length - 1));
         moveSource = null;
+        editIsFinal = true;
         markDirty();
-        notify("Hari berhasil dihapus dan urutan hari diperbarui. Klik Simpan untuk menerapkan.");
+        notify("Hari dihapus.");
         showConfirmModal = false;
       } else if (confirmModalConfig.action === "delete_tatami") {
         const tid = confirmModalConfig.tatamiId;
@@ -151,8 +164,9 @@
             });
           });
           if (moveSource?.tatamiId === tid) moveSource = null;
+          editIsFinal = true;
           markDirty();
-          notify("Tatami berhasil dihapus.");
+          notify("Tatami dihapus.");
         }
         showConfirmModal = false;
       } else if (confirmModalConfig.action === "clear_day") {
@@ -179,7 +193,7 @@
           });
           if (moveSource?.dayIndex === activeDayIndex) moveSource = null;
           markDirty();
-          notify(`Jadwal pada ${activeDay.label} telah dikosongkan.`);
+          notify(`${dayName(activeDay.label)} dikosongkan. Bisa diurungkan sebelum disimpan.`);
         }
         showConfirmModal = false;
       } else if (confirmModalConfig.action === "discard_changes") {
@@ -187,7 +201,6 @@
         moveSource = null;
         placeSource = null;
         autoResultBanner = null;
-        backupDaysForUndo = null;
         await loadTimetable();
         notify("Perubahan yang belum disimpan dibuang.");
       }
@@ -224,19 +237,20 @@
   let isSidebarOpen = $state(true);
   let poolSearch = $state("");
   let poolGroupFilter = $state("ALL"); // 'ALL' | 'TOURNAMENT' | 'FESTIVAL' | or Age Group
+  /** Only what still has to be scheduled (a search looks through everything). */
+  let poolOnlyOpen = $state(true);
 
   // --- Auto-Jadwal Cerdas State ---
   let autoScheduleModalOpen = $state(false);
+  let autoMoreOpen = $state(false);
   let autoIncludeFestival = $state(true);
   let autoFestivalDur = $state(45); // in minutes
   let autoIncludeIshoma = $state(true);
   let autoOverwriteExisting = $state(true);
   let autoSortMode = $state<AutoSortMode>("kata_then_kumite");
   let autoEqualMatches = $state(true);
-  let autoPreventConflicts = $state(true);
   let autoSelectedAgeGroups = $state<Record<string, boolean>>({});
   let autoResultBanner = $state<{ title: string; summary: string } | null>(null);
-  let backupDaysForUndo = $state<EnrichedTimetableDay[] | null>(null);
   let ntAthletesMap = $state<Record<number, string[]>>({});
 
   // --- Kop Surat Modal State ---
@@ -279,16 +293,160 @@
     if (onShowToast) onShowToast(msg);
   }
 
+  /** What the page already shows (a card that travels): only read out, no message on screen. */
+  let spoken = $state("");
+
+  // --- Edits: undo, and cards that travel instead of jumping ---
+  type EditStep = { days: EnrichedTimetableDay[]; dayIndex: number };
+  let undoSteps = $state.raw<EditStep[]>([]);
+  /** The schedule as it is after the last edit. */
+  let lastDays: EnrichedTimetableDay[] = [];
+  /** Undoing everything leads back to what is saved. */
+  let undoReachesSaved = true;
+  let editPending = false;
+  /** This edit is already in the database (a day or tatami was removed): earlier steps no longer fit. */
+  let editIsFinal = false;
+  let keepBanner = false;
+
+  function startUndoHere(isSaved: boolean) {
+    lastDays = $state.snapshot(days) as EnrichedTimetableDay[];
+    undoSteps = [];
+    undoReachesSaved = isSaved;
+  }
+
+  /** Call right after changing `days`, before the page is redrawn. Edits of one click are one step. */
   function markDirty() {
     isDirty = true;
+    if (editPending) return;
+    editPending = true;
+    const dayIndex = activeDayIndex;
+    const before = gridEl && shownDay === activeDayIndex ? keepCards(gridEl.parentElement!.parentElement!) : null;
+    void tick().then(() => {
+      editPending = false;
+      if (editIsFinal) startUndoHere(false);
+      else {
+        if (undoSteps.length >= 30) undoReachesSaved = false;
+        undoSteps = [...undoSteps.slice(-29), { days: lastDays, dayIndex }];
+        lastDays = $state.snapshot(days) as EnrichedTimetableDay[];
+      }
+      if (!keepBanner) autoResultBanner = null;
+      editIsFinal = keepBanner = false;
+      if (before && gridEl) flyCards(gridEl.parentElement!.parentElement!, before, gridEl);
+    });
+  }
+
+  function undo() {
+    const step = undoSteps.at(-1);
+    if (!step || editPending || isSaving) return;
+    const before = gridEl && step.dayIndex === activeDayIndex ? keepCards(gridEl.parentElement!.parentElement!) : null;
+    undoSteps = undoSteps.slice(0, -1);
+    days = structuredClone(step.days);
+    lastDays = step.days;
+    activeDayIndex = Math.min(step.dayIndex, days.length - 1);
+    moveSource = null;
+    placeSource = null;
+    pickerTarget = null;
+    splitTarget = null;
+    autoResultBanner = null;
+    isDirty = undoSteps.length > 0 || !undoReachesSaved;
+    if (before) void tick().then(() => gridEl && flyCards(gridEl.parentElement!.parentElement!, before, gridEl));
+  }
+
+  /** A session that was just added: into view, and it arrives instead of being there. */
+  async function showRow(rowIdx: number) {
+    await tick();
+    const row = gridEl?.querySelectorAll("tbody > tr")[rowIdx];
+    row?.scrollIntoView({ block: "nearest" });
+    if (row) deal([row], { y: 24 });
+  }
+
+  // --- "⋯" menus ---
+  type MenuItem = { label: string; run: () => void; danger?: boolean; disabled?: boolean };
+
+  function openMenuAt(e: MouseEvent, kind: "cell" | "row" | "page", rowIdx = 0, tatamiId = 0) {
+    const opener = e.currentTarget as HTMLElement;
+    const r = opener.getBoundingClientRect();
+    const left = Math.max(8, Math.min(r.right - 240, window.innerWidth - 248));
+    // Upwards when there is no room below.
+    const place = r.bottom + 230 > window.innerHeight ? `bottom: ${window.innerHeight - r.top + 6}px` : `top: ${r.bottom + 6}px`;
+    menu = { kind, rowIdx, tatamiId, opener, style: `left: ${left}px; ${place}` };
+  }
+
+  function closeMenu() {
+    menu?.opener.focus();
+    menu = null;
+  }
+
+  let menuItems = $derived.by((): MenuItem[] => {
+    if (!menu || !activeDay) return [];
+    const { kind, rowIdx, tatamiId } = menu;
+    if (kind === "page") {
+      return [
+        { label: "Buang perubahan", run: promptDiscardChanges, disabled: !isDirty },
+        { label: `Kosongkan ${dayName(activeDay.label)}`, run: promptClearDaySlots, disabled: activeDay.rows.length === 0, danger: true },
+        { label: "Hapus seluruh jadwal", run: promptResetAllTimetable, danger: true },
+      ];
+    }
+    if (kind === "row") {
+      return [
+        { label: "Naikkan", run: () => moveRow(rowIdx, "up"), disabled: rowIdx === 0 },
+        { label: "Turunkan", run: () => moveRow(rowIdx, "down"), disabled: rowIdx === activeDay.rows.length - 1 },
+        { label: "Sisipkan sesi di bawahnya", run: () => insertSlotRowAfter(rowIdx) },
+        { label: activeDay.rows[rowIdx]?.row_type === "label" ? "Hapus istirahat" : "Hapus sesi", run: () => deleteRow(rowIdx), danger: true },
+      ];
+    }
+    const cell = activeDay.rows[rowIdx]?.cells.find((x) => x.tatami_id === tatamiId);
+    if (!cell) return [];
+    const items: MenuItem[] = [{ label: "Pindahkan atau tukar", run: () => startMove(rowIdx, tatamiId) }];
+    const id = cell.nomor_tanding_id;
+    if (id) {
+      if (onOpenCategoryBagan) items.push({ label: "Buka bagan", run: () => onOpenCategoryBagan(id, cell.nomor_tanding_nama || `Kategori #${id}`) });
+      if (cell.part) items.push({ label: "Gabungkan lagi di sini", run: () => mergeSplit(rowIdx, tatamiId) });
+      else if (!cell.is_festival && tatamis.length > 1 && cell.atlet_count >= MIN_SPLIT_ENTRIES && categories.some((x) => x.id === id)) items.push({ label: "Bagi ke 2 tatami", run: () => openSplit(rowIdx, tatamiId) });
+    }
+    items.push({ label: "Keluarkan dari jadwal", run: () => clearCell(rowIdx, tatamiId), danger: true });
+    return items;
+  });
+
+  function menuKeys(e: KeyboardEvent) {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    const all = [...(e.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+    const at = all.indexOf(document.activeElement as HTMLButtonElement);
+    all[(at + (e.key === "ArrowDown" ? 1 : -1) + all.length) % all.length]?.focus();
   }
 
   // --- Data Loading ---
+  let loadSeq = 0;
+  let loadedEventId: number | null = null;
+
   async function loadTimetable() {
     if (!eventId) return;
-    isLoading = true;
+    const seq = ++loadSeq;
+    const id = eventId;
+    const first = loadedEventId !== id;
+    if (first) {
+      // Nothing of the previous event stays on screen, or can be saved into this one.
+      isLoading = true;
+      loadedEventId = null;
+      days = [];
+      categories = [];
+      tatamis = [];
+      activeDayIndex = 0;
+      isDirty = false;
+      undoSteps = [];
+      menu = null;
+      startTimeStr = readStartTime(id);
+      moveSource = null;
+      placeSource = null;
+      autoResultBanner = null;
+    } else isRefreshing = true;
+    loadFailed = false;
     try {
-      const data = await invoke<TimetableEditorData>("get_timetable_editor_data", { eventId });
+      const data = await invoke<TimetableEditorData>("get_timetable_editor_data", { eventId: id });
+      // Another event was chosen meanwhile.
+      if (seq !== loadSeq) return;
+      loadedEventId = id;
       tatamis = data.tatamis;
       days = data.days;
       festivalSession = data.festival_session ?? null;
@@ -316,20 +474,45 @@
         activeDayIndex = Math.max(0, days.length - 1);
       }
       isDirty = false;
+      autoResultBanner = null;
+      startUndoHere(true);
     } catch (err: any) {
+      if (seq !== loadSeq) return;
       console.error("Gagal memuat jadwal:", err);
-      notify(`Gagal memuat jadwal: ${err}`);
+      if (first) {
+        // No editing: an empty schedule must not be saved over the real one.
+        loadFailed = true;
+      } else {
+        notify(`Gagal memuat jadwal: ${err}`);
+      }
     } finally {
-      isLoading = false;
+      if (seq === loadSeq) {
+        isLoading = false;
+        isRefreshing = false;
+      }
     }
   }
 
+  // The schedule arrives row by row after the skeleton, and from the side of the chosen day.
+  let shownDay = 0;
+  let wasShown = false;
+  $effect(() => {
+    const day = activeDayIndex;
+    if (isLoading || loadFailed) {
+      wasShown = false;
+      return;
+    }
+    const side = Math.sign(day - shownDay);
+    const before = wasShown;
+    shownDay = day;
+    wasShown = true;
+    if (!gridEl || (before && !side)) return;
+    const rows = gridEl.querySelectorAll("tbody > tr");
+    deal(rows.length > 0 ? rows : gridEl.querySelectorAll(":scope > :not(.bones)"), before ? { x: side * 72, within: gridEl } : { y: 24, within: gridEl });
+  });
+
   // --- Derived Calculations ---
   let activeDay = $derived(days[activeDayIndex] || null);
-
-  let totalSlotsCount = $derived.by(() => {
-    return days.reduce((sum, d) => sum + d.rows.filter((r) => r.row_type === "slot").length, 0);
-  });
 
   /** Split categories with a part (e.g. the final) not on the timetable yet. */
   let missingPartsByCat = $derived.by(() => {
@@ -408,10 +591,6 @@
       let matchGroup = true;
       if (poolGroupFilter === "ALL") {
         matchGroup = true;
-      } else if (poolGroupFilter === "UNASSIGNED") {
-        matchGroup = !fullyScheduled;
-      } else if (poolGroupFilter === "ASSIGNED") {
-        matchGroup = fullyScheduled;
       } else if (poolGroupFilter === "TOURNAMENT") {
         matchGroup = !c.is_festival;
       } else if (poolGroupFilter === "VALID_TOURNAMENT") {
@@ -424,7 +603,7 @@
         matchGroup = c.age_group === poolGroupFilter;
       }
 
-      return matchSearch && matchGroup;
+      return matchSearch && matchGroup && (!poolOnlyOpen || !!q || !fullyScheduled);
     });
   });
 
@@ -441,7 +620,7 @@
   let tatamiTimelines = $derived.by(() => {
     const timelines: Record<number, { totalMatches: number; totalAthletes: number; finishTime: string }> = {};
     for (const [tid, c] of Object.entries(columnTimes)) {
-      timelines[+tid] = { totalMatches: c.matches, totalAthletes: c.athletes, finishTime: formatMinutesToTime(c.finish) };
+      timelines[+tid] = { totalMatches: c.matches, totalAthletes: c.athletes, finishTime: formatMinutesToTime(c.lastEnd) };
     }
     return timelines;
   });
@@ -574,7 +753,6 @@
         festivalSessionElsewhere: festivalSessionOnOtherDay,
         includeLunch: autoIncludeIshoma,
         balanceFinish: autoEqualMatches,
-        preventClashes: autoPreventConflicts,
         rebuildDay: autoOverwriteExisting,
         isAgeGroupSelected: (c) => {
           const grp = ORDERED_GROUPS[getAgeGroupRank(c.age_group, c.nama)] || "Lainnya";
@@ -590,31 +768,22 @@
       return;
     }
 
-    backupDaysForUndo = $state.snapshot(days) as EnrichedTimetableDay[];
     activeDay.rows = result.rows;
+    keepBanner = true;
     markDirty();
     autoScheduleModalOpen = false;
+    gridEl?.scrollTo(0, 0);
 
-    const parts = [`${result.scheduled} kategori`, `${result.clashes.length} bentrok atlet`];
-    if (result.festivalSessionAdded) parts.unshift("sesi FESTIVAL");
+    const parts = [`${result.scheduled} kategori`];
+    if (result.clashes.length > 0) parts.push(`${result.clashes.length} atlet bentrok`);
+    if (result.festivalSessionAdded) parts.unshift("sesi festival");
     if (result.skippedEmpty.length > 0) parts.push(`${result.skippedEmpty.length} kategori tanpa atlet dilewati`);
     autoResultBanner = {
-      title: `Auto-jadwal diterapkan: ${parts.join(" • ")}`,
+      title: `Jadwal disusun: ${parts.join(", ")}`,
       summary: result.perTatami
-        .map((t) => `Tatami ${t.tatamiNumber}: ${t.matches} partai, selesai ${formatMinutesToTime(t.finish)}`)
-        .join(" • "),
+        .map((t) => `Tatami ${t.tatamiNumber}: ${t.matches} partai, selesai ± ${formatMinutesToTime(t.finish)}`)
+        .join(" · "),
     };
-    notify(`Auto-jadwal selesai: ${result.scheduled} kategori, ${result.clashes.length} bentrok.`);
-  }
-
-  function undoLastAutoSchedule() {
-    if (backupDaysForUndo) {
-      days = backupDaysForUndo;
-      backupDaysForUndo = null;
-      autoResultBanner = null;
-      markDirty();
-      notify("Auto-jadwal berhasil diurungkan.");
-    }
   }
 
   // --- Quick Session Prompts ---
@@ -642,7 +811,7 @@
       },
     ];
     markDirty();
-    notify("Sesi FESTIVAL ditambahkan di semua tatami (sesuai roster festival).");
+    void showRow(activeDay.rows.length - 1);
   }
 
   function insertFestivalSession() {
@@ -685,7 +854,7 @@
 
     festivalPromptOpen = false;
     markDirty();
-    notify("Sesi Festival serentak berhasil ditambahkan.");
+    void showRow(activeDay.rows.length - 1);
   }
 
   function insertIshomaSession() {
@@ -707,7 +876,7 @@
 
     ishomaPromptOpen = false;
     markDirty();
-    notify("Sesi ISHOMA serentak berhasil ditambahkan.");
+    void showRow(activeDay.rows.length - 1);
   }
 
   // --- Tatami Addition Directly in Timetable ---
@@ -748,8 +917,9 @@
         });
       });
 
+      editIsFinal = true;
       markDirty();
-      notify(`Tatami ${nextNum} berhasil ditambahkan`);
+      notify(`Tatami ${nextNum} ditambahkan`);
     } catch (err: any) {
       notify(`Gagal menambah tatami: ${err}`);
     }
@@ -764,7 +934,7 @@
     openConfirmModal({
       action: "delete_tatami",
       title: `Hapus Tatami ${t?.tatami_number || tatamiId}`,
-      message: `Apakah Anda yakin ingin menghapus Tatami ${t?.tatami_number}? Seluruh jadwal kategori pada tatami ini akan dilepas dan dikembalikan ke status belum terjadwal di Pool Kategori.`,
+      message: "Kategori di tatami ini kembali ke daftar belum terjadwal. Penghapusan tatami tidak bisa diurungkan.",
       confirmText: "Hapus Tatami",
       isDestructive: true,
       tatamiId,
@@ -787,7 +957,8 @@
       };
       days = [...days, enrichedNewDay];
       activeDayIndex = days.length - 1;
-      notify(`Hari ${dayNum} berhasil ditambahkan`);
+      startUndoHere(!isDirty);
+      notify(`Hari ${dayNum} ditambahkan`);
     } catch (err: any) {
       notify(`Gagal menambah hari: ${err}`);
     }
@@ -800,8 +971,8 @@
     }
     openConfirmModal({
       action: "delete_day",
-      title: `Hapus ${activeDay.label}`,
-      message: `Apakah Anda yakin ingin menghapus ${activeDay.label}? Semua sesi pertandingan pada hari ini akan dihapus dan urutan hari berikutnya akan otomatis diurutkan ulang mulai dari Day 1.`,
+      title: `Hapus ${dayName(activeDay.label)}?`,
+      message: "Semua sesi di hari ini ikut terhapus. Penghapusan hari tidak bisa diurungkan.",
       confirmText: "Hapus Hari",
       isDestructive: true,
       dayId: activeDay.id,
@@ -811,9 +982,9 @@
   function promptDiscardChanges() {
     openConfirmModal({
       action: "discard_changes",
-      title: "Batalkan Perubahan",
-      message: "Buang semua perubahan jadwal yang belum disimpan dan muat ulang jadwal terakhir yang tersimpan?",
-      confirmText: "Buang Perubahan",
+      title: "Buang perubahan?",
+      message: "Jadwal kembali seperti terakhir kali disimpan.",
+      confirmText: "Buang",
       isDestructive: true,
     });
   }
@@ -822,9 +993,9 @@
     if (!activeDay) return;
     openConfirmModal({
       action: "clear_day",
-      title: `Kosongkan ${activeDay.label}`,
-      message: `Kosongkan semua sesi kategori pada ${activeDay.label}? Nomor tanding akan kembali ke status belum terjadwal di Pool Kategori.`,
-      confirmText: "Kosongkan Sesi",
+      title: `Kosongkan ${dayName(activeDay.label)}?`,
+      message: "Semua kategori di hari ini kembali ke daftar belum terjadwal.",
+      confirmText: "Kosongkan",
       isDestructive: true,
     });
   }
@@ -882,6 +1053,7 @@
       moveSource = { ...moveSource, rowIdx: moveSource.rowIdx + 1 };
     }
     markDirty();
+    void showRow(rowIdx + 1);
   }
 
   function moveRow(rowIdx: number, direction: "up" | "down") {
@@ -932,7 +1104,7 @@
     const sesiNum = sessionNumberAt(activeDay.rows, rowIdx);
     placeCategory(cat, rowIdx, targetTatamiId, part);
     const partLabel = part ? ` (${SPLIT_PART_LABEL[part]})` : "";
-    notify(`${cat.nama}${partLabel} ditempatkan di Tatami ${tNum}, sesi #${sesiNum}.`);
+    spoken = `${cat.nama}${partLabel} ditempatkan di Tatami ${tNum}, Sesi ${sesiNum}.`;
   }
 
   // ==================== MANUAL EDITING: PLACE, MOVE, SWAP ====================
@@ -1031,6 +1203,15 @@
     pickerTarget = null;
   }
 
+  function focusFirst(node: HTMLElement) {
+    node.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+  }
+
+  function addRowAtEnd() {
+    addSlotRow();
+    if (activeDay) void showRow(activeDay.rows.length - 1);
+  }
+
   function focusOnMount(node: HTMLInputElement) {
     node.focus();
   }
@@ -1057,7 +1238,7 @@
     const tNum = tatamis.find((t) => t.id === tatamiId)?.tatami_number ?? "";
     const sesiNum = sessionNumberAt(activeDay.rows, rowIdx);
     const partLabel = src.part ? ` (${SPLIT_PART_LABEL[src.part]})` : "";
-    notify(`${src.cat.nama}${partLabel} ditempatkan di Tatami ${tNum}, sesi #${sesiNum}.`);
+    spoken = `${src.cat.nama}${partLabel} ditempatkan di Tatami ${tNum}, Sesi ${sesiNum}.`;
   }
 
   // --- Move / swap mode (supports same-day AND cross-day moves/swaps) ---
@@ -1066,13 +1247,18 @@
   function startMove(rowIdx: number, tatamiId: number) {
     const cell = activeDay?.rows[rowIdx]?.cells.find((c) => c.tatami_id === tatamiId);
     if (!cellHasContent(cell) || !activeDay) return;
+    // The same card again: put it down.
+    if (moveSource?.dayIndex === activeDayIndex && moveSource.rowIdx === rowIdx && moveSource.tatamiId === tatamiId) {
+      moveSource = null;
+      return;
+    }
     placeSource = null;
     moveSource = {
       dayIndex: activeDayIndex,
       rowIdx,
       tatamiId,
       name: cell!.nomor_tanding_id ? cellDisplayName(cell!) : cell!.custom_text || "Kategori",
-      dayLabel: activeDay.label,
+      dayLabel: dayName(activeDay.label),
     };
   }
 
@@ -1096,12 +1282,10 @@
     markDirty();
     const tNum = tatamis.find((t) => t.id === tatamiId)?.tatami_number ?? "";
     const sesiNum = sessionNumberAt(activeDay.rows, rowIdx);
-    const daySuffix = res.crossDay ? ` (${activeDay.label})` : "";
-    notify(
-      res.swapped
-        ? `Ditukar dengan isi Tatami ${tNum}, sesi #${sesiNum}${daySuffix}.`
-        : `Dipindah ke Tatami ${tNum}, sesi #${sesiNum}${daySuffix}.`
-    );
+    const daySuffix = res.crossDay ? ` (${dayName(activeDay.label)})` : "";
+    spoken = res.swapped
+        ? `Ditukar dengan isi Tatami ${tNum}, Sesi ${sesiNum}${daySuffix}.`
+        : `Dipindah ke Tatami ${tNum}, Sesi ${sesiNum}${daySuffix}.`;
   }
 
   function handleEditorKeydown(e: KeyboardEvent) {
@@ -1112,8 +1296,8 @@
       } else if (printMode !== "none") {
         printMode = "none";
         e.preventDefault();
-      } else if (openMenu) {
-        openMenu = null;
+      } else if (menu) {
+        closeMenu();
         e.preventDefault();
       } else if (pickerTarget) {
         closePicker();
@@ -1146,12 +1330,16 @@
       e.preventDefault();
       if (isDirty && !isSaving) handleSaveTimetable();
     }
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z" && !(e.target instanceof Element && e.target.closest("input, textarea, select"))) {
+      e.preventDefault();
+      undo();
+    }
   }
 
   /** Opens conflict modal for one specific slot row. */
   function openRowConflictModal(row: EnrichedTimetableRow, rIdx: number) {
     const sesiNum = activeDaySessionNumbers[rIdx] || rIdx + 1;
-    conflictModalTitle = `Bentrok Jadwal Atlet • Sesi #${sesiNum}`;
+    conflictModalTitle = `Atlet bentrok di Sesi ${sesiNum}`;
     const dayConflicts = liveConflictsByDay[activeDayIndex] || [];
     conflictModalItems = row.conflicts.map((c) => {
       const matched = dayConflicts.find(
@@ -1182,7 +1370,7 @@
       const list = liveConflictsByDay[idx] || [];
       if (list.length > 0) {
         activeDayIndex = idx;
-        conflictModalTitle = `Bentrok Jadwal Atlet • ${days[idx].label}`;
+        conflictModalTitle = `Atlet bentrok di ${dayName(days[idx].label)}`;
         conflictModalItems = list;
         conflictModalOpen = true;
         return;
@@ -1192,7 +1380,9 @@
 
   function showUnscheduled() {
     isSidebarOpen = true;
-    poolGroupFilter = "UNASSIGNED";
+    poolGroupFilter = "ALL";
+    poolSearch = "";
+    poolOnlyOpen = true;
   }
 
   function clearCell(rowIdx: number, tatamiId: number) {
@@ -1311,7 +1501,7 @@
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("ambrilindo:timetable_updated", { detail: { eventId } }));
       }
-      notify("Jadwal tersimpan.");
+      spoken = "Jadwal tersimpan.";
       await loadTimetable();
       return true;
     } catch (err: any) {
@@ -1329,7 +1519,7 @@
       action: "reset_all",
       title: "Reset Seluruh Jadwal Pertandingan",
       message:
-        "Apakah Anda yakin ingin me-reset seluruh jadwal pertandingan? Semua sesi dan baris di semua hari akan dikosongkan secara permanen, dan semua nomor tanding akan kembali ke status belum terjadwal di Pool Kategori.",
+        "Semua sesi di semua hari dihapus permanen dan tidak bisa diurungkan. Kategori dan bagannya tetap ada.",
       confirmText: "Reset Seluruh Jadwal",
       isDestructive: true,
     });
@@ -1395,190 +1585,133 @@
   {/if}
 
   <!-- Header Bar -->
-  <div class="flex items-center justify-between gap-3 pb-4 border-b border-white/[0.08] shrink-0">
+  <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/[0.08] shrink-0">
     <div class="flex items-center gap-2.5 min-w-0">
       <h2 class="text-xl font-black text-white tracking-tight uppercase whitespace-nowrap">
-        Jadwal Pertandingan
+        Jadwal
       </h2>
-      <span class="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-white/[0.06] text-zinc-300 border border-white/[0.1] whitespace-nowrap">
-        {days.length} hari · {totalSlotsCount} sesi
-      </span>
       {#if isDirty}
-        <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-xs font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/35 whitespace-nowrap" role="status">
+        <span in:pop out:popOut class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-sm font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/35 whitespace-nowrap" role="status">
           <span class="w-1.5 h-1.5 rounded-full bg-amber-400" aria-hidden="true"></span>
           Belum disimpan
         </span>
       {/if}
     </div>
 
-    <div class="flex items-center gap-2 shrink-0">
-      {#if openMenu}
-        <!-- Click outside closes the open menu -->
-        <div class="fixed inset-0 z-30" onclick={() => (openMenu = null)} aria-hidden="true"></div>
-      {/if}
-
-      <!-- Direct 1-click Cetak Roster button (replaced 1-item dropdown) -->
+    <div class="flex items-center gap-2 shrink-0 transition-opacity" class:opacity-40={loadFailed} inert={isLoading || isRefreshing || loadFailed}>
+      <button type="button" onclick={undo} disabled={undoSteps.length === 0 || isSaving} class="reveal bg-white/[0.04] hover:bg-white/[0.12] text-zinc-200 hover:text-white border-white/[0.1] disabled:opacity-35" aria-label="Urungkan perubahan terakhir">
+        <svg class="w-[18px] h-[18px] shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3" /></svg>
+        <span class="reveal-label"><span>Urungkan</span></span>
+      </button>
+      <button type="button" onclick={() => (printMode = "simple_roster")} class="reveal bg-white/[0.04] hover:bg-white/[0.12] text-zinc-200 hover:text-white border-white/[0.1]" aria-label="Cetak roster">
+        <svg class="w-[18px] h-[18px] shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M7 8V3h10v5M7 17H4v-7a2 2 0 012-2h12a2 2 0 012 2v7h-3M7 14h10v7H7z" /></svg>
+        <span class="reveal-label"><span>Cetak roster</span></span>
+      </button>
+      <button type="button" onclick={(e) => openMenuAt(e, "page")} class="reveal bg-white/[0.04] hover:bg-white/[0.12] text-zinc-200 hover:text-white border-white/[0.1]" aria-label="Pilihan lain untuk jadwal" aria-haspopup="menu" aria-expanded={menu?.kind === "page"}>
+        <svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>
+        <span class="reveal-label"><span>Lainnya</span></span>
+      </button>
       <button
         type="button"
-        onclick={() => { openMenu = null; printMode = "simple_roster"; }}
-        class="h-9 px-3.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 hover:text-white font-semibold text-xs rounded-xl border border-white/[0.1] transition flex items-center gap-1.5 cursor-pointer"
-        title="Pratinjau & cetak roster jadwal 1 halaman"
+        onclick={openAutoScheduleModal}
+        disabled={!activeDay}
+        class="h-10 px-4 rounded-xl border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 text-sm font-bold flex items-center gap-2 transition cursor-pointer disabled:opacity-40"
       >
-        <svg class="w-3.5 h-3.5 text-zinc-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4H7v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
-        <span>Cetak Roster</span>
+        <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>
+        Susun otomatis
       </button>
-
-      <!-- Atur Jadwal -->
-      <div class="relative">
-        <button
-          onclick={() => (openMenu = openMenu === "atur" ? null : "atur")}
-          class="h-9 px-3.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 hover:text-white font-semibold text-xs rounded-xl border border-white/[0.1] transition flex items-center gap-1.5 {openMenu === 'atur' ? 'relative z-40' : ''}"
-          aria-haspopup="menu"
-          aria-expanded={openMenu === "atur"}
-        >
-          <svg class="w-3.5 h-3.5 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
-          <span>Atur Jadwal</span>
-          <svg class="w-3 h-3 text-zinc-500" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" /></svg>
-        </button>
-        {#if openMenu === "atur"}
-          <div class="absolute right-0 mt-2 w-60 bg-[#181a20] border border-white/10 rounded-xl shadow-2xl py-1.5 z-40" role="menu">
-            <button role="menuitem" class="w-full px-3.5 py-2 text-left text-xs font-semibold text-zinc-300 hover:text-white hover:bg-white/[0.06] transition flex items-center gap-2 disabled:opacity-40 disabled:pointer-events-none" onclick={() => { openMenu = null; openAutoScheduleModal(); }}>
-              <svg class="w-3.5 h-3.5 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
-              <span>Auto-Jadwal…</span>
-            </button>
-            <div class="my-1 border-t border-white/[0.08]"></div>
-            <button role="menuitem" class="w-full px-3.5 py-2 text-left text-xs font-semibold text-zinc-300 hover:text-white hover:bg-white/[0.06] transition flex items-center gap-2 disabled:opacity-40 disabled:pointer-events-none" disabled={!activeDay} onclick={() => { openMenu = null; promptClearDaySlots(); }}>
-              Kosongkan {activeDay?.label ?? "hari ini"}
-            </button>
-            <button
-              role="menuitem"
-              class="w-full px-3.5 py-2 text-left text-xs font-semibold text-rose-400 hover:text-rose-200 hover:bg-rose-500/10 transition flex items-center gap-2"
-              onclick={() => { openMenu = null; promptResetAllTimetable(); }}
-            >
-              Reset seluruh jadwal
-            </button>
-          </div>
-        {/if}
-      </div>
-
-      {#if isDirty}
-        <button onclick={promptDiscardChanges} disabled={isSaving} class="h-9 px-3.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 hover:text-white font-semibold text-xs rounded-xl border border-white/[0.1] transition flex items-center gap-1.5 disabled:opacity-50">
-          Batalkan
-        </button>
-      {/if}
-
       <button
+        type="button"
         onclick={handleSaveTimetable}
         disabled={isSaving || !isDirty}
-        title="Simpan (Ctrl+S)"
-        class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl shadow-md transition active:scale-95 flex items-center gap-1.5 disabled:opacity-40 disabled:active:scale-100 disabled:hover:bg-white"
+        class="h-10 min-w-[122px] px-4 rounded-xl text-sm font-bold flex items-center justify-center transition cursor-pointer disabled:cursor-default {isDirty || isSaving ? 'bg-white text-black hover:bg-zinc-200 shadow-md' : 'bg-emerald-500/10 text-emerald-300'} {isSaving ? 'working' : ''}"
       >
-        {#if isSaving}
-          <span class="w-3.5 h-3.5 border-2 border-black border-t-transparent rounded-full animate-spin"></span>
-          <span>Menyimpan...</span>
-        {:else}
-          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7" />
-          </svg>
-          <span>Simpan</span>
-        {/if}
+        {#key isSaving ? "saving" : isDirty}
+          <span in:pop class="flex items-center gap-1.5 whitespace-nowrap">
+            {#if isSaving}
+              Menyimpan…
+            {:else if isDirty}
+              Simpan
+            {:else}
+              <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
+              Tersimpan
+            {/if}
+          </span>
+        {/key}
       </button>
     </div>
   </div>
 
   <!-- Auto-Schedule Result Banner with Undo -->
   {#if autoResultBanner}
-    <div class="my-3 px-4 py-2.5 bg-emerald-500/10 border border-emerald-500/30 rounded-xl flex items-center justify-between text-xs shrink-0 animate-in fade-in">
-      <div class="flex items-center space-x-2.5">
-        <svg class="w-4 h-4 text-emerald-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
-        <div>
-          <strong class="text-emerald-300 font-bold">{autoResultBanner.title}</strong>
-          <p class="text-[11px] text-zinc-400 font-mono mt-0.5">{autoResultBanner.summary}</p>
+    <div transition:slide={{ duration: isCalm() ? 0 : 220 }} class="mt-3 px-4 py-2.5 bg-emerald-500/10 border border-emerald-500/30 rounded-xl flex items-center justify-between gap-3 shrink-0" role="status">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <svg class="w-5 h-5 text-emerald-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
+        <div class="min-w-0">
+          <strong class="block text-sm text-emerald-200 font-bold">{autoResultBanner.title}</strong>
+          <span class="block text-xs text-zinc-300 mt-0.5">{autoResultBanner.summary}</span>
         </div>
       </div>
-      <div class="flex items-center space-x-2">
-        <button
-          onclick={undoLastAutoSchedule}
-          class="px-2.5 py-1 bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 rounded-lg font-semibold text-[11px] border border-white/10"
-        >
-          Urungkan (Undo)
-        </button>
-        <button
-          onclick={() => (autoResultBanner = null)}
-          class="p-1 text-zinc-500 hover:text-white"
-          title="Tutup banner"
-        >
-          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+      <div class="flex items-center gap-2 shrink-0">
+        <button type="button" onclick={undo} class="h-9 px-3 bg-white/[0.08] hover:bg-white/[0.14] text-zinc-100 rounded-lg font-semibold text-sm">Urungkan</button>
+        <button type="button" onclick={() => (autoResultBanner = null)} class="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white" aria-label="Tutup pesan">
+          <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
         </button>
       </div>
     </div>
   {/if}
 
   <!-- Compact stats strip (one line, leaves the height to the grid) -->
-  <div class="flex flex-wrap items-center gap-x-5 gap-y-1.5 my-3 px-3.5 py-2 bg-[#181a20] border border-white/[0.08] rounded-xl shrink-0 text-xs min-h-9">
+  <div class="relative flex flex-wrap items-center gap-x-5 gap-y-1.5 my-3 px-3.5 py-2 bg-[#181a20] border border-white/[0.08] rounded-xl shrink-0 text-sm min-h-[46px]" class:invisible={loadFailed}>
     {#if isLoading}
-      <span class="text-zinc-500 font-mono text-[11px]">Memuat ringkasan…</span>
-    {:else}
-    <span class="text-zinc-400">Sesi <strong class="font-mono tabular-nums text-white">{totalSlotsCount}</strong></span>
-    <span class="text-zinc-400">Tatami <strong class="font-mono tabular-nums text-white">{tatamis.length}</strong></span>
-    <span class="text-zinc-400">
-      Pertandingan <strong class="font-mono tabular-nums text-white">{summary.finished_matches}</strong><span class="font-mono tabular-nums text-zinc-500">/{summary.total_matches}</span>
-      <span class="ml-1 font-mono tabular-nums text-emerald-400">{summary.overall_pct}%</span>
-    </span>
-    {#if unscheduledTournamentCount > 0}
-      <button
-        type="button"
-        onclick={showUnscheduled}
-        class="inline-flex items-center gap-1.5 h-7 px-2 -mx-1 rounded-lg text-amber-300 hover:bg-amber-500/10 transition cursor-pointer"
-        title="Tampilkan kategori yang belum terjadwal"
-      >
-        <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z" /></svg>
-        Belum terjadwal <strong class="font-mono tabular-nums">{unscheduledTournamentCount}</strong>
-      </button>
-    {:else}
-      <span class="inline-flex items-center gap-1.5 text-emerald-400">
-        <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
-        Semua terjadwal
-      </span>
-    {/if}
-    {#if liveTotalConflicts > 0}
-      <button
-        type="button"
-        onclick={showFirstConflict}
-        class="inline-flex items-center gap-1.5 h-7 px-2 -mx-1 rounded-lg text-rose-300 hover:bg-rose-500/10 transition cursor-pointer"
-        title="Lihat daftar bentrok jadwal atlet (termasuk irisan jam antar tatami)"
-      >
-        <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z" /></svg>
-        Bentrok atlet <strong class="font-mono tabular-nums">{liveTotalConflicts}</strong>
-      </button>
-    {:else}
-      <span class="text-zinc-400">Bentrok atlet <strong class="font-mono tabular-nums text-white">0</strong></span>
-    {/if}
-    <span class="ml-auto text-[11px] text-zinc-500">
-      <span class="font-mono">Esc</span> batal · <span class="font-mono">Ctrl+S</span> simpan
-    </span>
+      <div out:bonesOut class="bones absolute inset-0 px-3.5 flex items-center gap-5" aria-hidden="true">
+        {#each ["w-20", "w-44", "w-40"] as width (width)}
+          <span class="bone h-4 {width}"></span>
+        {/each}
+      </div>
+    {:else if !loadFailed}
+      {#if summary.finished_matches > 0}
+        <span class="text-zinc-300"><strong class="tabular-nums text-white">{summary.finished_matches} dari {summary.total_matches}</strong> partai selesai</span>
+      {:else}
+        <span class="text-zinc-300"><strong class="tabular-nums text-white">{summary.total_matches}</strong> partai</span>
+      {/if}
+      {#key unscheduledTournamentCount > 0}
+        <span in:pop class="flex">
+          {#if unscheduledTournamentCount > 0}
+            <button type="button" onclick={showUnscheduled} class="inline-flex items-center gap-1.5 h-8 px-2.5 -mx-1 rounded-lg text-amber-300 hover:bg-amber-500/10 transition cursor-pointer">
+              <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z" /></svg>
+              <strong class="tabular-nums">{unscheduledTournamentCount}</strong> kategori belum terjadwal
+            </button>
+          {:else}
+            <span class="inline-flex items-center gap-1.5 text-emerald-300"><svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg> Semua kategori terjadwal</span>
+          {/if}
+        </span>
+      {/key}
+      {#key liveTotalConflicts > 0}
+        <span in:pop class="flex">
+          {#if liveTotalConflicts > 0}
+            <button type="button" onclick={showFirstConflict} class="inline-flex items-center gap-1.5 h-8 px-2.5 -mx-1 rounded-lg text-rose-300 hover:bg-rose-500/10 transition cursor-pointer">
+              <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z" /></svg>
+              <strong class="tabular-nums">{liveTotalConflicts}</strong> atlet bentrok
+            </button>
+          {:else}
+            <span class="inline-flex items-center gap-1.5 text-emerald-300"><svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg> Tidak ada atlet bentrok</span>
+          {/if}
+        </span>
+      {/key}
     {/if}
   </div>
 
   <!-- Main Body: Category Pool Sidebar + Timetable Grid -->
-  <div class="flex-1 flex min-h-0 gap-3 overflow-hidden">
+  <div class="flex-1 flex min-h-0 gap-3 overflow-hidden" inert={isRefreshing} aria-busy={isLoading || isRefreshing}>
     <!-- 1. Left Category Pool Sidebar (Collapsible) -->
     {#if isSidebarOpen}
-      <aside class="w-72 bg-[#181a20] border border-white/[0.08] rounded-2xl flex flex-col shrink-0 p-3 overflow-hidden shadow-lg">
+      <aside in:slide={{ axis: "x", duration: isCalm() ? 0 : 260 }} class="w-72 bg-[#181a20] border border-white/[0.08] rounded-2xl flex flex-col shrink-0 p-3 overflow-hidden shadow-lg">
         <div class="flex items-center justify-between pb-2 border-b border-white/[0.06] shrink-0">
-          <div>
-            <h4 class="text-sm font-bold text-white">Kategori <span class="text-zinc-500 font-normal tabular-nums">({categories.length})</span></h4>
-            {#if isLoading}
-              <span class="text-xs text-zinc-500">Memuat…</span>
-            {:else}
-              <span class="text-xs {unscheduledTournamentCount === 0 ? 'text-emerald-400' : 'text-amber-300'}">
-                {unscheduledTournamentCount === 0 ? 'Semua terjadwal' : `${unscheduledTournamentCount} belum terjadwal`}
-              </span>
-            {/if}
-          </div>
+          <h4 class="text-base font-bold text-white">Kategori</h4>
           <button
             onclick={() => (isSidebarOpen = false)}
-            class="text-zinc-400 hover:text-white p-1 rounded-lg hover:bg-white/[0.06] transition flex items-center space-x-1"
+            class="w-9 h-9 -my-1 -mr-1 text-zinc-400 hover:text-white rounded-lg hover:bg-white/[0.06] transition flex items-center justify-center"
             title="Sembunyikan daftar kategori"
             aria-label="Sembunyikan daftar kategori"
           >
@@ -1589,43 +1722,68 @@
         </div>
 
         <!-- Filter & Search in Pool -->
-        <div class="py-2 space-y-1.5 shrink-0 border-b border-white/[0.06]">
+        <div class="py-2.5 space-y-2 shrink-0 border-b border-white/[0.06]">
+          <div class="grid grid-cols-2 p-1 rounded-xl bg-[#111215] border border-white/[0.08]" role="radiogroup" aria-label="Kategori yang ditampilkan">
+            {#each [{ open: true, label: "Belum", count: unscheduledTournamentCount }, { open: false, label: "Semua", count: categories.length }] as view (view.open)}
+              <button
+                type="button"
+                role="radio"
+                aria-checked={poolOnlyOpen === view.open}
+                aria-label="{view.open ? 'Belum terjadwal' : 'Semua kategori'}: {view.count}"
+                onclick={() => (poolOnlyOpen = view.open)}
+                class="relative isolate h-9 rounded-lg text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer {poolOnlyOpen === view.open ? 'text-black' : 'text-zinc-400 hover:text-white'}"
+              >
+                {view.label}
+                <span class="tabular-nums opacity-70" class:invisible={isLoading || loadFailed}>{view.count}</span>
+                <span class="mark bg-white" use:glideMark={{ group: "timetable-pool", on: poolOnlyOpen === view.open }} aria-hidden="true"></span>
+              </button>
+            {/each}
+          </div>
           <input
             type="text"
             bind:value={poolSearch}
             placeholder="Cari kategori"
             aria-label="Cari kategori"
-            class="w-full h-8 bg-[#14161b] text-sm text-white px-2.5 rounded-lg border border-white/[0.08] focus:border-white/40 outline-none select-text"
+            class="w-full h-9 bg-[#14161b] text-sm text-white px-3 rounded-lg border border-white/[0.08] focus:border-white/40 outline-none select-text"
           />
 
           <select
             bind:value={poolGroupFilter}
             aria-label="Filter kategori"
-            class="w-full h-8 bg-[#14161b] text-sm text-zinc-300 px-2 rounded-lg border border-white/[0.08] focus:border-white/40 outline-none"
+            class="w-full h-9 bg-[#14161b] text-sm text-zinc-300 px-2.5 rounded-lg border border-white/[0.08] focus:border-white/40 outline-none"
           >
-            <option value="ALL">Semua Kategori ({categories.length})</option>
-            <option value="UNASSIGNED">Belum Terjadwal ({unscheduledTournamentCount})</option>
-            <option value="ASSIGNED">Sudah Terjadwal ({categories.length - unscheduledTournamentCount})</option>
-            <option value="VALID_TOURNAMENT">Turnamen Valid (&gt;1 Atlet)</option>
-            <option value="SOLO">Tunggal (Solo)</option>
-            {#if hasFestivalCategories}
-              <option value="TOURNAMENT">Turnamen Saja</option>
-              <option value="FESTIVAL">Festival Saja</option>
-            {/if}
-            {#each ORDERED_GROUPS as grp}
+            <option value="ALL">Semua kelompok umur</option>
+            {#each ORDERED_GROUPS.filter((g) => categories.some((x) => x.age_group === g)) as grp}
               <option value={grp}>{grp}</option>
             {/each}
+            <option value="SOLO">Hanya 1 atlet atau kosong</option>
+            <option value="VALID_TOURNAMENT">Lebih dari 1 atlet</option>
+            {#if hasFestivalCategories}
+              <option value="TOURNAMENT">Bukan festival</option>
+              <option value="FESTIVAL">Festival</option>
+            {/if}
           </select>
         </div>
 
         <!-- Chips Pool List (Ultra-Compact) -->
-        <div class="flex-1 overflow-y-auto space-y-1.5 pt-2 pr-1 scrollbar-thin">
+        <div class="relative flex-1 overflow-y-auto space-y-1.5 pt-2 pr-1 scrollbar-thin">
+          {#if isLoading}
+            <div out:bonesOut class="bones absolute inset-0 pt-2 pr-1 space-y-1.5" aria-hidden="true">
+              {#each { length: 8 } as _, i (i)}
+                <div class="h-[76px] rounded-xl border border-white/[0.06] bg-[#14161b] px-2.5 py-3 space-y-2.5">
+                  <div class="bone h-4 {i % 3 === 1 ? 'w-3/5' : 'w-4/5'}"></div>
+                  <div class="bone h-3 w-1/2"></div>
+                </div>
+              {/each}
+            </div>
+          {/if}
           {#each poolSortedCategories as cat (cat.id)}
             {@const isAssigned = assignedCategoryIds.has(cat.id)}
             {@const missing = missingPartsByCat.get(cat.id)}
             {@const isPicked = placeSource?.cat.id === cat.id}
             <div
-              class="rounded-xl border transition {isPicked
+              data-card="pool:{cat.id}"
+              class="relative rounded-xl border transition-colors {isPicked
                 ? 'bg-sky-500/10 border-sky-400 ring-2 ring-sky-400/30'
                 : isAssigned && !missing
                   ? 'bg-[#14161b]/40 border-white/[0.04]'
@@ -1643,8 +1801,8 @@
                     ? `Pilih untuk menempatkan ${SPLIT_PART_LABEL[missing[0]]}, lalu klik sel kosong di jadwal`
                     : "Pilih, lalu klik sel kosong di jadwal"}
               >
-                <span class="block text-[13px] font-semibold leading-snug line-clamp-2 {isAssigned && !missing ? 'text-zinc-500' : 'text-white'}" title={cat.nama}>{cat.nama}</span>
-                <span class="mt-0.5 flex items-center gap-1.5 text-[11px] text-zinc-500">
+                <span class="block text-sm font-semibold leading-snug line-clamp-2 {isAssigned && !missing ? 'text-zinc-500' : 'text-white'}" title={cat.nama}>{cat.nama}</span>
+                <span class="mt-0.5 flex items-center gap-1.5 text-xs text-zinc-400">
                   <span class={cat.discipline === "kata" ? "text-purple-300/90" : "text-sky-300/90"}>{cat.discipline === "kata" ? "Kata" : "Kumite"}</span>
                   <span aria-hidden="true">·</span>
                   <span class="truncate">{cat.age_group}</span>
@@ -1656,16 +1814,16 @@
               <div class="px-2.5 pb-2 flex items-center gap-1 flex-wrap">
                 {#if isAssigned && missing}
                   <span class="w-full text-[11px] font-semibold text-amber-300">{missing.map((p) => SPLIT_PART_LABEL[p]).join(", ")} belum terjadwal</span>
-                  <span class="text-[11px] text-zinc-500 mr-0.5">Taruh {SPLIT_PART_LABEL[missing[0]]}</span>
+                  <span class="text-xs text-zinc-400 mr-0.5">Taruh {SPLIT_PART_LABEL[missing[0]]} di tatami</span>
                   {#each tatamis as t (t.id)}
                     <button
                       type="button"
                       onclick={() => quickAssignFromPool(cat, t.id, missing[0])}
-                      class="h-7 min-w-9 px-2 rounded-lg bg-amber-500/15 hover:bg-amber-400 hover:text-black text-amber-200 border border-amber-500/30 text-[11px] font-bold font-mono transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/50"
+                      class="h-8 min-w-8 px-2 rounded-lg bg-amber-500/15 hover:bg-amber-400 hover:text-black text-amber-200 border border-amber-500/30 text-sm font-bold tabular-nums transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/50"
                       title={`Taruh ${SPLIT_PART_LABEL[missing[0]]} di sesi kosong pertama Tatami ${t.tatami_number}`}
                       aria-label={`Taruh ${cat.nama} ${SPLIT_PART_LABEL[missing[0]]} di Tatami ${t.tatami_number}`}
                     >
-                      T{t.tatami_number}
+                      {t.tatami_number}
                     </button>
                   {/each}
                 {:else if isAssigned}
@@ -1674,25 +1832,30 @@
                     Terjadwal
                   </span>
                 {:else}
-                  <span class="text-[11px] text-zinc-500 mr-0.5">Taruh cepat</span>
+                  <span class="text-xs text-zinc-400 mr-0.5">Taruh di tatami</span>
                   {#each tatamis as t (t.id)}
                     <button
                       type="button"
                       onclick={() => quickAssignFromPool(cat, t.id)}
-                      class="h-7 min-w-9 px-2 rounded-lg bg-white/[0.06] hover:bg-white hover:text-black text-zinc-200 text-[11px] font-bold font-mono transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+                      class="h-8 min-w-8 px-2 rounded-lg bg-white/[0.06] hover:bg-white hover:text-black text-zinc-200 text-sm font-bold tabular-nums transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
                       title={`Taruh di sesi kosong pertama Tatami ${t.tatami_number}`}
                       aria-label={`Taruh ${cat.nama} di Tatami ${t.tatami_number}`}
                     >
-                      T{t.tatami_number}
+                      {t.tatami_number}
                     </button>
                   {/each}
                 {/if}
               </div>
             </div>
           {/each}
-          {#if poolFilteredCategories.length === 0}
-            <div class="py-10 text-center text-zinc-500 text-sm">
-              Tidak ada kategori
+          {#if poolFilteredCategories.length === 0 && !isLoading && !loadFailed}
+            <div class="py-10 flex flex-col items-center gap-2 text-center text-sm {poolOnlyOpen && !poolSearch && unscheduledTournamentCount === 0 ? 'text-emerald-300' : 'text-zinc-400'}">
+              {#if poolOnlyOpen && !poolSearch && unscheduledTournamentCount === 0 && categories.length > 0}
+                <svg class="w-7 h-7" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
+                Semua sudah terjadwal
+              {:else}
+                Tidak ada kategori
+              {/if}
             </div>
           {/if}
         </div>
@@ -1718,143 +1881,93 @@
     {/if}
 
     <!-- 2. Right Timetable Workspace Grid -->
-    <div class="flex-1 flex flex-col min-w-0 overflow-hidden">
+    <div class="relative flex-1 flex flex-col min-w-0 overflow-hidden">
       <!-- Day tabs | start time, date, + Sesi, + Tatami -->
-      <div class="flex flex-wrap items-center justify-between gap-2 pb-3 shrink-0">
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-3 shrink-0 transition-opacity" class:opacity-40={loadFailed} inert={isLoading || loadFailed}>
         <div class="flex items-center gap-1.5 overflow-x-auto scrollbar-none">
+          {#if isLoading}
+            <span class="bone h-9 w-20 rounded-xl" aria-hidden="true"></span>
+          {/if}
           {#each days as day, idx}
-            <div class="flex items-center rounded-xl border transition {activeDayIndex === idx ? 'bg-white text-black border-white shadow-sm' : 'bg-white/[0.04] text-zinc-300 border-white/[0.08] hover:bg-white/[0.08]'}">
-              <button onclick={() => (activeDayIndex = idx)} class="h-8 pl-3.5 {activeDayIndex === idx && days.length > 1 ? 'pr-1.5' : 'pr-3.5'} text-xs font-semibold cursor-pointer">
-                {day.label}
+            <div class="relative isolate flex items-center rounded-xl border transition-colors {activeDayIndex === idx ? 'text-black border-transparent' : 'bg-white/[0.04] text-zinc-300 border-white/[0.08] hover:bg-white/[0.08]'}">
+              <button onclick={() => (activeDayIndex = idx)} class="h-9 pl-3.5 {activeDayIndex === idx && days.length > 1 ? 'pr-1.5' : 'pr-3.5'} text-sm font-semibold whitespace-nowrap cursor-pointer">
+                {dayName(day.label)}
               </button>
               {#if activeDayIndex === idx && days.length > 1}
                 <button
                   onclick={promptDeleteCurrentDay}
                   disabled={isConfirmLoading}
-                  class="h-8 pr-2.5 pl-1 text-zinc-500 hover:text-rose-600 transition cursor-pointer"
-                  title="Hapus {day.label}"
-                  aria-label="Hapus {day.label}"
+                  class="h-9 pr-2.5 pl-1 text-zinc-500 hover:text-rose-600 transition cursor-pointer"
+                  title="Hapus {dayName(day.label)}"
+                  aria-label="Hapus {dayName(day.label)}"
                 >
                   <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M6 18L18 6M6 6l12 12" /></svg>
                 </button>
               {/if}
+              <span class="mark bg-white" use:glideMark={{ group: "timetable-day", on: activeDayIndex === idx }} aria-hidden="true"></span>
             </div>
           {/each}
           <button
             onclick={handleAddDay}
-            class="h-8 px-2.5 bg-white/[0.03] hover:bg-white/[0.06] text-zinc-400 hover:text-white text-xs font-semibold rounded-xl border border-dashed border-white/[0.15] transition cursor-pointer whitespace-nowrap"
+            class="h-9 px-3 bg-white/[0.03] hover:bg-white/[0.06] text-zinc-400 hover:text-white text-sm font-semibold rounded-xl border border-dashed border-white/[0.15] transition cursor-pointer whitespace-nowrap"
           >
             + Hari
           </button>
         </div>
 
-        <div class="flex items-center gap-2">
-          <label class="h-8 flex items-center gap-1.5 bg-[#181a20] px-2.5 rounded-xl border border-white/[0.08]">
-            <span class="text-[10px] font-mono text-zinc-400 uppercase">Mulai</span>
-            <input type="time" bind:value={startTimeStr} class="bg-transparent text-xs text-white outline-none font-mono cursor-pointer" />
+        <div class="flex flex-wrap items-center gap-2">
+          <label class="h-9 flex items-center gap-2 bg-[#181a20] px-3 rounded-xl border border-white/[0.08]">
+            <span class="text-sm text-zinc-400 whitespace-nowrap">Jam mulai</span>
+            <input type="time" bind:value={startTimeStr} onchange={() => saveStartTime(eventId, startTimeStr)} class="bg-transparent text-sm text-white outline-none cursor-pointer" />
           </label>
+          {#if isLoading}
+            <span class="bone h-9 w-52 rounded-xl" aria-hidden="true"></span>
+          {/if}
           {#if activeDay}
-            <label class="h-8 flex items-center gap-1.5 bg-[#181a20] px-2.5 rounded-xl border border-white/[0.08]">
-              <span class="text-[10px] font-mono text-zinc-400 uppercase">Tanggal</span>
-              <input type="date" bind:value={activeDay.tanggal} onchange={markDirty} class="bg-transparent text-xs text-white outline-none font-mono cursor-pointer" />
+            <label class="h-9 flex items-center gap-2 bg-[#181a20] px-3 rounded-xl border border-white/[0.08]">
+              <span class="text-sm text-zinc-400">Tanggal</span>
+              <input type="date" bind:value={activeDay.tanggal} onchange={markDirty} class="bg-transparent text-sm text-white outline-none cursor-pointer" />
             </label>
           {/if}
 
-          <div class="relative">
-            <button
-              onclick={() => (openMenu = openMenu === "sesi" ? null : "sesi")}
-              class="h-8 px-2.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-300 hover:text-white text-xs font-semibold rounded-xl border border-white/[0.08] transition flex items-center gap-1.5 cursor-pointer {openMenu === 'sesi' ? 'relative z-40' : ''}"
-              aria-haspopup="menu"
-              aria-expanded={openMenu === "sesi"}
-            >
-              <span>+ Sesi</span>
-              <svg class="w-3 h-3 text-zinc-500" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" /></svg>
-            </button>
-            {#if openMenu === "sesi"}
-              <div class="absolute right-0 mt-2 w-48 bg-[#181a20] border border-white/10 rounded-xl shadow-2xl py-1.5 z-40" role="menu">
-                <button role="menuitem" class="w-full px-3.5 py-2 text-left text-xs font-semibold text-zinc-300 hover:text-white hover:bg-white/[0.06] transition flex items-center gap-2 disabled:opacity-40 disabled:pointer-events-none" disabled={!activeDay} onclick={() => { openMenu = null; addSlotRow(); }}>Sesi kosong</button>
-                <button role="menuitem" class="w-full px-3.5 py-2 text-left text-xs font-semibold text-zinc-300 hover:text-white hover:bg-white/[0.06] transition flex items-center gap-2 disabled:opacity-40 disabled:pointer-events-none" disabled={!activeDay} onclick={() => { openMenu = null; openFestivalSessionPrompt(); }}>{festivalSession ? "Sesi Festival" : "Sesi Festival…"}</button>
-                <button role="menuitem" class="w-full px-3.5 py-2 text-left text-xs font-semibold text-zinc-300 hover:text-white hover:bg-white/[0.06] transition flex items-center gap-2 disabled:opacity-40 disabled:pointer-events-none" disabled={!activeDay} onclick={() => { openMenu = null; ishomaPromptOpen = true; }}>ISHOMA…</button>
-              </div>
-            {/if}
-          </div>
-
-          <button onclick={handleAddTatami} class="h-8 px-2.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-300 hover:text-white text-xs font-semibold rounded-xl border border-white/[0.08] transition flex items-center gap-1.5 cursor-pointer">+ Tatami</button>
+          <button onclick={handleAddTatami} class="h-9 px-3 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-300 hover:text-white text-sm font-semibold whitespace-nowrap rounded-xl border border-white/[0.08] transition flex items-center gap-1.5 cursor-pointer">+ Tatami</button>
         </div>
       </div>
 
-      {#if placeSource}
-        <div class="mb-2 px-3.5 py-2 rounded-xl border border-sky-500/30 bg-sky-500/10 flex items-center justify-between gap-3 shrink-0" role="status">
-          <span class="text-sm text-sky-200 truncate">
-            Menempatkan <strong class="text-white">{placeSource.cat.nama}{placeSource.part ? ` (${SPLIT_PART_LABEL[placeSource.part]})` : ""}</strong>. Klik sel kosong di jadwal.
-          </span>
-          <button
-            type="button"
-            onclick={cancelPlace}
-            class="shrink-0 px-2.5 py-1 rounded-lg text-xs font-semibold text-sky-200 border border-sky-500/30 hover:bg-sky-500/20 transition"
-          >
-            Batal <span class="font-mono text-[11px] opacity-70">Esc</span>
-          </button>
-        </div>
-      {/if}
-
-      {#if moveSource}
-        <div class="mb-2 px-3.5 py-2 rounded-xl border border-sky-500/30 bg-sky-500/10 flex items-center justify-between gap-3 shrink-0" role="status">
-          <span class="text-xs text-sky-200 truncate">
-            Memindahkan <strong class="text-white">{moveSource.name}</strong>{#if activeDay && moveSource.dayIndex !== activeDayIndex} <span class="text-sky-300">(dari {moveSource.dayLabel} → {activeDay.label})</span>{/if}. Klik sel tujuan; sel yang sudah terisi akan ditukar.
-          </span>
-          <button
-            type="button"
-            onclick={cancelMove}
-            class="shrink-0 px-2.5 py-1 rounded-lg text-xs font-semibold text-sky-200 border border-sky-500/30 hover:bg-sky-500/20 transition"
-          >
-            Batal <span class="font-mono text-[10px] opacity-70">Esc</span>
-          </button>
-        </div>
-      {/if}
-
       <!-- Timetable Grid Table Container -->
-      <div class="flex-1 overflow-y-auto min-h-0 rounded-2xl border border-white/[0.08] bg-[#181a20] shadow-lg flex flex-col scrollbar-thin">
+      <div bind:this={gridEl} class="relative flex-1 overflow-y-auto min-h-0 rounded-2xl border border-white/[0.08] bg-[#181a20] shadow-lg flex flex-col scrollbar-thin">
         {#if isLoading}
-          <div class="flex-1 flex items-center justify-center py-20 text-zinc-500">
-            <div class="w-5 h-5 border-2 border-white/20 border-t-white rounded-full animate-spin mr-3"></div>
-            <span class="text-xs font-mono">Memuat jadwal pertandingan...</span>
+          <TimetableSkeleton columns={expectedTatamis} />
+        {:else if loadFailed}
+          <div class="flex-1 flex flex-col items-center justify-center gap-3 py-20" role="alert">
+            <span class="text-base font-semibold text-zinc-200">Jadwal belum bisa dibuka</span>
+            <button onclick={loadTimetable} class="h-11 px-5 bg-white text-black hover:bg-zinc-200 font-bold text-sm rounded-xl shadow-md">Coba lagi</button>
           </div>
         {:else if !activeDay || activeDay.rows.length === 0}
           <div class="flex-1 flex flex-col items-center justify-center py-20 text-zinc-500">
-            <span class="text-sm font-semibold text-zinc-300">Belum ada sesi di hari ini</span>
+            <span class="text-base font-semibold text-zinc-200">Belum ada sesi di hari ini</span>
             <div class="flex items-center space-x-2 mt-3">
-              <button
-                onclick={openAutoScheduleModal}
-                class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl shadow-md transition flex items-center gap-1.5"
-              >
-                <svg class="w-4 h-4 text-amber-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
-                  <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
-                </svg>
-                <span>Auto-jadwal</span>
+              <button onclick={openAutoScheduleModal} class="h-11 px-5 bg-white text-black hover:bg-zinc-200 font-bold text-sm rounded-xl shadow-md transition flex items-center gap-2">
+                <svg class="w-4 h-4 text-amber-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>
+                Susun otomatis
               </button>
-              <button
-                onclick={addSlotRow}
-                class="h-9 px-3.5 bg-white/[0.04] text-zinc-200 border border-white/[0.1] hover:bg-white/[0.08] font-semibold text-xs rounded-xl transition"
-              >
-                Tambah sesi manual
-              </button>
+              <button onclick={addRowAtEnd} class="h-11 px-5 bg-white/[0.04] text-zinc-200 border border-white/[0.1] hover:bg-white/[0.08] font-semibold text-sm rounded-xl transition">Isi sendiri</button>
             </div>
           </div>
         {:else}
           <table class="w-full text-left border-collapse">
-            <thead class="bg-[#111215] text-zinc-400 font-mono text-[11px] uppercase tracking-wider sticky top-0 z-10 border-b border-white/[0.08]">
+            <thead class="bg-[#111215] text-zinc-400 text-sm sticky top-0 z-10 border-b border-white/[0.08]">
               <tr>
-                <th class="py-3 px-4 w-40 min-w-36 font-semibold">Sesi</th>
+                <th class="sticky left-0 z-[1] bg-[#111215] py-3 px-4 w-36 min-w-36 font-semibold">Sesi</th>
                 {#each tatamis as tatami}
                   {@const tMeta = tatamiTimelines[tatami.id]}
-                  <th class="py-2.5 px-3 font-semibold border-l border-white/[0.06]">
+                  <th class="group/head py-2.5 px-3 min-w-[200px] font-semibold border-l border-white/[0.06]">
                     <div class="flex items-center justify-between gap-1.5">
                       <div>
                         <span class="text-white font-bold">Tatami {tatami.tatami_number}</span>
                         {#if tMeta}
-                          <span class="block text-[11px] font-mono text-zinc-400 font-normal normal-case tracking-normal">
-                            <span title="Perkiraan selesai">{tMeta.totalMatches} partai · ~{tMeta.finishTime}</span>
+                          <span class="block text-xs text-zinc-400 font-normal tabular-nums">
+                            {tMeta.totalMatches} partai{#if tMeta.totalMatches > 0}, selesai ± {tMeta.finishTime}{/if}
                           </span>
                         {/if}
                       </div>
@@ -1866,7 +1979,7 @@
                           onclick={() => promptRemoveTatami(tatami.id)}
                           title={`Hapus Tatami ${tatami.tatami_number}`}
                           aria-label={`Hapus Tatami ${tatami.tatami_number}`}
-                          class="w-7 h-7 rounded-lg text-zinc-500 hover:text-rose-300 hover:bg-rose-500/10 flex items-center justify-center transition cursor-pointer shrink-0"
+                          class="w-8 h-8 rounded-lg text-zinc-400 hover:text-rose-300 hover:bg-rose-500/10 flex items-center justify-center transition cursor-pointer shrink-0 [@media(hover:hover)]:opacity-0 group-hover/head:opacity-100 focus-visible:opacity-100"
                         >
                           <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
                             <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
@@ -1876,47 +1989,39 @@
                     </div>
                   </th>
                 {/each}
-                <th class="py-3 px-2 w-20 text-center font-semibold border-l border-white/[0.06]"><span class="sr-only">Aksi sesi</span></th>
+                <th class="py-3 px-2 w-14 text-center font-semibold border-l border-white/[0.06]"><span class="sr-only">Aksi sesi</span></th>
               </tr>
             </thead>
             <tbody class="divide-y divide-white/[0.04] text-xs">
               {#each activeDay.rows as row, rIdx}
                 {#if row.row_type === "label"}
                   <!-- ISHOMA / Break Banner Row -->
-                  <tr class="bg-amber-500/[0.04] hover:bg-amber-500/[0.07] transition group">
-                    <td class="py-3 px-4 align-middle">
+                  <tr data-card="row:{row.label_text}:{row.time_label}" class="relative bg-amber-500/[0.04] hover:bg-amber-500/[0.07] transition group">
+                    <td class="sticky left-0 z-[7] bg-[#1c1b1d] border-r border-white/[0.06] py-3 px-4 align-middle">
                       <input
                         type="text"
                         bind:value={row.time_label}
                         onchange={markDirty}
-                        placeholder="Waktu break"
-                        class="w-full bg-[#14161b] text-amber-300 font-mono text-xs px-2.5 py-1.5 rounded-lg border border-amber-500/20 outline-none"
+                        placeholder="Jam" aria-label="Jam istirahat"
+                        class="w-full bg-[#14161b] text-amber-300 text-sm px-2.5 py-1.5 rounded-lg border border-amber-500/20 outline-none"
                       />
                     </td>
                     <td colspan={tatamis.length} class="py-3 px-4 align-middle border-l border-white/[0.06]">
                       <div class="flex items-center space-x-2">
-                        <span class="px-1.5 py-0.5 rounded text-[11px] font-semibold bg-amber-500/20 text-amber-300">Jeda</span>
+                        <span class="px-1.5 py-0.5 rounded text-[11px] font-semibold bg-amber-500/20 text-amber-300">{isLunchText(row.label_text) || isJedaText(row.label_text) ? "Istirahat" : "Acara"}</span>
                         <input
                           type="text"
                           bind:value={row.label_text}
                           onchange={markDirty}
-                          placeholder="Keterangan Break / Upacara"
-                          class="flex-1 bg-[#14161b] text-amber-200 font-bold text-xs px-3 py-1.5 rounded-lg border border-amber-500/20 outline-none uppercase"
+                          placeholder="Nama istirahat" aria-label="Nama istirahat"
+                          class="flex-1 bg-[#14161b] text-amber-200 font-bold text-sm px-3 py-1.5 rounded-lg border border-amber-500/20 outline-none uppercase"
                         />
                       </div>
                     </td>
                     <td class="py-3 px-3 text-center align-middle border-l border-white/[0.06]">
-                      <div class="grid grid-cols-2 gap-0.5 place-items-center opacity-70 group-hover:opacity-100 focus-within:opacity-100 transition">
-                        <button onclick={() => moveRow(rIdx, "up")} disabled={rIdx === 0} class="w-7 h-7 rounded-md flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/[0.06] disabled:opacity-20" title="Geser ke atas" aria-label="Geser sesi ke atas">
-                          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 15l7-7 7 7"/></svg>
-                        </button>
-                        <button onclick={() => moveRow(rIdx, "down")} disabled={rIdx === activeDay.rows.length - 1} class="w-7 h-7 rounded-md flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/[0.06] disabled:opacity-20" title="Geser ke bawah" aria-label="Geser sesi ke bawah">
-                          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
-                        </button>
-                        <button onclick={() => deleteRow(rIdx)} class="w-7 h-7 rounded-md flex items-center justify-center text-zinc-500 hover:text-rose-300 hover:bg-rose-500/10" title="Hapus sesi" aria-label="Hapus sesi">
-                          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
-                        </button>
-                      </div>
+                      <button type="button" onclick={(e) => openMenuAt(e, "row", rIdx)} class="w-9 h-9 rounded-lg inline-flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/[0.08] cursor-pointer" aria-label="Pilihan untuk istirahat ini" aria-haspopup="menu">
+                        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>
+                      </button>
                     </td>
                   </tr>
                 {:else}
@@ -1924,16 +2029,16 @@
                   {@const sesiNum = activeDaySessionNumbers[rIdx] || rIdx + 1}
                   <tr class="hover:bg-white/[0.02] transition group {row.conflicts.length > 0 ? 'bg-rose-500/[0.03]' : ''}">
                     <!-- Time Column -->
-                    <td class="py-3 px-4 align-top w-40 min-w-36">
+                    <td class="sticky left-0 z-[7] bg-[#181a20] border-r border-white/[0.06] py-3 px-4 align-top w-36 min-w-36">
                       <div class="space-y-1">
                         <span class="text-sm font-bold text-zinc-200 block px-0.5">
-                          Sesi <span class="font-mono tabular-nums">{sesiNum}</span>
+                          Sesi <span class="tabular-nums">{sesiNum}</span>
                         </span>
                         <input
                           type="text"
                           bind:value={row.time_label}
                           onchange={markDirty}
-                          placeholder="Catatan (opsional)"
+                          placeholder="Catatan"
                           title="Label bebas untuk sesi ini. Jam mulai tiap kategori dihitung otomatis."
                           class="w-full bg-[#14161b] text-zinc-200 text-xs px-2 py-1 rounded-lg border border-white/[0.08] focus:border-white/40 outline-none placeholder:text-zinc-600 select-text"
                         />
@@ -1945,7 +2050,7 @@
                             <svg class="w-3 h-3 text-rose-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/>
                             </svg>
-                            <span class="truncate">{row.conflicts.length} bentrok</span>
+                            <span class="truncate">{row.conflicts.length} atlet bentrok</span>
                           </button>
                         {/if}
                       </div>
@@ -1961,10 +2066,10 @@
                           <button
                             type="button"
                             onclick={() => dropPlaceOn(rIdx, tatami.id)}
-                            class="group/target absolute inset-1.5 z-[5] rounded-xl border-2 border-dashed border-sky-400/40 bg-[#14161b]/60 hover:bg-sky-500/15 hover:border-sky-400 transition flex items-center justify-center"
+                            in:pop class="group/target absolute inset-1.5 z-[5] rounded-xl border-2 border-dashed border-sky-400/40 bg-[#15202b] hover:bg-[#173247] hover:border-sky-400 transition flex items-center justify-center"
                             aria-label="Tempatkan {placeSource.cat.nama} di Tatami {tatami.tatami_number} sesi {sesiNum}"
                           >
-                            <span class="px-2 py-0.5 rounded-full bg-sky-500/20 group-hover/target:bg-sky-400 text-sky-200 group-hover/target:text-black text-[11px] font-bold transition">
+                            <span class="px-2 py-0.5 rounded-full bg-sky-500/20 group-hover/target:bg-sky-400 text-sky-200 group-hover/target:text-black text-sm font-bold transition">
                               Taruh di sini
                             </span>
                           </button>
@@ -1973,108 +2078,57 @@
                           <button
                             type="button"
                             onclick={() => dropMoveOn(rIdx, tatami.id)}
-                            class="group/target absolute inset-1.5 z-[5] rounded-xl border-2 border-dashed border-sky-400/40 bg-[#14161b]/60 hover:bg-sky-500/15 hover:border-sky-400 transition flex items-center justify-center"
+                            in:pop class="group/target absolute inset-1.5 z-[5] rounded-xl border-2 border-dashed border-sky-400/40 hover:border-sky-400 transition flex {cellHasContent(cell) ? 'items-start justify-end p-1.5 bg-sky-500/[0.06] hover:bg-sky-500/20' : 'items-center justify-center bg-[#15202b] hover:bg-[#173247]'}"
                             aria-label="{cellHasContent(cell) ? 'Tukar dengan' : 'Pindahkan ke'} Tatami {tatami.tatami_number} sesi {sesiNum}"
                           >
-                            <span class="px-2 py-0.5 rounded-full bg-sky-500/20 group-hover/target:bg-sky-400 text-sky-200 group-hover/target:text-black text-[11px] font-bold transition">
+                            <span class="px-2.5 py-1 rounded-full bg-[#16384f] group-hover/target:bg-sky-400 text-sky-100 group-hover/target:text-black text-sm font-bold transition">
                               {cellHasContent(cell) ? "Tukar" : "Pindah ke sini"}
                             </span>
                           </button>
                         {/if}
                         {#if cell && cell.nomor_tanding_id}
-                          <!-- Category Card -->
-                          <div class="bg-[#14161b] border rounded-xl p-2.5 relative group/cell transition shadow-sm {isMoveSource ? 'border-sky-400 ring-2 ring-sky-400/30' : 'border-white/[0.1] hover:border-white/20'}">
-                            <div class="flex items-center justify-between gap-1.5 mb-1">
-                              <div class="flex items-center gap-1.5 min-w-0">
-                                <span class="px-1.5 py-0.5 rounded text-[11px] font-semibold shrink-0 {cell.discipline === 'kata' ? 'bg-purple-500/15 text-purple-300' : 'bg-sky-500/15 text-sky-300'}">
-                                  {cell.discipline === "kata" ? "Kata" : "Kumite"}
-                                </span>
-                              </div>
-
-                            <div class="flex items-center gap-0.5 opacity-40 group-hover/cell:opacity-100 focus-within:opacity-100 transition">
-                              {#if onOpenCategoryBagan}
-                                <button
-                                  type="button"
-                                  onclick={() => onOpenCategoryBagan?.(cell.nomor_tanding_id!, cell.nomor_tanding_nama || `Kategori #${cell.nomor_tanding_id}`)}
-                                  class="w-6 h-6 flex items-center justify-center text-zinc-400 hover:text-amber-300 rounded-md hover:bg-amber-500/10 transition cursor-pointer"
-                                  title="Buka bagan nomor tanding ini"
-                                  aria-label="Buka bagan {cell.nomor_tanding_nama || `Kategori #${cell.nomor_tanding_id}`}"
-                                >
-                                  <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                                    <path stroke-linecap="round" stroke-linejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
-                                  </svg>
-                                </button>
-                              {/if}
-                              {#if cell.part}
-                                <button
-                                  onclick={() => mergeSplit(rIdx, tatami.id)}
-                                  class="w-6 h-6 flex items-center justify-center text-zinc-400 hover:text-amber-300 rounded-md hover:bg-amber-500/10 transition"
-                                  title="Gabung kembali jadi satu tatami"
-                                  aria-label="Gabung kembali pool atas, pool bawah dan final ke tatami ini"
-                                >
-                                  <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7h8M8 17h8M12 7v10" />
-                                  </svg>
-                                </button>
-                              {:else if !cell.is_festival && tatamis.length > 1 && cell.atlet_count >= MIN_SPLIT_ENTRIES}
-                                <button
-                                  onclick={() => openSplit(rIdx, tatami.id)}
-                                  class="w-6 h-6 flex items-center justify-center text-zinc-400 hover:text-amber-300 rounded-md hover:bg-amber-500/10 transition"
-                                  title="Bagi ke 2 tatami (pool atas / pool bawah)"
-                                  aria-label="Bagi kategori ini ke 2 tatami"
-                                >
-                                  <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16M4 8h5M4 16h5M15 8h5M15 16h5" />
-                                  </svg>
-                                </button>
-                              {/if}
-                              <button
-                                onclick={() => startMove(rIdx, tatami.id)}
-                                class="w-6 h-6 flex items-center justify-center text-zinc-400 hover:text-sky-300 rounded-md hover:bg-sky-500/10 transition"
-                                title="Pindah / tukar ke sel lain (bisa lintas hari)"
-                                aria-label="Pindah atau tukar kategori ini"
-                              >
-                                <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16V4m0 0L3 8m4-4l4 4m6 0v12m0 0l4-4m-4 4l-4-4" />
-                                </svg>
-                              </button>
-                              <button
-                                onclick={() => clearCell(rIdx, tatami.id)}
-                                class="w-6 h-6 flex items-center justify-center text-zinc-400 hover:text-rose-300 rounded-md hover:bg-rose-500/10 transition"
-                                title="Keluarkan dari jadwal"
-                                aria-label="Hapus kategori dari tatami"
-                              >
-                                <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
-                                </svg>
-                              </button>
-                            </div>
-                            </div>
-
-                            {#if onOpenCategoryBagan}
+                          <!-- Category card: the whole card picks it up, everything else is in its menu -->
+                          <div
+                            data-card="{cell.nomor_tanding_id}:{cell.part ?? ''}"
+                            data-from="pool:{cell.nomor_tanding_id}"
+                            class="relative bg-[#14161b] hover:bg-[#1d2027] border rounded-xl p-2.5 group/cell transition-colors shadow-sm {isMoveSource ? 'border-sky-400 ring-2 ring-sky-400/30' : 'border-white/[0.1] hover:border-white/40'}"
+                          >
+                            <div class="flex items-center justify-between gap-1.5 mb-1 h-7">
+                              <span class="px-1.5 py-0.5 rounded text-xs font-semibold shrink-0 {cell.discipline === 'kata' ? 'bg-purple-500/15 text-purple-300' : 'bg-sky-500/15 text-sky-300'}">
+                                {cell.discipline === "kata" ? "Kata" : "Kumite"}
+                              </span>
+                              <span class="pick-hint ml-auto text-xs font-semibold text-sky-300" aria-hidden="true">{isMoveSource ? "Batal" : "Pindahkan"}</span>
                               <button
                                 type="button"
-                                onclick={() => onOpenCategoryBagan?.(cell.nomor_tanding_id!, cell.nomor_tanding_nama || `Kategori #${cell.nomor_tanding_id}`)}
-                                class="font-bold text-white hover:text-amber-300 text-xs leading-snug line-clamp-2 text-left transition cursor-pointer focus-visible:outline-none focus-visible:underline"
-                                title="Klik untuk membuka bagan nomor tanding ini"
+                                onclick={(e) => openMenuAt(e, "cell", rIdx, tatami.id)}
+                                class="relative z-[1] -mr-1 w-8 h-8 shrink-0 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/[0.1] cursor-pointer"
+                                aria-label="Pilihan untuk {cell.nomor_tanding_nama || `Kategori #${cell.nomor_tanding_id}`}"
+                                aria-haspopup="menu"
                               >
-                                {cell.nomor_tanding_nama || `Kategori #${cell.nomor_tanding_id}`}
+                                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>
                               </button>
-                            {:else}
-                              <div class="font-bold text-white text-xs leading-snug line-clamp-2">
-                                {cell.nomor_tanding_nama || `Kategori #${cell.nomor_tanding_id}`}
-                              </div>
-                            {/if}
+                            </div>
+
+                            <button
+                              type="button"
+                              data-own-hover
+                              onclick={() => startMove(rIdx, tatami.id)}
+                              aria-pressed={isMoveSource}
+                              aria-label="Pindahkan {cellDisplayName(cell)}"
+                              class="block w-full text-left font-bold text-white text-[13px] leading-snug line-clamp-2 cursor-pointer outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-2 focus-visible:after:ring-white/60"
+                            >
+                              {cell.nomor_tanding_nama || `Kategori #${cell.nomor_tanding_id}`}
+                            </button>
                             {#if cell.part}
                               <span class="inline-block mt-1 px-1.5 py-0.5 rounded text-[11px] font-semibold bg-amber-500/20 text-amber-300">{SPLIT_PART_LABEL[cell.part]}</span>
                             {/if}
                             {#if time}
-                              <div class="mt-1 text-[11px] font-mono tabular-nums text-zinc-300" title="Perkiraan {cell.est_duration_minutes} menit">{time.start}–{time.end}</div>
+                              <div class="mt-1 text-xs tabular-nums text-zinc-300" title="Perkiraan {cell.est_duration_minutes} menit">{time.start}–{time.end}</div>
                             {/if}
 
-                            <div class="flex items-center justify-between mt-2 pt-1.5 border-t border-white/[0.04] text-[11px] text-zinc-400">
+                            <div class="flex items-center justify-between mt-2 pt-1.5 border-t border-white/[0.06] text-xs text-zinc-400">
                               <span class="truncate">{cell.atlet_count} atlet · {cell.matches} partai</span>
-                              <span class="shrink-0 tabular-nums text-zinc-500 ml-2">{cell.est_duration_minutes}m</span>
+                              <span class="shrink-0 tabular-nums text-zinc-500 ml-2">{cell.est_duration_minutes} menit</span>
                             </div>
 
                             {#if cell.progress_status === 'selesai'}
@@ -2092,38 +2146,19 @@
                         {:else if cell && cell.custom_text}
                           {@const festCard = isFestivalSessionCell(cell)}
                           <!-- Custom Text Card -->
-                          <div class="rounded-xl p-2.5 relative group/cell transition {festCard ? 'bg-emerald-500/[0.12] border border-emerald-500/40 hover:border-emerald-400/70' : 'bg-[#14161b] border border-amber-500/20 hover:border-amber-500/40'}">
+                          <div data-card="text:{tatami.id}:{cell.custom_text}" data-from="" class="rounded-xl p-2.5 relative group/cell transition-colors {festCard ? 'bg-emerald-500/[0.12] border border-emerald-500/40 hover:border-emerald-400/70' : 'bg-[#14161b] border border-amber-500/20 hover:border-amber-500/40'}">
                             <div class="flex items-center justify-between mb-1">
                               <span class="px-1.5 py-0.5 rounded text-[11px] font-semibold {festCard ? 'bg-emerald-500/25 text-emerald-200' : 'bg-amber-500/20 text-amber-300'}">
                                 {cell.is_festival ? 'Festival' : isJedaText(cell.custom_text) ? 'Jeda' : cell.is_break ? 'Istirahat' : 'Catatan'}
                               </span>
-                              <div class="flex items-center gap-0.5 opacity-40 group-hover/cell:opacity-100 focus-within:opacity-100 transition">
-                                <button
-                                  onclick={() => startMove(rIdx, tatami.id)}
-                                  class="w-6 h-6 flex items-center justify-center text-zinc-400 hover:text-sky-300 rounded-md hover:bg-sky-500/10 transition"
-                                  title="Pindah / tukar ke sel lain"
-                                  aria-label="Pindah atau tukar isi sel ini"
-                                >
-                                  <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16V4m0 0L3 8m4-4l4 4m6 0v12m0 0l4-4m-4 4l-4-4" />
-                                  </svg>
-                                </button>
-                                <button
-                                  onclick={() => clearCell(rIdx, tatami.id)}
-                                  class="w-6 h-6 flex items-center justify-center text-zinc-400 hover:text-rose-300 rounded-md hover:bg-rose-500/10 transition"
-                                  title="Keluarkan dari jadwal"
-                                  aria-label="Hapus isi sel"
-                                >
-                                  <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
-                                  </svg>
-                                </button>
-                              </div>
+                              <button type="button" onclick={(e) => openMenuAt(e, "cell", rIdx, tatami.id)} class="-mr-1 w-8 h-8 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/[0.1] cursor-pointer" aria-label="Pilihan untuk {cell.custom_text}" aria-haspopup="menu">
+                                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>
+                              </button>
                             </div>
                             {#if festCard}
                               <div class="font-black text-emerald-100 text-sm tracking-wide">FESTIVAL</div>
-                              <div class="mt-1 text-[11px] text-emerald-300/80">
-                                {customTextAthletes(cell.custom_text)} atlet · {customTextMatches(cell.custom_text)} partai · {customTextMinutes(cell.custom_text)}m
+                              <div class="mt-1 text-xs text-emerald-200">
+                                {customTextAthletes(cell.custom_text)} atlet · {customTextMatches(cell.custom_text)} partai · {customTextMinutes(cell.custom_text)} menit
                               </div>
                             {:else}
                               <div class="font-bold text-amber-200 text-xs line-clamp-2">
@@ -2131,7 +2166,7 @@
                               </div>
                             {/if}
                             {#if time}
-                              <div class="mt-1.5 text-[11px] font-mono tabular-nums {festCard ? 'text-emerald-300/70' : 'text-amber-300/70'}">{time.start}–{time.end}</div>
+                              <div class="mt-1.5 text-xs tabular-nums {festCard ? 'text-emerald-200' : 'text-amber-200'}">{time.start}–{time.end}</div>
                             {/if}
                           </div>
                         {:else}
@@ -2139,10 +2174,10 @@
                           <button
                             type="button"
                             onclick={() => openPicker(rIdx, tatami.id)}
-                            class="w-full h-18 rounded-xl border border-dashed border-white/[0.1] hover:border-white/30 hover:bg-white/[0.03] text-zinc-500 hover:text-zinc-200 transition flex items-center justify-center text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+                            class="w-full h-20 rounded-xl border border-dashed border-white/[0.1] hover:border-white/30 hover:bg-white/[0.03] text-zinc-400 hover:text-white transition flex items-center justify-center text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
                             aria-label="Pilih kategori untuk Tatami {tatami.tatami_number} sesi {sesiNum}"
                           >
-                            + Pilih kategori
+                            + Isi
                           </button>
                         {/if}
                       </td>
@@ -2150,40 +2185,65 @@
 
                     <!-- Row Actions (Only in Edit Mode) -->
                     <td class="py-3 px-2 text-center align-top border-l border-white/[0.06]">
-                      <div class="grid grid-cols-2 gap-0.5 place-items-center opacity-70 group-hover:opacity-100 focus-within:opacity-100 transition">
-                        <button onclick={() => moveRow(rIdx, "up")} disabled={rIdx === 0} class="w-7 h-7 rounded-md flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/[0.06] disabled:opacity-20" title="Geser ke atas" aria-label="Geser sesi ke atas">
-                          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 15l7-7 7 7"/></svg>
-                        </button>
-                        <button onclick={() => moveRow(rIdx, "down")} disabled={rIdx === activeDay.rows.length - 1} class="w-7 h-7 rounded-md flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/[0.06] disabled:opacity-20" title="Geser ke bawah" aria-label="Geser sesi ke bawah">
-                          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
-                        </button>
-                        <button onclick={() => insertSlotRowAfter(rIdx)} class="w-7 h-7 rounded-md flex items-center justify-center text-zinc-400 hover:text-emerald-300 hover:bg-emerald-500/10" title="Sisipkan sesi kosong di bawah" aria-label="Sisipkan sesi kosong di bawah">
-                          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 5v14m7-7H5"/></svg>
-                        </button>
-                        <button onclick={() => deleteRow(rIdx)} class="w-7 h-7 rounded-md flex items-center justify-center text-zinc-500 hover:text-rose-300 hover:bg-rose-500/10" title="Hapus sesi" aria-label="Hapus sesi">
-                          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
-                        </button>
-                      </div>
+                      <button type="button" onclick={(e) => openMenuAt(e, "row", rIdx)} class="w-9 h-9 rounded-lg inline-flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/[0.08] cursor-pointer" aria-label="Pilihan untuk sesi {sesiNum}" aria-haspopup="menu">
+                        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>
+                      </button>
                     </td>
                   </tr>
                 {/if}
               {/each}
             </tbody>
           </table>
-          <div class="p-3 border-t border-white/[0.06]">
-            <button
-              type="button"
-              onclick={addSlotRow}
-              class="w-full py-2 rounded-xl border border-dashed border-white/[0.12] text-zinc-400 hover:text-white hover:border-white/30 hover:bg-white/[0.03] text-xs font-semibold transition"
-            >
-              + Tambah sesi di akhir hari
-            </button>
-          </div>
         {/if}
       </div>
+
+      {#if activeDay && activeDay.rows.length > 0 && !isLoading}
+        <div class="pt-3 flex items-center gap-2 shrink-0">
+          <button type="button" onclick={addRowAtEnd} class="h-10 px-4 rounded-xl border border-dashed border-white/[0.18] text-zinc-300 hover:text-white hover:border-white/40 hover:bg-white/[0.05] text-sm font-semibold transition cursor-pointer whitespace-nowrap flex-1">+ Sesi</button>
+          <button type="button" onclick={() => (ishomaPromptOpen = true)} class="h-10 px-4 rounded-xl border border-dashed border-white/[0.18] text-zinc-300 hover:text-white hover:border-white/40 hover:bg-white/[0.05] text-sm font-semibold transition cursor-pointer whitespace-nowrap">+ Istirahat</button>
+          <button type="button" onclick={openFestivalSessionPrompt} class="h-10 px-4 rounded-xl border border-dashed border-white/[0.18] text-zinc-300 hover:text-white hover:border-white/40 hover:bg-white/[0.05] text-sm font-semibold transition cursor-pointer whitespace-nowrap">+ Festival</button>
+        </div>
+      {/if}
+
+      <!-- Placing or moving: floats over the grid, so nothing shifts while the target is chosen -->
+      {#if placeSource || moveSource}
+        <div in:pop out:popOut class="absolute bottom-16 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100%-2rem)] pl-4 pr-2 py-2 rounded-2xl bg-sky-500 text-black shadow-2xl flex items-center gap-3" role="status">
+          <span class="text-sm font-semibold truncate">
+            {#if placeSource}
+              Klik tempat untuk <strong>{placeSource.cat.nama}{placeSource.part ? ` (${SPLIT_PART_LABEL[placeSource.part]})` : ""}</strong>
+            {:else if moveSource}
+              Klik tujuan untuk <strong>{moveSource.name}</strong>{moveSource.dayIndex !== activeDayIndex ? ` dari ${moveSource.dayLabel}` : ""}
+            {/if}
+          </span>
+          <button type="button" onclick={() => (placeSource ? cancelPlace() : cancelMove())} class="h-9 px-3.5 rounded-xl bg-black/15 hover:bg-black/25 text-sm font-bold shrink-0 cursor-pointer">Batal</button>
+        </div>
+      {/if}
     </div>
   </div>
 </div>
+
+<div class="sr-only" role="status">{spoken}</div>
+
+<!-- "⋯" menu -->
+{#if menu && menuItems.length > 0}
+  <button type="button" class="fixed inset-0 z-40 cursor-default" tabindex="-1" aria-label="Tutup menu" onclick={closeMenu}></button>
+  <div role="menu" tabindex="-1" style={menu.style} class="fixed z-50 w-60 bg-[#1b1e25] border border-white/[0.16] rounded-xl shadow-2xl p-1.5" onkeydown={menuKeys} use:focusFirst>
+    {#each menuItems as item (item.label)}
+      <button
+        type="button"
+        role="menuitem"
+        disabled={item.disabled}
+        onclick={() => {
+          closeMenu();
+          item.run();
+        }}
+        class="w-full h-10 px-3 rounded-lg text-left text-sm font-medium transition cursor-pointer disabled:opacity-35 disabled:cursor-default outline-none focus-visible:bg-white/[0.08] {item.danger ? 'text-rose-300 hover:bg-rose-500/15' : 'text-zinc-200 hover:bg-white/[0.08] hover:text-white'}"
+      >
+        {item.label}
+      </button>
+    {/each}
+  </div>
+{/if}
 
 <!-- Category Picker (click an empty cell in edit mode) -->
 {#if pickerTarget}
@@ -2198,10 +2258,10 @@
     >
       <div class="px-4 pt-4 pb-3 border-b border-white/[0.08]">
         <div class="flex items-center justify-between">
-          <h3 id="picker-title" class="text-sm font-black uppercase tracking-tight text-white">
-            Isi Tatami <span class="font-mono tabular-nums">{pickTatami?.tatami_number}</span> • Sesi <span class="font-mono tabular-nums">#{activeDaySessionNumbers[pickerTarget.rowIdx] || pickerTarget.rowIdx + 1}</span>
+          <h3 id="picker-title" class="text-sm font-black tracking-tight text-white">
+            Isi Tatami <span class="tabular-nums">{pickTatami?.tatami_number}</span>, Sesi <span class="tabular-nums">{activeDaySessionNumbers[pickerTarget.rowIdx] || pickerTarget.rowIdx + 1}</span>
           </h3>
-          <span class="text-[10px] font-mono text-zinc-500">{pickerOptions.length + pickerPartOptions.length} belum terjadwal</span>
+          <span class="text-xs text-zinc-500">{pickerOptions.length + pickerPartOptions.length} belum terjadwal</span>
         </div>
         <input
           use:focusOnMount
@@ -2218,11 +2278,11 @@
               pickCategory(pickerOptions[0]);
             }
           }}
-          placeholder="Cari nama kategori atau kelompok umur… (Enter = pilih teratas)"
+          placeholder="Cari kategori"
           class="mt-3 w-full bg-[#14161b] text-sm text-white px-3 py-2 rounded-lg border border-white/[0.1] focus:border-white/30 outline-none"
         />
         {#if hasFestivalCategories}
-          <label class="mt-2 inline-flex items-center gap-2 text-[11px] text-zinc-400 cursor-pointer">
+          <label class="mt-2 inline-flex items-center gap-2 text-xs text-zinc-400 cursor-pointer">
             <input type="checkbox" bind:checked={pickerShowFestival} class="accent-amber-500" />
             Tampilkan kategori festival
           </label>
@@ -2240,13 +2300,13 @@
             }}
             class="w-full text-left px-3 py-2 rounded-lg hover:bg-white/[0.06] focus:bg-white/[0.06] outline-none transition flex items-center gap-3"
           >
-            <span class="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase shrink-0 {opt.cat.discipline === 'kata' ? 'bg-purple-500/20 text-purple-300' : 'bg-sky-500/20 text-sky-300'}">{opt.cat.discipline}</span>
+            <span class="px-1.5 py-0.5 rounded text-xs font-bold shrink-0 {opt.cat.discipline === 'kata' ? 'bg-purple-500/20 text-purple-300' : 'bg-sky-500/20 text-sky-300'}">{opt.cat.discipline}</span>
             <span class="flex-1 min-w-0">
-              <span class="block text-xs font-bold text-white leading-snug">{opt.cat.nama}</span>
-              <span class="inline-block mt-0.5 px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-amber-500/20 text-amber-300">{SPLIT_PART_LABEL[opt.part]}</span>
+              <span class="block text-sm font-bold text-white leading-snug">{opt.cat.nama}</span>
+              <span class="inline-block mt-0.5 px-1.5 py-0.5 rounded text-xs font-bold bg-amber-500/20 text-amber-300">{SPLIT_PART_LABEL[opt.part]}</span>
             </span>
-            <span class="shrink-0 text-right text-[10px] font-mono text-zinc-400 tabular-nums">
-              {share.entries} atlet • {share.matches} match<br />~{share.minutes} menit
+            <span class="shrink-0 text-right text-xs text-zinc-400 tabular-nums">
+              {share.entries} atlet · {share.matches} partai<br />~{share.minutes} menit
             </span>
           </button>
         {/each}
@@ -2256,17 +2316,17 @@
             onclick={() => pickCategory(cat)}
             class="w-full text-left px-3 py-2 rounded-lg hover:bg-white/[0.06] focus:bg-white/[0.06] outline-none transition flex items-center gap-3"
           >
-            <span class="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase shrink-0 {cat.discipline === 'kata' ? 'bg-purple-500/20 text-purple-300' : 'bg-sky-500/20 text-sky-300'}">{cat.discipline}</span>
+            <span class="px-1.5 py-0.5 rounded text-xs font-bold shrink-0 {cat.discipline === 'kata' ? 'bg-purple-500/20 text-purple-300' : 'bg-sky-500/20 text-sky-300'}">{cat.discipline}</span>
             <span class="flex-1 min-w-0">
-              <span class="block text-xs font-bold text-white leading-snug">{cat.nama}</span>
-              <span class="block text-[10px] font-mono text-zinc-500">{cat.age_group}</span>
+              <span class="block text-sm font-bold text-white leading-snug">{cat.nama}</span>
+              <span class="block text-xs text-zinc-500">{cat.age_group}</span>
             </span>
-            <span class="shrink-0 text-right text-[10px] font-mono text-zinc-400 tabular-nums">
-              {cat.atlet_count} atlet • {cat.matches} match<br />~{cat.est_duration_minutes} menit
+            <span class="shrink-0 text-right text-xs text-zinc-400 tabular-nums">
+              {cat.atlet_count} atlet · {cat.matches} partai<br />~{cat.est_duration_minutes} menit
             </span>
           </button>
         {:else}
-          <div class="py-10 text-center text-xs text-zinc-500">
+          <div class="py-10 text-center text-sm text-zinc-500">
             {pickerPartOptions.length > 0 ? "" : catPickSearch ? "Tidak ada kategori yang cocok." : "Semua kategori sudah terjadwal."}
           </div>
         {/each}
@@ -2289,7 +2349,7 @@
   >
     <div class="bg-[#181a20] border border-white/10 rounded-2xl p-6 shadow-2xl max-w-md w-full" role="dialog" aria-modal="true" aria-labelledby="split-title">
       <div class="flex items-center justify-between pb-3 border-b border-white/[0.08]">
-        <h3 id="split-title" class="text-base font-black text-white uppercase tracking-tight">Bagi ke 2 Tatami</h3>
+        <h3 id="split-title" class="text-base font-black text-white tracking-tight">Bagi ke 2 tatami</h3>
         <button onclick={() => (splitTarget = null)} class="text-zinc-400 hover:text-white p-1" title="Tutup dialog" aria-label="Tutup dialog">
           <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
@@ -2297,32 +2357,32 @@
       {#if srcCat}
         {@const top = splitPartShare(srcCat.atlet_count, srcCat.matches, srcCat.est_duration_minutes, "top")}
         {@const bottom = splitPartShare(srcCat.atlet_count, srcCat.matches, srcCat.est_duration_minutes, "bottom")}
-        <div class="py-4 space-y-4 text-xs text-zinc-300">
+        <div class="py-4 space-y-4 text-sm text-zinc-300">
           <div class="font-bold text-white text-sm leading-snug">{srcCat.nama}</div>
 
           <div class="grid grid-cols-2 gap-2">
             <div class="bg-[#14161b] border border-white/[0.08] rounded-xl p-3">
-              <div class="text-[10px] font-bold tracking-wider uppercase text-amber-300">Pool Atas</div>
-              <div class="mt-1 font-mono text-white">Tatami {thisNum}</div>
-              <div class="mt-1 font-mono text-[10px] text-zinc-500">{top.entries} atlet • {top.matches} match</div>
+              <div class="text-xs font-bold text-amber-300">Pool Atas</div>
+              <div class="mt-1 text-white">Tatami {thisNum}</div>
+              <div class="mt-1 text-xs text-zinc-500">{top.entries} atlet · {top.matches} partai</div>
             </div>
             <div class="bg-[#14161b] border border-white/[0.08] rounded-xl p-3">
-              <div class="text-[10px] font-bold tracking-wider uppercase text-amber-300">Pool Bawah</div>
+              <div class="text-xs font-bold text-amber-300">Pool Bawah</div>
               <select
                 bind:value={splitOtherTatami}
-                class="mt-1 w-full bg-[#181a20] text-xs text-white px-2 py-1 rounded-lg border border-white/[0.1] focus:border-white outline-none font-mono"
+                class="mt-1 w-full bg-[#181a20] text-sm text-white px-2 py-1 rounded-lg border border-white/[0.1] focus:border-white outline-none"
                 aria-label="Tatami untuk pool bawah"
               >
                 {#each candidates as c (c.t.id)}
                   <option value={c.t.id} disabled={!c.free}>Tatami {c.t.tatami_number}{c.free ? "" : " (terisi)"}</option>
                 {/each}
               </select>
-              <div class="mt-1 font-mono text-[10px] text-zinc-500">{bottom.entries} atlet • {bottom.matches} match</div>
+              <div class="mt-1 text-xs text-zinc-500">{bottom.entries} atlet · {bottom.matches} partai</div>
             </div>
           </div>
 
           <fieldset class="space-y-1.5">
-            <legend class="text-[10px] font-bold tracking-wider uppercase text-zinc-400 mb-1.5">Final</legend>
+            <legend class="text-xs font-bold text-zinc-400 mb-1.5">Final</legend>
             <label class="flex items-center gap-2 cursor-pointer">
               <input type="radio" bind:group={splitFinal} value="top" class="accent-white" />
               Tatami {thisNum}, setelah pool atas
@@ -2333,20 +2393,20 @@
             </label>
             <label class="flex items-center gap-2 cursor-pointer">
               <input type="radio" bind:group={splitFinal} value="separate" class="accent-white" />
-              Sesi terpisah (pilih selnya nanti)
+              Sesi lain, dipilih nanti
             </label>
           </fieldset>
 
           {#if candidates.every((c) => !c.free)}
-            <div class="text-rose-300 text-[11px]">Semua tatami lain sudah terisi di sesi ini. Kosongkan satu sel dulu.</div>
+            <div class="text-rose-300 text-xs">Semua tatami lain sudah terisi di sesi ini. Kosongkan salah satu dulu.</div>
           {/if}
         </div>
         <div class="flex justify-end gap-2 pt-3 border-t border-white/[0.08]">
-          <button onclick={() => (splitTarget = null)} class="h-9 px-3.5 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl">Batal</button>
+          <button onclick={() => (splitTarget = null)} class="h-11 px-3.5 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-sm rounded-xl">Batal</button>
           <button
             onclick={applySplit}
             disabled={splitOtherTatami == null}
-            class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl shadow-md disabled:opacity-40"
+            class="h-11 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-sm rounded-xl shadow-md disabled:opacity-40"
           >Bagi</button>
         </div>
       {/if}
@@ -2356,14 +2416,14 @@
 
 <!-- Auto-Jadwal Cerdas Modal -->
 {#if autoScheduleModalOpen}
-  <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs animate-in fade-in duration-100">
+  <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs">
     <div class="bg-[#181a20] border border-amber-500/30 rounded-2xl p-6 shadow-2xl max-w-lg w-full flex flex-col max-h-[85vh]">
       <div class="flex items-center justify-between pb-3 border-b border-white/[0.08] shrink-0">
         <div class="flex items-center space-x-2">
           <svg class="w-5 h-5 text-amber-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
           </svg>
-          <h3 class="text-base font-black text-white uppercase tracking-tight">Auto-Jadwal Cerdas</h3>
+          <h3 class="text-base font-black text-white tracking-tight">Susun otomatis</h3>
         </div>
         <button onclick={() => (autoScheduleModalOpen = false)} class="text-zinc-400 hover:text-white p-1" title="Tutup dialog">
           <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
@@ -2371,108 +2431,81 @@
       </div>
 
       <div class="py-4 space-y-4 overflow-y-auto pr-1 scrollbar-thin">
-        <p class="text-xs text-zinc-400">
-          Algoritma mendistribusikan seluruh nomor tanding ke arena Tatami secara merata, menyelaraskan durasi waktu, serta <strong>mencegah bentrok jadwal atlet</strong>.
-        </p>
+        <div class="space-y-2">
+          <span class="block text-sm font-bold text-zinc-300">Isi {dayName(activeDay?.label ?? "")}</span>
+          <div class="grid grid-cols-2 p-1 rounded-xl bg-[#111215] border border-white/[0.08]" role="radiogroup" aria-label="Isi hari ini">
+            {#each [{ all: true, label: "Susun dari awal" }, { all: false, label: "Tambahkan sisanya" }] as way (way.all)}
+              <button
+                type="button"
+                role="radio"
+                aria-checked={autoOverwriteExisting === way.all}
+                onclick={() => (autoOverwriteExisting = way.all)}
+                class="relative isolate h-11 rounded-lg text-sm font-bold transition-colors cursor-pointer {autoOverwriteExisting === way.all ? 'text-black' : 'text-zinc-400 hover:text-white'}"
+              >
+                {way.label}
+                <span class="mark bg-white" use:glideMark={{ group: "timetable-auto", on: autoOverwriteExisting === way.all }} aria-hidden="true"></span>
+              </button>
+            {/each}
+          </div>
+        </div>
 
-        <!-- Start Time -->
-        <div>
-          <label for="auto-start-time-input" class="block text-[11px] font-mono text-zinc-400 uppercase mb-1">Jam Mulai Acara:</label>
+        <div class="space-y-2">
+          <label for="auto-start-time-input" class="block text-sm font-bold text-zinc-300">Jam mulai</label>
           <input
             id="auto-start-time-input"
             type="time"
             bind:value={startTimeStr}
-            class="w-full bg-[#14161b] text-white text-xs px-3 py-2 rounded-xl border border-white/10 outline-none"
+            onchange={() => saveStartTime(eventId, startTimeStr)}
+            class="w-full h-11 bg-[#14161b] text-white text-sm px-3.5 rounded-xl border border-white/10 outline-none focus:border-white"
           />
         </div>
 
-        <!-- Overwrite Schedule Option -->
-        <div class="p-3 rounded-xl bg-[#14161b] border border-white/[0.06]">
-          <label class="flex items-start space-x-2.5 cursor-pointer">
-            <input type="checkbox" bind:checked={autoOverwriteExisting} class="rounded accent-amber-500 mt-0.5" />
-            <div>
-              <span class="text-xs font-semibold text-white block">Susun Ulang Hari Ini</span>
-              <span class="text-[10px] text-zinc-400 font-mono block mt-0.5">
-                {autoOverwriteExisting
-                  ? "Seluruh isi hari ini diganti. Kategori di hari lain tidak dipindah."
-                  : "Isi hari ini dipertahankan; kategori yang belum terjadwal ditambahkan di bawahnya."}
-              </span>
-            </div>
+        <div class="space-y-2">
+          <label class="flex items-center gap-3 min-h-11 px-3.5 rounded-xl bg-[#14161b] border border-white/[0.08] hover:border-white/30 transition-colors cursor-pointer text-sm font-semibold text-white">
+            <input type="checkbox" bind:checked={autoIncludeIshoma} class="w-4 h-4 accent-amber-500" />
+            Istirahat siang 12.00–13.00
           </label>
-        </div>
-
-        <!-- Festival Option -->
-        <div class="p-3 rounded-xl bg-[#14161b] border border-white/[0.06] space-y-2">
-          <label class="flex items-center space-x-2 cursor-pointer">
-            <input type="checkbox" bind:checked={autoIncludeFestival} class="rounded accent-amber-500" />
-            <span class="text-xs font-semibold text-white">
-              {festivalSession
-                ? "Sertakan Sesi FESTIVAL (1 sesi per tatami, dari roster festival)"
-                : hasFestivalCategories
-                  ? "Sertakan Kategori Festival"
-                  : "Sertakan Sesi Festival Serentak di Tatami"}
-            </span>
+          <label class="flex items-center gap-3 min-h-11 px-3.5 rounded-xl bg-[#14161b] border border-white/[0.08] hover:border-white/30 transition-colors cursor-pointer text-sm font-semibold text-white">
+            <input type="checkbox" bind:checked={autoIncludeFestival} class="w-4 h-4 accent-amber-500" />
+            {festivalSession || !hasFestivalCategories ? "Sesi festival di semua tatami" : "Kategori festival"}
           </label>
           {#if autoIncludeFestival && !hasFestivalCategories && !festivalSession}
-            <div class="pl-6">
-              <label for="auto-festival-dur-select" class="block text-[10px] font-mono text-zinc-400 mb-1">Durasi Sesi Festival (Menit):</label>
-              <select
-                id="auto-festival-dur-select"
-                bind:value={autoFestivalDur}
-                class="bg-[#181a20] text-xs text-white px-2.5 py-1.5 rounded-lg border border-white/10 outline-none"
-              >
-                <option value={30}>30 Menit</option>
-                <option value={45}>45 Menit</option>
-                <option value={60}>60 Menit</option>
-                <option value={90}>90 Menit</option>
+            <div transition:slide={{ duration: isCalm() ? 0 : 220 }}>
+              <select bind:value={autoFestivalDur} aria-label="Lama sesi festival" class="w-full h-11 bg-[#14161b] text-sm text-white px-3 rounded-xl border border-white/10 outline-none">
+                <option value={30}>Festival 30 menit</option>
+                <option value={45}>Festival 45 menit</option>
+                <option value={60}>Festival 60 menit</option>
+                <option value={90}>Festival 90 menit</option>
               </select>
             </div>
           {/if}
         </div>
 
-        <!-- ISHOMA Option -->
-        <div class="p-3 rounded-xl bg-[#14161b] border border-white/[0.06]">
-          <label class="flex items-center space-x-2 cursor-pointer">
-            <input type="checkbox" bind:checked={autoIncludeIshoma} class="rounded accent-amber-500" />
-            <span class="text-xs font-semibold text-white">Sertakan Istirahat Siang (ISHOMA 12:00 - 13:00)</span>
+        <button type="button" onclick={() => (autoMoreOpen = !autoMoreOpen)} aria-expanded={autoMoreOpen} class="h-10 px-3 -mx-1 rounded-lg flex items-center gap-2 text-sm font-semibold text-zinc-300 hover:text-white cursor-pointer">
+          <svg class="w-4 h-4 transition-transform {autoMoreOpen ? 'rotate-180' : ''}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" /></svg>
+          Pengaturan lain
+        </button>
+        {#if autoMoreOpen}
+          <div transition:slide={{ duration: isCalm() ? 0 : 260 }} class="space-y-4">
+            <div class="space-y-2">
+              <label class="flex items-center gap-3 min-h-11 px-3.5 rounded-xl bg-[#14161b] border border-white/[0.08] hover:border-white/30 transition-colors cursor-pointer text-sm font-semibold text-white">
+            <input type="checkbox" bind:checked={autoEqualMatches} class="w-4 h-4 accent-amber-500" />
+            Semua tatami selesai hampir bersamaan
           </label>
-        </div>
-
-        <!-- Equal Matches & Conflict Prevention Options -->
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          <div class="p-3 rounded-xl bg-[#14161b] border border-white/[0.06]">
-            <label class="flex items-center space-x-2 cursor-pointer">
-              <input type="checkbox" bind:checked={autoEqualMatches} class="rounded accent-amber-500" />
-              <span class="text-xs font-semibold text-white">Ratakan Jam Selesai Antar Tatami</span>
-            </label>
-          </div>
-          <div class="p-3 rounded-xl bg-[#14161b] border border-white/[0.06]">
-            <label class="flex items-center space-x-2 cursor-pointer">
-              <input type="checkbox" bind:checked={autoPreventConflicts} class="rounded accent-amber-500" />
-              <span class="text-xs font-semibold text-white">Cegah Bentrok Jadwal Atlet</span>
-            </label>
-          </div>
-        </div>
-
-        <!-- Mode Prioritas Pengurutan -->
-        <div>
-          <label for="auto-sort-mode-select" class="block text-[11px] font-mono text-zinc-400 uppercase mb-1.5">Pola Prioritas Pengurutan:</label>
-          <select
-            id="auto-sort-mode-select"
-            bind:value={autoSortMode}
-            class="w-full bg-[#14161b] text-xs text-white px-3 py-2 rounded-xl border border-white/10 outline-none"
-          >
-            {#each AUTO_SORT_MODES as m}
-              <option value={m.value}>{m.label}</option>
-            {/each}
-          </select>
-        </div>
-
+            </div>
+            <div class="space-y-2">
+              <label for="auto-sort-mode-select" class="block text-sm font-bold text-zinc-300">Urutan main</label>
+              <select id="auto-sort-mode-select" bind:value={autoSortMode} class="w-full h-11 bg-[#14161b] text-sm text-white px-3 rounded-xl border border-white/10 outline-none">
+                {#each AUTO_SORT_MODES as m}
+                  <option value={m.value}>{m.label}</option>
+                {/each}
+              </select>
+            </div>
         <!-- Age Groups Checkboxes -->
         <div>
           <div class="flex items-center justify-between mb-1.5">
-            <span class="text-[11px] font-mono text-zinc-400 uppercase">Kelompok Usia:</span>
-            <div class="flex items-center space-x-2 text-[10px]">
+            <span class="text-xs text-zinc-400">Kelompok umur</span>
+            <div class="flex items-center space-x-2 text-sm">
               <button onclick={() => selectAllAgeGroups(true)} class="text-amber-400 hover:underline">Semua</button>
               <span>•</span>
               <button onclick={() => selectAllAgeGroups(false)} class="text-zinc-500 hover:underline">Kosongkan</button>
@@ -2480,7 +2513,7 @@
           </div>
           <div class="grid grid-cols-2 gap-1.5">
             {#each ORDERED_GROUPS as grp}
-              <label class="flex items-center space-x-2 px-2.5 py-1.5 rounded-lg bg-[#14161b] border border-white/[0.06] text-xs cursor-pointer">
+              <label class="flex items-center space-x-2 px-2.5 py-1.5 rounded-lg bg-[#14161b] border border-white/[0.06] text-sm cursor-pointer">
                 <input
                   type="checkbox"
                   checked={autoSelectedAgeGroups[grp] !== false}
@@ -2492,20 +2525,22 @@
             {/each}
           </div>
         </div>
+          </div>
+        {/if}
       </div>
 
       <div class="flex items-center justify-end space-x-2 pt-3 border-t border-white/[0.08] shrink-0">
         <button
           onclick={() => (autoScheduleModalOpen = false)}
-          class="h-9 px-3.5 bg-white/[0.04] text-zinc-300 hover:text-white text-xs font-semibold rounded-xl border border-white/10"
+          class="h-11 px-3.5 bg-white/[0.04] text-zinc-300 hover:text-white text-sm font-semibold rounded-xl border border-white/10"
         >
           Batal
         </button>
         <button
           onclick={executeAutoScheduler}
-          class="h-9 px-4 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-black font-black text-xs rounded-xl shadow-md transition"
+          class="h-11 px-4 bg-white hover:bg-zinc-200 text-black font-bold text-sm rounded-xl shadow-md transition"
         >
-          Jalankan &amp; Terapkan
+          Susun jadwal
         </button>
       </div>
     </div>
@@ -2514,10 +2549,10 @@
 
 <!-- Sesi Festival Prompt Modal -->
 {#if festivalPromptOpen}
-  <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs animate-in fade-in duration-100">
+  <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs">
     <div class="bg-[#181a20] border border-amber-500/30 rounded-2xl p-6 shadow-2xl max-w-sm w-full">
       <div class="flex items-center justify-between pb-2 border-b border-white/[0.08]">
-        <h3 class="text-base font-bold text-white uppercase">Tambah Sesi Festival</h3>
+        <h3 class="text-base font-bold text-white">Tambah sesi festival</h3>
         <button onclick={() => (festivalPromptOpen = false)} class="text-zinc-400 hover:text-white p-1" title="Tutup dialog">
           <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
@@ -2525,29 +2560,29 @@
 
       <div class="my-4 space-y-3">
         <div>
-          <label for="fest-title-input" class="block text-[10px] font-mono text-zinc-400 uppercase mb-1">Judul Sesi:</label>
+          <label for="fest-title-input" class="block text-xs text-zinc-400 mb-1">Nama sesi</label>
           <input
             id="fest-title-input"
             type="text"
             bind:value={festivalTitleInput}
-            class="w-full bg-[#14161b] text-white text-xs px-3 py-2 rounded-xl border border-white/10 outline-none"
+            class="w-full bg-[#14161b] text-white text-sm px-3 py-2 rounded-xl border border-white/10 outline-none"
           />
         </div>
         <div>
-          <label for="fest-ath-input" class="block text-[10px] font-mono text-zinc-400 uppercase mb-1">Total Atlet Festival:</label>
+          <label for="fest-ath-input" class="block text-xs text-zinc-400 mb-1">Jumlah atlet festival</label>
           <input
             id="fest-ath-input"
             type="number"
             bind:value={festivalAthletesInput}
             min="1"
-            class="w-full bg-[#14161b] text-white text-xs px-3 py-2 rounded-xl border border-white/10 outline-none"
+            class="w-full bg-[#14161b] text-white text-sm px-3 py-2 rounded-xl border border-white/10 outline-none"
           />
         </div>
       </div>
 
       <div class="flex items-center justify-end space-x-2">
-        <button onclick={() => (festivalPromptOpen = false)} class="h-9 px-3.5 bg-white/[0.04] text-zinc-300 text-xs font-semibold rounded-xl border border-white/10">Batal</button>
-        <button onclick={insertFestivalSession} class="h-9 px-4 bg-amber-500 text-black font-bold text-xs rounded-xl shadow-md">Terapkan</button>
+        <button onclick={() => (festivalPromptOpen = false)} class="h-11 px-3.5 bg-white/[0.04] text-zinc-300 text-sm font-semibold rounded-xl border border-white/10">Batal</button>
+        <button onclick={insertFestivalSession} class="h-11 px-4 bg-amber-500 text-black font-bold text-sm rounded-xl shadow-md">Tambah</button>
       </div>
     </div>
   </div>
@@ -2555,37 +2590,37 @@
 
 <!-- ISHOMA Prompt Modal -->
 {#if ishomaPromptOpen}
-  <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs animate-in fade-in duration-100">
+  <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs">
     <div class="bg-[#181a20] border border-amber-500/30 rounded-2xl p-6 shadow-2xl max-w-sm w-full">
       <div class="flex items-center justify-between pb-2 border-b border-white/[0.08]">
-        <h3 class="text-base font-bold text-white uppercase">Tambah Sesi ISHOMA</h3>
+        <h3 class="text-base font-bold text-white">Tambah istirahat</h3>
         <button onclick={() => (ishomaPromptOpen = false)} class="text-zinc-400 hover:text-white p-1" title="Tutup dialog">
           <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </div>
       <div class="my-4 space-y-3">
         <div>
-          <label for="ishoma-time-input" class="block text-[10px] font-mono text-zinc-400 uppercase mb-1">Waktu Break:</label>
+          <label for="ishoma-time-input" class="block text-xs text-zinc-400 mb-1">Jam</label>
           <input
             id="ishoma-time-input"
             type="text"
             bind:value={ishomaTimeInput}
-            class="w-full bg-[#14161b] text-white text-xs px-3 py-2 rounded-xl border border-white/10 outline-none"
+            class="w-full bg-[#14161b] text-white text-sm px-3 py-2 rounded-xl border border-white/10 outline-none"
           />
         </div>
         <div>
-          <label for="ishoma-title-input" class="block text-[10px] font-mono text-zinc-400 uppercase mb-1">Keterangan:</label>
+          <label for="ishoma-title-input" class="block text-xs text-zinc-400 mb-1">Nama istirahat</label>
           <input
             id="ishoma-title-input"
             type="text"
             bind:value={ishomaTitleInput}
-            class="w-full bg-[#14161b] text-white text-xs px-3 py-2 rounded-xl border border-white/10 outline-none"
+            class="w-full bg-[#14161b] text-white text-sm px-3 py-2 rounded-xl border border-white/10 outline-none"
           />
         </div>
       </div>
       <div class="flex items-center justify-end space-x-2">
-        <button onclick={() => (ishomaPromptOpen = false)} class="h-9 px-3.5 bg-white/[0.04] text-zinc-300 text-xs font-semibold rounded-xl border border-white/10">Batal</button>
-        <button onclick={insertIshomaSession} class="h-9 px-4 bg-amber-500 text-black font-bold text-xs rounded-xl shadow-md">Terapkan</button>
+        <button onclick={() => (ishomaPromptOpen = false)} class="h-11 px-3.5 bg-white/[0.04] text-zinc-300 text-sm font-semibold rounded-xl border border-white/10">Batal</button>
+        <button onclick={insertIshomaSession} class="h-11 px-4 bg-amber-500 text-black font-bold text-sm rounded-xl shadow-md">Tambah</button>
       </div>
     </div>
   </div>
@@ -2649,7 +2684,7 @@
 <!-- Conflict Details Modal -->
 {#if conflictModalOpen && conflictModalItems.length > 0}
   <div
-    class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs animate-in fade-in duration-100"
+    class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs"
     role="presentation"
     onclick={(e) => { if (e.target === e.currentTarget) conflictModalOpen = false; }}
   >
@@ -2664,7 +2699,7 @@
           <svg class="w-5 h-5 text-rose-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/>
           </svg>
-          <h3 id="conflict-modal-title" class="text-base font-bold text-white uppercase tracking-tight">
+          <h3 id="conflict-modal-title" class="text-base font-bold text-white tracking-tight">
             {conflictModalTitle} ({conflictModalItems.length})
           </h3>
         </div>
@@ -2675,18 +2710,18 @@
 
       <div class="my-4 space-y-2.5 max-h-80 overflow-y-auto scrollbar-thin">
         {#each conflictModalItems as conf}
-          <div class="p-3 rounded-xl bg-rose-500/[0.06] border border-rose-500/20 text-xs">
+          <div class="p-3 rounded-xl bg-rose-500/[0.06] border border-rose-500/20 text-sm">
             <div class="font-bold text-rose-300 text-sm">{conf.athleteName}</div>
             <div class="mt-2 space-y-1.5 text-zinc-300">
               <div class="flex items-center justify-between gap-2">
                 <span class="text-zinc-400 shrink-0">
-                  Tatami {conf.tatami1Number}{#if conf.time1} <span class="font-mono text-[11px] text-rose-200/80">({conf.time1})</span>{/if}:
+                  Tatami {conf.tatami1Number}{#if conf.time1} <span class="text-xs text-rose-200/80">({conf.time1})</span>{/if}:
                 </span>
                 <span class="font-semibold text-white text-right">{conf.category1Name}</span>
               </div>
               <div class="flex items-center justify-between gap-2">
                 <span class="text-zinc-400 shrink-0">
-                  Tatami {conf.tatami2Number}{#if conf.time2} <span class="font-mono text-[11px] text-rose-200/80">({conf.time2})</span>{/if}:
+                  Tatami {conf.tatami2Number}{#if conf.time2} <span class="text-xs text-rose-200/80">({conf.time2})</span>{/if}:
                 </span>
                 <span class="font-semibold text-white text-right">{conf.category2Name}</span>
               </div>
@@ -2696,7 +2731,7 @@
       </div>
 
       <div class="flex justify-end pt-2">
-        <button onclick={() => (conflictModalOpen = false)} class="h-9 px-4 bg-white text-black font-bold text-xs rounded-xl hover:bg-zinc-200 transition cursor-pointer">
+        <button onclick={() => (conflictModalOpen = false)} class="h-11 px-4 bg-white text-black font-bold text-sm rounded-xl hover:bg-zinc-200 transition cursor-pointer">
           Tutup
         </button>
       </div>
@@ -2707,7 +2742,7 @@
 <!-- Explicit Bulletproof Confirmation Modal (Zero Premature Execution) -->
 {#if showConfirmModal}
   <div
-    class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs select-none animate-in fade-in duration-150"
+    class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs select-none"
     onclick={(e) => {
       if (e.target === e.currentTarget && !isConfirmLoading) closeConfirmModal();
     }}
@@ -2719,7 +2754,7 @@
     tabindex="-1"
   >
     <div
-      class="bg-[#181a20] border border-white/10 rounded-2xl p-6 shadow-2xl max-w-md w-full relative animate-in zoom-in-95 duration-150 text-zinc-200"
+      class="bg-[#181a20] border border-white/10 rounded-2xl p-6 shadow-2xl max-w-md w-full relative text-zinc-200"
     >
       <div class="flex items-start space-x-3.5">
         <div
@@ -2749,10 +2784,10 @@
         </div>
 
         <div class="flex-1 min-w-0">
-          <h3 class="text-base font-bold text-white tracking-tight uppercase">
+          <h3 class="text-base font-bold text-white tracking-tight">
             {confirmModalConfig.title}
           </h3>
-          <p class="text-xs text-zinc-300 mt-1.5 leading-relaxed break-words whitespace-pre-line">
+          <p class="text-sm text-zinc-300 mt-1.5 leading-relaxed break-words whitespace-pre-line">
             {confirmModalConfig.message}
           </p>
         </div>
@@ -2763,7 +2798,7 @@
           type="button"
           onclick={closeConfirmModal}
           disabled={isConfirmLoading}
-          class="h-9 px-4 bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300 font-semibold text-xs rounded-xl border border-white/[0.1] transition-all disabled:opacity-50 cursor-pointer"
+          class="h-11 px-4 bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300 font-semibold text-sm rounded-xl border border-white/[0.1] transition-all disabled:opacity-50 cursor-pointer"
         >
           Batal
         </button>
@@ -2772,9 +2807,9 @@
           type="button"
           onclick={handleExecuteConfirmedAction}
           disabled={isConfirmLoading}
-          class="h-9 px-4 {confirmModalConfig.isDestructive
+          class="h-11 px-4 {confirmModalConfig.isDestructive
             ? 'bg-rose-600 hover:bg-rose-500 text-white'
-            : 'bg-white text-black hover:bg-zinc-200'} font-bold text-xs rounded-xl shadow-md transition-all active:scale-95 flex items-center space-x-1.5 disabled:opacity-50 cursor-pointer"
+            : 'bg-white text-black hover:bg-zinc-200'} font-bold text-sm rounded-xl shadow-md transition-all flex items-center space-x-1.5 disabled:opacity-50 cursor-pointer"
         >
           {#if isConfirmLoading}
             <span class="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin"></span>
@@ -2789,6 +2824,19 @@
 {/if}
 
 <style>
+  /* What a click on the card does; its place is kept free so nothing shifts. */
+  .pick-hint {
+    opacity: 0;
+    translate: 6px 0;
+    transition:
+      opacity 100ms,
+      translate 180ms cubic-bezier(0.3, 1.6, 0.5, 1);
+  }
+  :global([data-card]):is(:hover, :focus-within) .pick-hint {
+    opacity: 1;
+    translate: 0 0;
+  }
+
   /* A4 sheet preview for "Roster 1 halaman": 210 x 297 mm (or landscape 297 x 210 mm)
      with the 6 mm print margin, so the preview matches the printed page. */
   .roster-a4-sheet {

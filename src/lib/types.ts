@@ -49,13 +49,28 @@ export interface EventItem {
   is_live_sync_enabled: boolean;
 }
 
+/** Size and progress of an event, shown on the landing page before it is opened. */
+export interface EventOverview {
+  event_id: number;
+  athletes: number;
+  contingents: number;
+  categories: number;
+  tatamis: number;
+  bagans: number;
+  total_matches: number;
+  finished_matches: number;
+}
+
 export type DemoEventPreset = "ready" | "raw";
 
 export interface CreateDemoEventResult {
   event: EventItem;
   preset: DemoEventPreset;
   categories: number;
+  /** Entries: someone in kata and kumite counts twice. */
   athletes: number;
+  /** Different people; missing when an older main laptop made the event. */
+  people?: number;
   contingents: number;
   perguruans: number;
   wasits: number;

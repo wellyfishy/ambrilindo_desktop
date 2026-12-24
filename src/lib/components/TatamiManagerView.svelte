@@ -3,10 +3,14 @@
   import { invoke, withVenuePin } from "$lib/api_client";
   import { initLiveSync, subscribeLiveSync, subscribeBracketUpdates, subscribeRefereeUpdates } from "$lib/liveSync";
   import type { TatamiItem } from "$lib/types";
+  import { dealChildren, glideMark, pop } from "$lib/motion";
+  import TatamiSkeleton from "$lib/components/TatamiSkeleton.svelte";
 
   interface Props {
     eventId: number;
     tatamis: TatamiItem[];
+    /** The tatami of the chosen event are still being read; `tatamis` is the previous event's. */
+    isLoading?: boolean;
     hostAddress: string;
     onRefreshTatamis: () => void;
     onShowToast?: (msg: string) => void;
@@ -15,6 +19,7 @@
   let {
     eventId,
     tatamis,
+    isLoading = false,
     hostAddress,
     onRefreshTatamis,
     onShowToast,
@@ -359,9 +364,9 @@
     <div>
       <div class="flex items-center gap-2.5">
         <h2 class="text-xl font-black text-white tracking-tight uppercase">Tatami</h2>
-        <span class="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-white/[0.06] text-zinc-300 border border-white/[0.1]">{totalTatamis}</span>
+        <span class="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-white/[0.06] text-zinc-300 border border-white/[0.1]" class:invisible={isLoading}>{totalTatamis}</span>
       </div>
-      <p class="text-sm text-zinc-400 mt-1" role="status">
+      <p class="text-sm text-zinc-400 mt-1" class:invisible={isLoading} role="status">
         {#if totalTatamis === 0}
           Belum ada tatami
         {:else}
@@ -382,7 +387,7 @@
   </div>
 
   <!-- Filter pills only when the venue has many tatami -->
-  {#if totalTatamis > 8}
+  {#if totalTatamis > 8 && !isLoading}
     <div class="flex flex-wrap items-center gap-1.5 mt-4 shrink-0" role="radiogroup" aria-label="Filter status tatami">
       {#each [["all", `Semua (${totalTatamis})`], ["live", `Sedang tanding (${activeMatchesCount})`], ["ready", `Siap (${readyCount})`]] as [value, label]}
         <button
@@ -390,19 +395,22 @@
           role="radio"
           aria-checked={selectedStatusFilter === value}
           onclick={() => (selectedStatusFilter = value as "all" | "live" | "ready")}
-          class="px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors border cursor-pointer {selectedStatusFilter === value
-            ? 'bg-white text-black border-white'
+          class="relative isolate px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors border cursor-pointer {selectedStatusFilter === value
+            ? 'text-black border-transparent'
             : 'bg-[#181a20] text-zinc-400 border-white/[0.08] hover:border-white/20 hover:text-white'}"
         >
           {label}
+          <span class="mark bg-white" use:glideMark={{ group: "tatami-status", on: selectedStatusFilter === value }} aria-hidden="true"></span>
         </button>
       {/each}
     </div>
   {/if}
 
   <!-- Tatami cards -->
-  <div class="flex-1 min-h-0 overflow-y-auto mt-4 -mx-1 px-1 pb-2">
-    {#if filteredTatamis.length === 0}
+  <div class="relative flex-1 min-h-0 overflow-y-auto mt-4 -mx-1 px-1 pb-2" aria-busy={isLoading}>
+    {#if isLoading}
+      <TatamiSkeleton count={totalTatamis} />
+    {:else if filteredTatamis.length === 0}
       <div class="h-full min-h-[240px] flex flex-col items-center justify-center text-center gap-3 rounded-2xl border border-dashed border-white/[0.12] bg-[#181a20]/50 p-8">
         <svg class="w-10 h-10 text-zinc-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" /></svg>
         {#if totalTatamis === 0}
@@ -418,13 +426,13 @@
         {/if}
       </div>
     {:else}
-      <div class="grid gap-3" style="grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));">
+      <div use:dealChildren={selectedStatusFilter} class="grid gap-3" style="grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));">
         {#each filteredTatamis as tatami (tatami.id)}
           {@const tNum = tatami.tatami_number ?? 1}
           {@const live = tatami.detail_bagan_id !== null && tatami.detail_bagan_id !== undefined}
           <article
             aria-label={`Tatami ${tNum}`}
-            class="relative rounded-2xl bg-[#181a20] border p-4 flex flex-col gap-4 shadow-lg {live ? 'border-amber-500/35' : 'border-white/[0.08]'}"
+            class="relative rounded-2xl bg-[#181a20] border p-4 flex flex-col gap-4 shadow-lg transition-colors duration-150 {live ? 'border-amber-500/35 hover:border-amber-400/70' : 'border-white/[0.08] hover:border-white/30'} hover:bg-[#1d2027]"
           >
             <div class="flex items-start gap-3">
               <div class="w-12 h-12 rounded-xl bg-white/[0.05] border border-white/[0.1] flex items-center justify-center font-mono font-black text-2xl text-white tabular-nums shrink-0">
@@ -432,7 +440,7 @@
               </div>
               <div class="flex-1 min-w-0">
                 {#if live}
-                  <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                  <span in:pop class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
                     <svg class="w-3 h-3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg>
                     Sedang tanding
                   </span>
@@ -453,7 +461,7 @@
                     </div>
                   </div>
                 {:else}
-                  <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-semibold bg-emerald-500/10 text-emerald-300 border border-emerald-500/25">
+                  <span in:pop class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-semibold bg-emerald-500/10 text-emerald-300 border border-emerald-500/25">
                     <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
                     Siap
                   </span>
@@ -514,40 +522,43 @@
               </button>
             {/if}
 
-            <!-- Venue access -->
-            <div class="flex flex-wrap items-center gap-2 pt-3 border-t border-white/[0.06]">
+            <!-- Venue access: icons, the name slides out on hover (`.reveal` in app.css) -->
+            <div class="flex flex-wrap items-center gap-1.5 pt-3 border-t border-white/[0.06]">
               <a
                 href="{hostAddress}/scoreboard?tatami={tNum}&event={eventId}"
                 target="_blank"
-                class="h-9 px-3 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-xs font-semibold transition-colors flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300/50"
-                title={`Buka scoreboard tatami ${tNum} di browser`}
+                class="reveal bg-emerald-500/10 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/30 focus-visible:ring-emerald-300/50"
+                aria-label={`Scoreboard tatami ${tNum}`}
               >
-                <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 5h18v12H3zM8 21h8M12 17v4" /></svg>
-                Scoreboard
+                <svg class="w-[18px] h-[18px] shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 5h18v12H3zM8 21h8M12 17v4" /></svg>
+                <span class="reveal-label"><span>Scoreboard</span></span>
               </a>
               <a
                 href="{hostAddress}/control-panel?tatami={tNum}&event={eventId}"
                 target="_blank"
-                class="h-9 px-3 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 hover:text-white border border-white/[0.1] text-xs font-semibold transition-colors flex items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-                title={`Buka panel operator tatami ${tNum} di browser`}
+                class="reveal bg-white/[0.04] hover:bg-white/[0.12] text-zinc-200 hover:text-white border-white/[0.1] focus-visible:ring-white/40"
+                aria-label={`Operator tatami ${tNum}`}
               >
-                Operator
+                <svg class="w-[18px] h-[18px] shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h7m4 0h5M4 12h3m4 0h9M4 18h9m4 0h3M13 4v4M9 10v4M15 16v4" /></svg>
+                <span class="reveal-label"><span>Operator</span></span>
               </a>
               <a
                 href="{hostAddress}/jury/{tNum}/"
                 target="_blank"
-                class="h-9 px-3 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 hover:text-white border border-white/[0.1] text-xs font-semibold transition-colors flex items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-                title={`Buka panel juri tatami ${tNum} di browser`}
+                class="reveal bg-white/[0.04] hover:bg-white/[0.12] text-zinc-200 hover:text-white border-white/[0.1] focus-visible:ring-white/40"
+                aria-label={`Juri tatami ${tNum}`}
               >
-                Juri
+                <svg class="w-[18px] h-[18px] shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M16 11l2 2 4-4M2 21v-2a4 4 0 014-4h6a4 4 0 014 4v2M9 11a4 4 0 100-8 4 4 0 000 8z" /></svg>
+                <span class="reveal-label"><span>Juri</span></span>
               </a>
               <button
+                type="button"
                 onclick={() => openQrModal(tatami, "jury")}
-                class="h-9 w-9 ml-auto rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-zinc-300 hover:text-white border border-white/[0.1] transition flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-                title="QR untuk tablet juri dan operator"
+                class="reveal ml-auto cursor-pointer bg-white/[0.04] hover:bg-white/[0.12] text-zinc-200 hover:text-white border-white/[0.1] focus-visible:ring-white/40"
                 aria-label={`QR tablet tatami ${tNum}`}
               >
-                <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 18h2v2h-2zM14 18h2v2h-2zM18 14h2v2h-2z" /></svg>
+                <svg class="w-[18px] h-[18px] shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 18h2v2h-2zM14 18h2v2h-2zM18 14h2v2h-2z" /></svg>
+                <span class="reveal-label"><span>QR tablet</span></span>
               </button>
             </div>
           </article>

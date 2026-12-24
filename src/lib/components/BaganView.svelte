@@ -889,6 +889,8 @@
 </script>
 
 {#if activeMatchForControl}
+  <!-- Match control: nothing may move under fast presses (src/lib/punch.ts) -->
+  <div class="contents" data-still>
   <ControlPanelView
     match={activeMatchForControl}
     baganInfo={currentBaganInfo || baganInfo}
@@ -902,6 +904,7 @@
     onSave={handleSaveMatchResult}
     onLoadMatch={handleLoadMatchInControl}
   />
+  </div>
 {:else}
 <div class="h-full flex flex-col p-4 select-none {isDarkMode ? 'bg-[#14161b] text-zinc-200' : 'bg-slate-100 text-slate-800'} overflow-hidden font-sans print-sheet {isRoundRobin ? '' : 'has-paper-print'}">
   <!-- Top Control Bar (Hidden on Print) -->

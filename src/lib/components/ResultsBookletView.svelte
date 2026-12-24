@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { readStartTime } from "$lib/timetable_helpers";
   import { tick } from "svelte";
   import { apiCall, getConnectionConfig } from "$lib/api_client";
   import type { BaganDaysResult } from "$lib/types";
@@ -1157,6 +1158,7 @@ ${inlinedCss}
                       kopAlamat={timetable.kop_surat?.alamat || ""}
                       kopKontak={timetable.kop_surat?.kontak || ""}
                       kopLogo={rosterKopLogo}
+                      startTime={readStartTime(eventId)}
                       autoFit
                     />
                   </div>

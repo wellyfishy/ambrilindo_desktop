@@ -9,6 +9,19 @@ pub struct Event {
     pub is_live_sync_enabled: bool,
 }
 
+/// What the landing page shows about an event before it is opened.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EventOverview {
+    pub event_id: i64,
+    pub athletes: i64,
+    pub contingents: i64,
+    pub categories: i64,
+    pub tatamis: i64,
+    pub bagans: i64,
+    pub total_matches: i64,
+    pub finished_matches: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct NomorTanding {
     pub id: i64,

@@ -47,6 +47,29 @@ export function sessionNumberAt(rows: Pick<EnrichedTimetableRow, "row_type">[], 
 }
 
 /** Returns true only when a category is placed AND has no missing split parts left. */
+/** The database names days "Day 1, 5 Jan 2026"; on screen and on paper it is "Hari 1, …". */
+export function dayName(label: string): string {
+  return label.replace(/^Day\b/, "Hari");
+}
+
+const START_TIME_KEY = (eventId: number) => `ambrilindo_jadwal_mulai_${eventId}`;
+
+/** Start of the competition day. Kept on this laptop: the database has no field for it. */
+export function readStartTime(eventId: number): string {
+  try {
+    const saved = localStorage.getItem(START_TIME_KEY(eventId));
+    if (saved && /^\d{2}:\d{2}$/.test(saved)) return saved;
+  } catch {}
+  return "08:30";
+}
+
+export function saveStartTime(eventId: number, time: string) {
+  if (!/^\d{2}:\d{2}$/.test(time)) return;
+  try {
+    localStorage.setItem(START_TIME_KEY(eventId), time);
+  } catch {}
+}
+
 export function isCategoryFullyScheduled(
   categoryId: number,
   assignedIds: Set<number>,

@@ -30,7 +30,7 @@ function porprov() {
 
 const opt: AutoScheduleOptions = {
   startMin: 8 * 60, sortMode: "kata_then_kumite", includeFestival: false, festivalSessionMinutes: 0,
-  includeLunch: true, balanceFinish: true, preventClashes: true, rebuildDay: true, isAgeGroupSelected: () => true,
+  includeLunch: true, balanceFinish: true, rebuildDay: true, isAgeGroupSelected: () => true,
 };
 
 describe("auto schedule (PORPROV day, 3 tatami)", () => {
@@ -49,11 +49,38 @@ describe("auto schedule (PORPROV day, 3 tatami)", () => {
     expect(findTimeClashes(res.rows, tatamis.map((t) => t.id), opt.startMin, ntAthletes)).toEqual([]);
   });
 
-  it("a day running past noon gets ISHOMA on every tatami", () => {
-    for (const t of tatamis) {
-      const lunch = res.rows.some((r) => r.cells.some((c) => c.tatami_id === t.id && /ISHOMA/i.test(c.custom_text)));
-      expect(lunch, `tatami ${t.tatami_number} has ISHOMA`).toBe(true);
+  it("a team event follows its individual events on the same tatami, also without the names of the members", () => {
+    for (const names of [ntAthletes, {}]) {
+      const rows = runAutoSchedule(
+        { dayId: 1, categories, tatamis, dayRows: [], assignedOnOtherDays: new Set(), ntAthletes: names },
+        opt,
+      ).rows;
+      const columns = tatamis.map((t) =>
+        rows.map((r) => r.cells.find((c) => c.tatami_id === t.id)?.nomor_tanding_nama).filter((n): n is string => !!n),
+      );
+      for (const gender of ["PUTRA", "PUTRI"]) {
+        const kata = columns.find((c) => c.includes(`KATA BEREGU ${gender}`))!;
+        expect(kata[kata.indexOf(`KATA BEREGU ${gender}`) - 1]).toBe(`KATA PERORANGAN ${gender}`);
+        const kumite = columns.find((c) => c.includes(`KUMITE BEREGU ${gender}`))!;
+        expect(kumite[kumite.indexOf(`KUMITE BEREGU ${gender}`) - 1]).toMatch(new RegExp(`KG ${gender}$`));
+      }
     }
+  });
+
+  it("a tatami does not stand idle for long while other categories can start", () => {
+    const res = runAutoSchedule(
+      { dayId: 1, categories, tatamis, dayRows: [], assignedOnOtherDays: new Set(), ntAthletes },
+      { ...opt, sortMode: "age_asc" },
+    );
+    const waits = res.rows.flatMap((r) => r.cells.map((c) => /JEDA (\d+)/.exec(c.custom_text)?.[1]).filter(Boolean).map(Number));
+    expect(Math.max(0, ...waits)).toBeLessThanOrEqual(15);
+    expect(res.clashes).toEqual([]);
+  });
+
+  it("a day running past noon gets one ISHOMA row for all tatamis", () => {
+    const lunch = res.rows.filter((r) => r.row_type === "label");
+    expect(lunch.map((r) => [r.label_text, r.time_label])).toEqual([["ISHOMA", "12:00 - 13:00"]]);
+    expect(res.rows.some((r) => r.cells.some((c) => /ISHOMA/i.test(c.custom_text)))).toBe(false);
     expect(res.perTatami).toHaveLength(3);
   });
 

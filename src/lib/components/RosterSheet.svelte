@@ -4,13 +4,12 @@
   so a change here (or to the Jadwal data) shows in all three.
 -->
 <script lang="ts">
-  import { cellDisplayName, missingSplitParts, SPLIT_PART_LABEL } from "$lib/timetable_split";
-  import { computeColumnTimes, customTextAthletes, isFestivalText, parseTimeToMinutes } from "$lib/auto_schedule";
+  import { buildRoster, rosterDay, rosterEntries, rosterName } from "$lib/roster_sheet";
+  import { missingSplitParts, SPLIT_PART_LABEL } from "$lib/timetable_split";
+  import { computeColumnTimes, parseTimeToMinutes } from "$lib/auto_schedule";
   import { FORKI_LOGO_DATA_URL, AMBRILINDO_LOGO_DATA_URL } from "$lib/assets_base64";
   import type {
-    EnrichedTimetableCell,
     EnrichedTimetableDay,
-    EnrichedTimetableRow,
     SplitPart,
     TatamiItem,
     TimetableCategoryOption,
@@ -58,28 +57,6 @@
     return withRows.length > 0 ? withRows : fallbackDay ? [fallbackDay] : [];
   });
 
-  function isFestivalSessionCell(c: EnrichedTimetableCell | undefined | null): boolean {
-    return !!c && !c.nomor_tanding_id && isFestivalText(c.custom_text);
-  }
-  function textCellTitle(c: EnrichedTimetableCell): string {
-    return isFestivalSessionCell(c) && customTextAthletes(c.custom_text) > 0 ? "FESTIVAL" : c.custom_text;
-  }
-  function textCellAthletes(c: EnrichedTimetableCell): number {
-    return c.atlet_count || (isFestivalSessionCell(c) ? customTextAthletes(c.custom_text) : 0);
-  }
-
-  function getTatamiCellSeq(targetTatamiId: number, targetRowIdx: number, rows: EnrichedTimetableRow[]): number {
-    let seq = 1;
-    for (let r = 0; r < rows.length; r++) {
-      const row = rows[r];
-      if (row.row_type === "label") continue;
-      const cell = row.cells.find((c) => c.tatami_id === targetTatamiId);
-      if (r === targetRowIdx) return seq;
-      if (cell && (cell.nomor_tanding_id || (cell.custom_text && !cell.is_break))) seq++;
-    }
-    return seq;
-  }
-
   /** Per tatami of one day: bouts and athletes, the same numbers as the Jadwal grid header. */
   function dayTatamiTotals(day: EnrichedTimetableDay): Record<number, { matches: number; athletes: number }> {
     const start = parseTimeToMinutes(startTime);
@@ -100,7 +77,8 @@
     return "density-ultra-compact";
   });
 
-  let unassignedLabels = $derived.by(() => {
+  /** Not in the schedule: without athletes there is nothing to compete in, the others still need a place. */
+  let unscheduled = $derived.by(() => {
     const assigned = new Set<number>();
     const placed = new Map<number, (SplitPart | null | undefined)[]>();
     for (const d of days)
@@ -112,13 +90,18 @@
           placed.set(c.nomor_tanding_id, [...(placed.get(c.nomor_tanding_id) || []), c.part]);
         }
       }
-    const out: string[] = [];
+    const empty: string[] = [];
+    const waiting: string[] = [];
     for (const c of categories) {
       if (c.is_festival) continue;
-      if (!assigned.has(c.id)) out.push(`${c.nama} (${c.atlet_count})`);
-      else for (const part of missingSplitParts(placed.get(c.id) || [])) out.push(`${c.nama} (${SPLIT_PART_LABEL[part]})`);
+      const { group, title } = rosterName(c.nama);
+      const name = group ? `${group} ${title}` : title;
+      if (assigned.has(c.id)) {
+        for (const part of missingSplitParts(placed.get(c.id) || [])) waiting.push(`${name} (${SPLIT_PART_LABEL[part]})`);
+      } else if (c.atlet_count <= 0) empty.push(name);
+      else waiting.push(`${name} (${rosterEntries(c.nama, c.atlet_count)})`);
     }
-    return out;
+    return { empty, waiting };
   });
 
   const printedTimeStr = (() => {
@@ -183,14 +166,14 @@
             {[kopAlamat, kopKontak].filter(Boolean).join(" • ")}
           </p>
         {/if}
-        <div class="simple-roster-doc-title">ROSTER PERTANDINGAN / RUN SHEET</div>
+        <div class="simple-roster-doc-title">ROSTER PERTANDINGAN</div>
       </div>
     </div>
     {#if rosterDays.length === 1}
       <div class="simple-roster-day-badge-box">
-        <div class="simple-roster-day-label">{rosterDays[0].label}</div>
-        {#if rosterDays[0].tanggal}
-          <div class="simple-roster-day-date">{rosterDays[0].tanggal}</div>
+        <div class="simple-roster-day-label">{rosterDay(rosterDays[0]).title}</div>
+        {#if rosterDay(rosterDays[0]).date}
+          <div class="simple-roster-day-date">{rosterDay(rosterDays[0]).date}</div>
         {/if}
       </div>
     {/if}
@@ -201,8 +184,8 @@
   <div class="simple-roster-day-section">
     {#if rosterDays.length > 1}
       <div class="simple-roster-day-bar">
-        <span class="day-bar-title">{day.label}</span>
-        {#if day.tanggal}<span class="day-bar-date">{day.tanggal}</span>{/if}
+        <span class="day-bar-title">{rosterDay(day).title}</span>
+        <span class="day-bar-date">{rosterDay(day).date}</span>
       </div>
     {/if}
     <table class="simple-roster-table">
@@ -213,7 +196,7 @@
             <th style="width: {100 / tatamis.length}%;">
               TATAMI {t.tatami_number}
               {#if tMeta}
-                <span class="th-sub">({tMeta.matches} Partai • {tMeta.athletes} Atlet)</span>
+                <span class="th-sub">({tMeta.matches} partai • {tMeta.athletes} peserta)</span>
               {/if}
             </th>
           {/each}
@@ -227,47 +210,37 @@
             </td>
           </tr>
         {:else}
-          {#each day.rows as row, rIdx}
-            {#if row.row_type === "label"}
-              <tr class="roster-ishoma-row">
-                <td colspan={tatamis.length} class="roster-ishoma-cell">
-                  <div class="roster-ishoma-bar">
-                    <span class="roster-ishoma-label">{row.label_text || 'ISHOMA / ISTIRAHAT SIANG'}</span>
-                  </div>
+          {#each buildRoster(day.rows, tatamis.map((t) => t.id), parseTimeToMinutes(startTime)) as block}
+            {#if block.type === "band"}
+              <tr class="roster-band-row">
+                <td colspan={tatamis.length} class="roster-band-cell {block.lunch ? 'is-lunch' : ''}">
+                  {block.text}{#if block.time}<span class="roster-band-time">{block.time}</span>{/if}
                 </td>
               </tr>
             {:else}
-              <tr>
-                {#each tatamis as t}
-                  {@const cell = row.cells.find((c) => c.tatami_id === t.id)}
-                  {#if cell && cell.nomor_tanding_id}
-                    {@const seq = getTatamiCellSeq(t.id, rIdx, day.rows)}
-                    <td class="roster-match-cell">
-                      <div class="roster-item-line">
-                        <span class="roster-num-badge">#{seq}</span>
-                        <span class="roster-item-title">{cellDisplayName(cell)}</span>
-                        <span class="roster-atlet-count">({cell.atlet_count})</span>
-                      </div>
-                    </td>
-                  {:else if cell && cell.custom_text}
-                    {@const isFest = cell.is_festival || cell.custom_text.toUpperCase().includes('FESTIVAL')}
-                    {@const seq = getTatamiCellSeq(t.id, rIdx, day.rows)}
-                    <td class="roster-match-cell {isFest ? 'is-festival' : ''}">
-                      <div class="roster-item-line">
-                        <span class="roster-num-badge">#{seq}</span>
-                        <span class="roster-item-title">{textCellTitle(cell)}</span>
-                        {#if textCellAthletes(cell) > 0}
-                          <span class="roster-atlet-count">({textCellAthletes(cell)})</span>
-                        {/if}
-                      </div>
-                    </td>
-                  {:else}
-                    <td class="roster-match-cell is-empty">
-                      <span>-</span>
-                    </td>
-                  {/if}
-                {/each}
-              </tr>
+              {#each block.rows as items}
+                <tr>
+                  {#each items as item}
+                    {#if item}
+                      <td class="roster-match-cell {item.kind === 'festival' ? 'is-festival' : item.kind === 'break' ? 'is-break' : ''}">
+                        <div class="roster-item-line">
+                          <span class="roster-when">
+                            {#if item.seq > 0}<span class="roster-num-badge">#{item.seq}</span>{/if}
+                            <span class="roster-time">{item.time}</span>
+                          </span>
+                          <span class="roster-item-title">
+                            {#if item.group}<span class="roster-item-group">{item.group}{#if item.entries}<span class="roster-atlet-count">{item.entries}</span>{/if}</span>{/if}
+                            {item.title}
+                          </span>
+                          {#if item.entries && !item.group}<span class="roster-atlet-count">{item.entries}</span>{/if}
+                        </div>
+                      </td>
+                    {:else}
+                      <td class="roster-match-cell is-empty"></td>
+                    {/if}
+                  {/each}
+                </tr>
+              {/each}
             {/if}
           {/each}
         {/if}
@@ -280,21 +253,21 @@
     <div class="simple-roster-bottom-left">
       <div class="simple-roster-reminder-box">
         <span class="reminder-badge">PENTING</span>
-        <span class="reminder-text">Jadwal bersifat estimasi. Atlet &amp; official wajib berada di area pemanasan 30 menit sebelum partai dimulai.</span>
+        <span class="reminder-text">Jam di roster adalah perkiraan. Atlet &amp; official wajib berada di area pemanasan 30 menit sebelumnya.</span>
       </div>
 
-      {#if unassignedLabels.length > 0}
-        <div class="simple-roster-unassigned">
-          <span class="unassigned-title">Kelas tidak ditandingkan:</span>
-          <span class="unassigned-items">
-            {unassignedLabels.join(', ')}
-          </span>
-        </div>
-      {/if}
+      {#each [["Belum dijadwalkan:", unscheduled.waiting], ["Tidak ditandingkan, belum ada atlet:", unscheduled.empty]] as const as [title, names]}
+        {#if names.length > 0}
+          <div class="simple-roster-unassigned">
+            <span class="unassigned-title">{title}</span>
+            <span class="unassigned-items">{names.join(", ")}</span>
+          </div>
+        {/if}
+      {/each}
     </div>
 
     <div class="simple-roster-bottom-right">
-      <div class="simple-roster-ts">Dicetak: {printedTimeStr} • Ambrilindo Timetable Engine</div>
+      <div class="simple-roster-ts">Dicetak: {printedTimeStr} • Ambrilindo</div>
     </div>
   </div>
 </div>
@@ -561,32 +534,37 @@
     font-size: 8px;
   }
 
-  /* Aligned ISHOMA Row */
-  .roster-ishoma-row {
+  .roster-match-cell.is-break .roster-item-title {
+    color: #64748b;
+    font-weight: 600;
+  }
+
+  /* One line across all tatamis: lunch (amber) or an opening, check-in or closing (blue) */
+  .roster-band-row {
     page-break-inside: avoid;
   }
-  .roster-ishoma-cell {
-    background: #f0fdf4 !important;
-    border-top: 1.5px dashed #0284c7 !important;
-    border-bottom: 1.5px dashed #0284c7 !important;
-    border-left: 1px solid #94a3b8 !important;
-    border-right: 1px solid #94a3b8 !important;
-    padding: 1.5px 4px !important;
-    text-align: center !important;
-  }
-  .roster-ishoma-bar {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: #0369a1;
-    font-weight: 800;
-    font-size: 8.8px;
-    letter-spacing: 0.03em;
+  .roster-band-cell {
+    background: #e0f2fe !important;
+    color: #0c4a6e;
+    border: 1px solid #7dd3fc !important;
+    padding: 4px !important;
+    text-align: center;
+    font-size: 11px;
+    font-weight: 900;
+    line-height: 1.2;
+    letter-spacing: 0.04em;
     text-transform: uppercase;
-    line-height: 1.15;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
-  .roster-ishoma-label {
-    font-weight: 800;
+  .roster-band-cell.is-lunch {
+    background: #fde68a !important;
+    color: #713f12;
+    border-color: #f59e0b !important;
+  }
+  .roster-band-time {
+    margin-left: 8px;
+    font-variant-numeric: tabular-nums;
   }
 
   /* Simple Roster Bottom Section & Footer (Pure Ambrilindo Local - NO SIGNATURES) */
@@ -737,10 +715,27 @@
   .roster-match-cell.is-empty {
     font-size: 9px;
   }
-  .roster-ishoma-cell {
-    padding: 2px 4px !important;
+  .roster-when {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+    flex-shrink: 0;
+    width: 30px;
   }
-  .roster-ishoma-bar {
-    font-size: 10px;
+  .roster-time {
+    font-size: 9px;
+    font-weight: 700;
+    color: #334155;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.15;
+  }
+  .roster-item-group {
+    display: flex;
+    justify-content: space-between;
+    gap: 4px;
+    font-size: 0.9em;
+    font-weight: 700;
+    color: #334155;
   }
 </style>

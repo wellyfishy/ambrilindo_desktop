@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { dim, growIn, growOut } from "$lib/motion";
+
   interface Props {
     open: boolean;
     title: string;
@@ -7,6 +9,8 @@
     cancelText?: string;
     isDestructive?: boolean;
     isLoading?: boolean;
+    /** Grow out of the pressed button. Off by default: the control panel asks mid-match. */
+    animated?: boolean;
     onConfirm: () => void;
     onCancel: () => void;
   }
@@ -19,6 +23,7 @@
     cancelText = "Batal",
     isDestructive = true,
     isLoading = false,
+    animated = false,
     onConfirm,
     onCancel,
   }: Props = $props();
@@ -42,7 +47,9 @@
 
 {#if open}
   <div
-    class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs animate-in fade-in duration-150"
+    in:dim|global={{ off: !animated }}
+    out:dim|global={{ off: !animated }}
+    class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs"
     onclick={(e) => {
       if (e.target === e.currentTarget && !isLoading) onCancel();
     }}
@@ -55,7 +62,9 @@
     tabindex="-1"
   >
     <div
-      class="bg-[#181a20] border border-white/10 rounded-2xl p-6 shadow-2xl max-w-md w-full relative animate-in zoom-in-95 duration-150 text-zinc-200"
+      in:growIn|global={{ off: !animated }}
+      out:growOut|global={{ off: !animated }}
+      class="{animated ? 'grows' : ''} bg-[#181a20] border border-white/10 rounded-2xl p-6 shadow-2xl max-w-md w-full relative text-zinc-200"
     >
       <div class="flex items-start space-x-3.5">
         <div

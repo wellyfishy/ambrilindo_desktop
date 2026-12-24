@@ -6,6 +6,9 @@ import {
   isCategoryFullyScheduled,
   moveOrSwapCellAcrossDays,
   sessionNumberAt,
+  dayName,
+  readStartTime,
+  saveStartTime,
 } from "$lib/timetable_helpers";
 import type { EnrichedTimetableCell, EnrichedTimetableDay, EnrichedTimetableRow, SplitPart } from "$lib/types";
 
@@ -182,5 +185,18 @@ describe("timetable_helpers", () => {
     expect(clashes[0].source).toBe("time");
     expect(clashes[0].time1).toBe("08:30–09:30");
     expect(clashes[0].time2).toBe("08:50–09:20");
+  });
+});
+
+describe("dayName and start time", () => {
+  it("shows days in Indonesian, whatever follows the number", () => {
+    expect(dayName("Day 1")).toBe("Hari 1");
+    expect(dayName("Day 2, 5 Januari 2026")).toBe("Hari 2, 5 Januari 2026");
+    expect(dayName("Hari 3")).toBe("Hari 3");
+  });
+
+  it("falls back to 08:30 without storage", () => {
+    expect(readStartTime(1)).toBe("08:30");
+    expect(() => saveStartTime(1, "09:00")).not.toThrow();
   });
 });

@@ -2,6 +2,7 @@
   import type { ActiveChannel } from "$lib/types";
   import ServerStatusBadge from "$lib/components/ServerStatusBadge.svelte";
   import { invoke, isClientMode } from "$lib/api_client";
+  import { pop } from "$lib/motion";
   import { license, openLicensePanel } from "$lib/license.svelte";
 
   interface Props {
@@ -59,7 +60,9 @@
 <header class="no-print h-14 bg-[#111216] border-b border-white/[0.08] px-5 flex items-center justify-between shadow-sm select-none shrink-0 relative z-40 font-sans">
   <!-- Left: Channel Title & Description -->
   <div class="flex items-center space-x-3 truncate">
-    <h1 class="font-bold text-white text-[15px] truncate">{activeChannel.name}</h1>
+    {#key activeChannel.name}
+      <h1 in:pop class="font-bold text-white text-[15px] truncate origin-left">{activeChannel.name}</h1>
+    {/key}
 
     {#if activeChannel.subtitle}
       <div class="hidden sm:flex items-center space-x-3 text-xs text-zinc-400 truncate border-l border-white/[0.08] pl-3 font-normal">
