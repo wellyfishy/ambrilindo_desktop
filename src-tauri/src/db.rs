@@ -731,6 +731,7 @@ impl DatabaseManager {
             nama_event: Some(nama_event.to_string()),
             kode_event: Some(code),
             is_live_sync_enabled: false,
+            is_open: false,
         })
     }
 
@@ -2422,7 +2423,7 @@ impl DatabaseManager {
         .await
         .unwrap_or(0);
         if finished_count > 0 {
-            return Err("Kategori ini sudah memiliki hasil pertandingan selesai. Hapus atau buka ulang hasil terlebih dahulu sebelum membuat bagan Round-Robin.".to_string());
+            return Err("Nomor tanding ini sudah punya hasil. Hapus atau buka ulang hasilnya dulu sebelum membuat bagan Round-Robin.".to_string());
         }
 
         // 1. Fetch category info
@@ -2465,7 +2466,7 @@ impl DatabaseManager {
         .map_err(|e| format!("Gagal memuat atlet: {}", e))?;
 
         if athletes.len() < 2 {
-            return Err("Kategori membutuhkan minimal 2 atau 3 atlet untuk sistem Round-Robin.".to_string());
+            return Err("Nomor tanding ini butuh minimal 2 atau 3 atlet untuk sistem Round-Robin.".to_string());
         }
 
         // Clear any existing unplayed brackets for this category before creating the Round-Robin bracket
@@ -3147,7 +3148,7 @@ impl DatabaseManager {
                 .map_err(|e| e.to_string())?
                 .unwrap_or_default();
             return Err(format!(
-                "Kategori \"{}\" sudah bertanding ({} partai selesai). Atlet baru tidak bisa masuk bagannya. \
+                "Nomor tanding \"{}\" sudah bertanding ({} partai selesai). Atlet baru tidak bisa masuk bagannya. \
                  Daftarkan ke kategori lain, atau hapus bagan kategori ini lalu undi ulang.",
                 name, finished
             ));
@@ -3921,6 +3922,55 @@ impl DatabaseManager {
         Ok(count)
     }
 
+    /// Names of the event's categories that have a bracket (only `category_id` when given).
+    async fn bracketed_category_names(&self, event_id: i64, category_id: Option<i64>) -> Result<Vec<String>, String> {
+        sqlx::query_scalar(
+            "SELECT DISTINCT nt.nama_nomor_tanding FROM backend_nomortanding nt JOIN backend_bagan b ON b.nomor_tanding_id = nt.id
+              WHERE b.event_id = ?1 AND (?2 IS NULL OR nt.id = ?2) AND nt.nama_nomor_tanding IS NOT NULL ORDER BY nt.nama_nomor_tanding",
+        )
+        .bind(event_id)
+        .bind(category_id)
+        .fetch_all(self.get_pool()?)
+        .await
+        .map_err(|e| format!("Gagal memuat nomor tanding: {e}"))
+    }
+
+    /// "Hapus nomor tanding", then queue the deletion of its brackets for the web.
+    pub async fn delete_category_and_queue(&self, category_id: i64) -> Result<(), String> {
+        let event_id: Option<i64> = sqlx::query_scalar::<_, Option<i64>>("SELECT event_id FROM backend_nomortanding WHERE id = ?")
+            .bind(category_id)
+            .fetch_optional(self.get_pool()?)
+            .await
+            .map_err(|e| format!("Gagal memuat nomor tanding: {e}"))?
+            .flatten();
+        let names = match event_id {
+            Some(ev) => self.bracketed_category_names(ev, Some(category_id)).await?,
+            None => Vec::new(),
+        };
+        self.delete_category(category_id).await?;
+        if let Some(ev) = event_id {
+            crate::sync::SyncService::queue_prune_deleted_categories(self.get_pool()?, self.get_db_path(), ev, &names).await;
+        }
+        Ok(())
+    }
+
+    /// "Hapus semua nomor tanding", then queue the deletion of their brackets for the web.
+    pub async fn delete_all_categories_and_queue(&self, event_id: i64) -> Result<u64, String> {
+        let names = self.bracketed_category_names(event_id, None).await?;
+        let count = self.delete_all_categories(event_id).await?;
+        crate::sync::SyncService::queue_prune_deleted_categories(self.get_pool()?, self.get_db_path(), event_id, &names).await;
+        Ok(count)
+    }
+
+    /// "Reset event", then queue the deletion of its brackets for the web. Deleting an event
+    /// (`delete_event`) leaves the web alone unless asked: see `SyncService::delete_event_and_web`.
+    pub async fn reset_total_tournament_and_queue(&self, event_id: i64) -> Result<crate::models::ResetTournamentSummary, String> {
+        let names = self.bracketed_category_names(event_id, None).await?;
+        let summary = self.reset_total_tournament(event_id).await?;
+        crate::sync::SyncService::queue_prune_deleted_categories(self.get_pool()?, self.get_db_path(), event_id, &names).await;
+        Ok(summary)
+    }
+
     /// Queues a web prune of the categories that lost a bracket since `before`.
     async fn queue_deleted_since(&self, event_id: i64, before: Vec<(i64, i64)>) {
         let Ok(pool) = self.get_pool() else { return };
@@ -4120,19 +4170,44 @@ impl DatabaseManager {
     pub async fn delete_event(&self, event_id: i64) -> Result<crate::models::ResetTournamentSummary, String> {
         let pool = self.get_pool()?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(|e| format!("Gagal memulai transaksi: {}", e))?;
-        let summary = Self::purge_event_data(&mut tx, event_id).await?;
+        let summary = Self::delete_event_rows(&mut tx, event_id).await?;
+        tx.commit().await.map_err(|e| format!("Gagal menyelesaikan transaksi hapus event: {}", e))?;
+        self.remove_festival_roster_files(event_id);
+        self.remove_print_designs(event_id);
+        let _ = crate::sync::SyncService::remove_event_mapping(self.active_db_path.as_ref(), event_id);
+        Ok(summary)
+    }
+
+    async fn delete_event_rows(tx: &mut sqlx::Transaction<'_, Sqlite>, event_id: i64) -> Result<crate::models::ResetTournamentSummary, String> {
+        let summary = Self::purge_event_data(tx, event_id).await?;
         let res = sqlx::query("DELETE FROM backend_event WHERE id = ?")
             .bind(event_id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(|e| format!("Gagal menghapus event: {}", e))?;
         if res.rows_affected() != 1 {
             return Err(format!("Event #{} tidak ditemukan.", event_id));
         }
-        tx.commit().await.map_err(|e| format!("Gagal menyelesaikan transaksi hapus event: {}", e))?;
-        self.remove_festival_roster_files(event_id);
-        let _ = crate::sync::SyncService::remove_event_mapping(self.active_db_path.as_ref(), event_id);
         Ok(summary)
+    }
+
+    /// Whether `delete_event` would succeed, without deleting anything. For a caller that does
+    /// something first that cannot be taken back. Old data can hold rows of another event that
+    /// still use this one's perguruan or tatami; SQLite then refuses the delete.
+    pub async fn check_delete_event(&self, event_id: i64) -> Result<(), String> {
+        const BROKEN: &str = "SELECT \"table\", COALESCE(rowid, 0), parent FROM pragma_foreign_key_check";
+        type Broken = std::collections::HashSet<(String, i64, String)>;
+        let failed = |e: sqlx::Error| format!("Gagal memeriksa event: {e}");
+        let mut tx = self.get_pool()?.begin_with("BEGIN IMMEDIATE").await.map_err(failed)?;
+        let before: Broken = sqlx::query_as(BROKEN).fetch_all(&mut *tx).await.map_err(failed)?.into_iter().collect();
+        Self::delete_event_rows(&mut tx, event_id).await?;
+        let after: Broken = sqlx::query_as(BROKEN).fetch_all(&mut *tx).await.map_err(failed)?.into_iter().collect();
+        tx.rollback().await.map_err(failed)?;
+        if after.is_subset(&before) {
+            Ok(())
+        } else {
+            Err("Data event ini masih dipakai event lain di laptop ini.".to_string())
+        }
     }
 
     /// Removes every row that belongs to `event_id` (everything except the event row).
@@ -4283,6 +4358,7 @@ impl DatabaseManager {
             deleted_tatamis: res_tatami.rows_affected(),
             deleted_timetable_days: res_timetable.rows_affected(),
             deleted_wasits: res_wasit.rows_affected(),
+            deleted_web_bagans: None,
         })
     }
 
@@ -4408,7 +4484,7 @@ impl DatabaseManager {
             let finished = self.category_finished_matches(category_id).await?;
             if finished > 0 {
                 return Err(format!(
-                    "Bagan tidak dihapus: sudah ada {} partai selesai di kategori ini. Konfirmasi penghapusan hasil bila memang ingin dihapus.",
+                    "Bagan tidak dihapus: sudah ada {} partai selesai di nomor tanding ini. Konfirmasi penghapusan hasil bila memang ingin dihapus.",
                     finished
                 ));
             }
@@ -4565,7 +4641,7 @@ impl DatabaseManager {
         };
         let upper = name.unwrap_or_default().to_uppercase();
         if !(upper.contains("REFERCHANGE") || upper.contains("REPECHAGE")) {
-            return Err("Hanya bagan repechage yang bisa dihapus sendiri. Bagan utama dihapus per kategori.".to_string());
+            return Err("Hanya bagan repechage yang bisa dihapus sendiri. Bagan utama dihapus per nomor tanding.".to_string());
         }
         if !force {
             let finished: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM backend_detailbagan WHERE bagan_id = ? AND selesai = 1")
@@ -4645,7 +4721,7 @@ impl DatabaseManager {
                 .any(|w| w == "BOB");
         if !is_festival && !is_bob && !is_bob_name {
             return Err(
-                "Hanya bagan Festival atau BOB yang bisa dihapus satuan. Bagan prestasi reguler dihapus per kategori."
+                "Hanya bagan Festival atau BOB yang bisa dihapus satuan. Bagan prestasi reguler dihapus per nomor tanding."
                     .to_string(),
             );
         }
@@ -4747,7 +4823,7 @@ impl DatabaseManager {
         }
         if !too_big.is_empty() {
             return Err(format!(
-                "Drawing dibatalkan: maksimal {} atlet per kategori (4 pool x 16). Pecah kategori ini dulu: {}.",
+                "Drawing dibatalkan: maksimal {} atlet per nomor tanding (4 pool x 16). Pecah nomor tanding ini dulu: {}.",
                 MAX_DRAW_ENTRIES,
                 too_big.join(", ")
             ));
@@ -8979,7 +9055,12 @@ impl DatabaseManager {
             .map_err(|e| format!("Gagal memeriksa kop surat: {}", e))?;
 
         let result = if let Some((id, old_logo)) = existing {
-            let final_logo = if logo.is_some() { logo } else { old_logo };
+            // "" = the operator took the logo away; None = says nothing about the logo.
+            let final_logo = match logo {
+                Some(l) if l.trim().is_empty() => None,
+                Some(l) => Some(l),
+                None => old_logo,
+            };
             sqlx::query(
                 "UPDATE backend_kopsurat SET nama_organisasi = ?, alamat = ?, kontak = ?, logo = ? WHERE id = ?"
             )
@@ -9194,8 +9275,9 @@ impl DatabaseManager {
             }
         }
 
-        // Re-sort categories inside each tatami according to WKF sort key (Kata first, Kumite second)
-        for (_, pks) in cleaned_assignments.iter_mut() {
+        // Kata first, then by age, unless somebody put the categories in another order by hand
+        // (new ones then come at the end of their tatami).
+        for (_, pks) in cleaned_assignments.iter_mut().filter(|_| state.manual_order != Some(true)) {
             pks.sort_by(|a, b| {
                 let name_a = all_nt_map.get(a).map(|s| s.as_str()).unwrap_or("");
                 let name_b = all_nt_map.get(b).map(|s| s.as_str()).unwrap_or("");
@@ -9340,6 +9422,7 @@ impl DatabaseManager {
             total_matches,
             total_clashes,
             kop_surat,
+            manual_order: state.manual_order == Some(true),
         })
     }
 
@@ -9349,6 +9432,9 @@ impl DatabaseManager {
         let mut current = helper_load_festival_roster_state(self.active_db_path.as_deref(), event_id);
         current.tatami_assignments = state.tatami_assignments;
         current.athlete_pairings = state.athlete_pairings;
+        if state.manual_order.is_some() {
+            current.manual_order = state.manual_order;
+        }
         helper_save_festival_roster_state(self.active_db_path.as_deref(), event_id, &current)
     }
 
@@ -13092,8 +13178,11 @@ impl DatabaseManager {
         let has_vr = input.has_vr.unwrap_or(any_vr && tipe_tanding == "2");
 
         // 1. Create or get backend_nomortanding with is_bob = 1
-        let existing_cat: Option<(i64,)> = sqlx::query_as(
-            "SELECT id FROM backend_nomortanding WHERE event_id = ? AND nama_nomor_tanding = ? LIMIT 1"
+        // A regular category sorts first: one with this name must be found before a BOB one.
+        let existing_cat: Option<(i64, bool)> = sqlx::query_as(
+            "SELECT id, COALESCE(is_bob, 0) FROM backend_nomortanding
+             WHERE event_id = ? AND UPPER(TRIM(nama_nomor_tanding)) = UPPER(?)
+             ORDER BY COALESCE(is_bob, 0) ASC, id ASC LIMIT 1"
         )
         .bind(input.event_id)
         .bind(nama_bob)
@@ -13102,6 +13191,11 @@ impl DatabaseManager {
         .map_err(|e| format!("Gagal cek nomor tanding: {}", e))?;
 
         let nomor_tanding_id = if let Some(cat) = existing_cat {
+            // Only a BOB category may be replaced: below, its athletes and brackets are deleted,
+            // and in a regular category those are the registered athletes.
+            if !cat.1 {
+                return Err(format!("Nama \"{}\" sudah dipakai nomor tanding biasa. Pilih nama lain untuk BOB.", nama_bob));
+            }
             // Clean up any existing unplayed BOB bagans & cloned athletes before re-creating
             let finished: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM backend_detailbagan d JOIN backend_bagan b ON d.bagan_id = b.id WHERE b.nomor_tanding_id = ? AND d.selesai = 1"
@@ -13109,7 +13203,7 @@ impl DatabaseManager {
             .bind(cat.0)
             .fetch_one(&mut *tx)
             .await
-            .unwrap_or(0);
+            .map_err(|e| format!("Gagal cek hasil bagan BOB lama: {}", e))?;
             if finished > 0 {
                 return Err("Bagan BOB dengan nama ini sudah memiliki hasil pertandingan selesai. Gunakan nama lain atau hapus bagan lama terlebih dahulu.".to_string());
             }
@@ -13610,6 +13704,15 @@ fn helper_get_festival_roster_file_path(db_path: Option<&std::path::Path>, event
     base.join(format!("festival_roster_{}.json", event_id))
 }
 
+/// Festival classes merged into another one: (merged class -> the class it plays in).
+pub(crate) fn festival_merges(db_path: Option<&std::path::Path>, event_id: i64, category_ids: &std::collections::HashSet<i64>) -> std::collections::HashMap<i64, i64> {
+    let state = helper_load_festival_roster_state(db_path, event_id);
+    if state.format.as_deref() == Some("bagan") {
+        return Default::default();
+    }
+    helper_festival_mix_map(&state.mix_groups, category_ids).into_iter().collect()
+}
+
 fn helper_load_festival_roster_state(db_path: Option<&std::path::Path>, event_id: i64) -> FestivalRosterState {
     let path = helper_get_festival_roster_file_path(db_path, event_id);
     if path.exists() {
@@ -13624,6 +13727,7 @@ fn helper_load_festival_roster_state(db_path: Option<&std::path::Path>, event_id
         athlete_pairings: std::collections::HashMap::new(),
         mix_groups: Vec::new(),
         format: None,
+        manual_order: None,
     }
 }
 
@@ -14953,5 +15057,92 @@ mod summary_team_members_tests {
             .await
             .unwrap();
         assert_eq!(remaining_regular, 1);
+    }
+
+    #[tokio::test]
+    async fn create_bob_bagan_never_replaces_a_regular_category() {
+        let Some(t) = real_db_copy().await else { return };
+        let pool = t.db.get_pool().unwrap();
+        let event_id: i64 = sqlx::query_scalar("SELECT id FROM backend_event LIMIT 1").fetch_one(pool).await.unwrap();
+
+        async fn category(pool: &sqlx::SqlitePool, event_id: i64, name: &str) -> i64 {
+            sqlx::query_scalar(
+                "INSERT INTO backend_nomortanding (event_id, nama_nomor_tanding, is_bob, has_vr) VALUES (?, ?, 0, 0) RETURNING id",
+            )
+            .bind(event_id)
+            .bind(name)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        }
+        async fn bagan(pool: &sqlx::SqlitePool, event_id: i64, cat: i64, name: &str) -> (i64, i64) {
+            let athlete: i64 = sqlx::query_scalar(
+                "INSERT INTO backend_atlet (event_id, nomor_tanding_id, nama_atlet, is_priority) VALUES (?, ?, ?, 0) RETURNING id",
+            )
+            .bind(event_id)
+            .bind(cat)
+            .bind(format!("ATLET {}", name))
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            let bagan: i64 = sqlx::query_scalar(
+                "INSERT INTO backend_bagan (event_id, nomor_tanding_id, nama_bagan, kode, tipe_tanding, pool, is_bob, round_robin, has_vr, juara_1_id)
+                 VALUES (?, ?, ?, 'T90', '2', 1, 0, 0, 0, ?) RETURNING id",
+            )
+            .bind(event_id)
+            .bind(cat)
+            .bind(name)
+            .bind(athlete)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            (athlete, bagan)
+        }
+        async fn count(pool: &sqlx::SqlitePool, table: &str, cat: i64) -> i64 {
+            sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {} WHERE nomor_tanding_id = ?", table))
+                .bind(cat)
+                .fetch_one(pool)
+                .await
+                .unwrap()
+        }
+
+        let mut sources = Vec::new();
+        for name in ["UJI BOB SUMBER A", "UJI BOB SUMBER B"] {
+            let cat = category(pool, event_id, name).await;
+            sources.push(bagan(pool, event_id, cat, name).await.1);
+        }
+        let regular = category(pool, event_id, "Uji Kumite Biasa").await;
+        bagan(pool, event_id, regular, "Uji Kumite Biasa").await;
+
+        let input = |name: &str| crate::models::CreateBobBaganInput {
+            event_id,
+            nama_bob: name.to_string(),
+            source_bagan_ids: sources.clone(),
+            shuffle_type: None,
+            format_type: None,
+            tipe_tanding: None,
+            has_vr: None,
+        };
+
+        // Same name, also when only the capitals differ: refused, and nothing of it is touched.
+        for name in ["Uji Kumite Biasa", " UJI KUMITE BIASA "] {
+            let err = t.db.create_bob_bagan_inner(input(name)).await.unwrap_err();
+            assert!(err.contains("nomor tanding biasa"), "unexpected error: {}", err);
+        }
+        assert_eq!(count(pool, "backend_atlet", regular).await, 1);
+        assert_eq!(count(pool, "backend_bagan", regular).await, 1);
+        let still_regular: bool = sqlx::query_scalar("SELECT is_bob FROM backend_nomortanding WHERE id = ?")
+            .bind(regular)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert!(!still_regular);
+
+        // An unplayed BOB bracket can still be made again under its own name.
+        let first = t.db.create_bob_bagan_inner(input("UJI BOB BARU")).await.unwrap();
+        let again = t.db.create_bob_bagan_inner(input("Uji Bob Baru")).await.unwrap();
+        assert_eq!(again.nomor_tanding_id, first.nomor_tanding_id);
+        assert_eq!(count(pool, "backend_atlet", again.nomor_tanding_id).await, 2);
+        assert_eq!(count(pool, "backend_bagan", again.nomor_tanding_id).await, 1);
     }
 }

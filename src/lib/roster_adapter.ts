@@ -11,6 +11,7 @@ import {
   customTextAthletes,
   customTextMatches,
   findTimeClashes,
+  formatMinutesToTime,
   getAgeGroupRank,
   isFestivalText,
   isJedaText,
@@ -20,6 +21,7 @@ import {
   textCell,
   type TimeClash,
 } from "$lib/auto_schedule";
+import { dayName } from "$lib/timetable_helpers";
 import {
   AGE_GROUPS,
   BREAK_TOLERANCE_MIN,
@@ -45,6 +47,7 @@ import type {
   EnrichedTimetableCell,
   EnrichedTimetableDay,
   EnrichedTimetableRow,
+  FestivalCategory,
   FestivalRosterData,
   TatamiItem,
   TimetableCategoryOption,
@@ -119,6 +122,7 @@ export function prepareTimetable(
   const merged = new Map((festival?.sections ?? []).flatMap((s) => s.categories).flatMap((c) => (c.mixed_from.length > 1 ? [[c.id, c] as const] : [])));
   const inside = new Set([...merged.values()].flatMap((c) => c.mixed_from.map((m) => m.id).filter((id) => id !== c.id)));
 
+  followMerges(data.days, merged);
   const categories = data.categories
     .filter((c) => !inside.has(c.id))
     .map((c) => {
@@ -129,7 +133,7 @@ export function prepareTimetable(
       const bracketBouts = c.is_festival && !data.festival_session ? c.matches : 0;
       cls.actualMatchCount = drawn.get(c.id) || bracketBouts || undefined;
       const names = mix?.mixed_from.map((m) => m.nama);
-      return { ...c, atlet_count: entries, roster_class: cls, merged_names: names };
+      return { ...c, atlet_count: entries, roster_class: cls, merged_names: names, merged_title: mix?.display_name };
     });
   applyTiming(data.days, categories, settings);
   return { ...data, categories };
@@ -182,7 +186,7 @@ export function readSchedule(
       };
       const shared = { ...base, sequenceNo: columns[k].length + 1, blockIndex: breaks.length, isSpillover: false };
       if (cell.nomor_tanding_id) {
-        const name = cell.nomor_tanding_nama || `Kategori #${cell.nomor_tanding_id}`;
+        const name = cell.nomor_tanding_nama || `Nomor tanding #${cell.nomor_tanding_id}`;
         const cls = byId.get(cell.nomor_tanding_id)?.roster_class ?? classFromName(cell.nomor_tanding_id, name, cell.atlet_count);
         columns[k].push({
           ...cls,
@@ -438,19 +442,58 @@ export function notPlayed(categories: TimetableCategoryOption[]): UnscheduledCla
   return sanitizeClasses(categories.map((c) => c.roster_class ?? classFromName(c.id, c.nama, c.atlet_count))).unscheduled;
 }
 
-/** Festival roster with every class on the tatami where Jadwal has it; null when it already is. */
+/**
+ * Classes that were merged after they had been scheduled: the merge keeps the place of its first
+ * class (or takes that of another one when the first has none), the other places become empty.
+ */
+function followMerges(days: EnrichedTimetableDay[], merged: Map<number, FestivalCategory>) {
+  if (merged.size === 0) return;
+  const cells = days.flatMap((d) => d.rows).flatMap((r) => r.cells);
+  const placed = new Set(cells.map((c) => c.nomor_tanding_id));
+  const into = new Map([...merged.values()].flatMap((c) => c.mixed_from.filter((m) => m.id !== c.id).map((m) => [m.id, c] as const)));
+  for (const cell of cells) {
+    const mix = into.get(cell.nomor_tanding_id ?? -1);
+    if (!mix) continue;
+    if (placed.has(mix.id)) Object.assign(cell, { ...textCell(cell.tatami_id, cell.tatami_number, ""), id: cell.id, row_id: cell.row_id });
+    else {
+      Object.assign(cell, { nomor_tanding_id: mix.id, nomor_tanding_nama: mix.nama });
+      placed.add(mix.id);
+    }
+  }
+}
+
+/** Festival roster with every class on the tatami where Jadwal has it and in that order; null when it already is. */
 export function festivalAssignments(days: EnrichedTimetableDay[], festival: FestivalRosterData): Record<string, number[]> | null {
-  const place = new Map<number, number>();
-  for (const d of days)
-    for (const r of d.rows) for (const c of r.cells) if (c.nomor_tanding_id && !place.has(c.nomor_tanding_id)) place.set(c.nomor_tanding_id, c.tatami_id);
+  const place = new Map<number, { tatami: number; at: number }>();
+  for (const c of days.flatMap((d) => d.rows).flatMap((r) => r.cells)) if (c.nomor_tanding_id && !place.has(c.nomor_tanding_id)) place.set(c.nomor_tanding_id, { tatami: c.tatami_id, at: place.size });
   const out: Record<string, number[]> = Object.fromEntries(festival.sections.map((s) => [String(s.tatami_id), []]));
-  let changed = false;
   for (const s of festival.sections)
     for (const c of s.categories) {
-      const to = place.get(c.id);
-      const target = to !== undefined && out[String(to)] ? to : s.tatami_id;
-      if (target !== s.tatami_id) changed = true;
-      out[String(target)].push(c.id);
+      const to = place.get(c.id)?.tatami;
+      out[String(to !== undefined && out[String(to)] ? to : s.tatami_id)].push(c.id);
     }
-  return changed ? out : null;
+  // What is not in Jadwal yet comes after the rest, as it stood.
+  const at = (id: number) => place.get(id)?.at ?? Infinity;
+  for (const ids of Object.values(out)) ids.sort((a, b) => (at(a) === at(b) ? 0 : at(a) - at(b)));
+  return festival.sections.some((s) => s.categories.map((c) => c.id).join() !== out[String(s.tatami_id)].join()) ? out : null;
+}
+
+/** When a class plays, as Jadwal says. */
+export interface FestivalSlot {
+  tatami_id: number;
+  day: string;
+  time: string;
+}
+/** Day and time of every class in Jadwal. */
+export function scheduleSlots(days: EnrichedTimetableDay[], tatamis: Tatami[], startMin: number): Map<number, FestivalSlot> {
+  const out = new Map<number, FestivalSlot>();
+  for (const d of days)
+    for (const t of tatamis) {
+      const { slots } = computeColumnTimes(d.rows, t.id, startMin);
+      d.rows.forEach((r, i) => {
+        const id = r.cells.find((c) => c.tatami_id === t.id)?.nomor_tanding_id;
+        if (id && slots[i] && !out.has(id)) out.set(id, { tatami_id: t.id, day: dayName(d.label), time: formatMinutesToTime(slots[i].start) });
+      });
+    }
+  return out;
 }

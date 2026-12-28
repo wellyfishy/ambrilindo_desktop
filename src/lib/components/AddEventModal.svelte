@@ -235,7 +235,7 @@
                   <span class="block text-base font-bold">{p.title}</span>
                   <span class="flex gap-1.5">
                     {#each PARTS as part (part)}
-                      <span class="h-7 px-2.5 rounded-lg text-sm font-semibold flex items-center gap-1.5 {p.has.includes(part) ? 'bg-emerald-500/15 text-emerald-300' : 'text-zinc-500 line-through'}">
+                      <span class="h-7 px-2.5 rounded-lg text-sm font-semibold flex items-center gap-1.5 {p.has.includes(part) ? 'bg-emerald-500/15 text-emerald-300' : 'text-zinc-400 line-through'}">
                         {#if p.has.includes(part)}
                           <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
                         {/if}

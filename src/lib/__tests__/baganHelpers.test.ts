@@ -3,6 +3,7 @@ import {
   computeDefaultDrawingSelection,
   detectCandidateGender,
   filterActiveVrCategoryIds,
+  initialDrawingSelection,
   isBobBaganName,
   isFestivalBaganName,
 } from "../bagan_helpers";
@@ -48,5 +49,18 @@ describe("bagan_helpers", () => {
       { id: 12, is_kumite: true }, // Kumite but not selected
     ];
     expect(filterActiveVrCategoryIds([10, 11, 12], [10, 11], categories)).toEqual([10]);
+  });
+
+  it("chooses only the category whose drawing button was pressed", () => {
+    const categories = [
+      { id: 1, athlete_count: 4, bagan_count: 0, finished_matches: 0 },
+      { id: 2, athlete_count: 8, bagan_count: 0, finished_matches: 0 },
+      { id: 3, athlete_count: 8, bagan_count: 1, finished_matches: 2 },
+      { id: 4, athlete_count: 0, bagan_count: 0, finished_matches: 0 },
+    ];
+    expect(initialDrawingSelection(categories, 2)).toEqual([2]);
+    expect(initialDrawingSelection(categories)).toEqual([1, 2]);
+    // Played already, without athletes, or gone: as if the dialog was opened without a category.
+    for (const id of [3, 4, 99]) expect(initialDrawingSelection(categories, id)).toEqual([1, 2]);
   });
 });

@@ -1,3 +1,6 @@
+/** Place of the background picture on the cover, in % of the sheet. */
+export interface PictureBox { x: number; y: number; w: number; h: number }
+
 /**
  * Settings for the landscape cover of the results booklet ("sampul").
  *
@@ -19,6 +22,8 @@ export interface CoverSettings {
   customLogo: string | null;
   /** Uploaded background (data URL); null = the default Ambrilindo cover template. */
   customBackground: string | null;
+  /** Where the uploaded background lies on the sheet; null = in the middle, just filling it. */
+  backgroundBox: PictureBox | null;
   /** Back cover: same design as the front, with a thank-you message. */
   penutupEnabled: boolean;
   penutupJudul: string | null;
@@ -81,6 +86,7 @@ export function defaultCoverSettings(): CoverSettings {
     logoMode: "event",
     customLogo: null,
     customBackground: null,
+    backgroundBox: null,
     penutupEnabled: true,
     penutupJudul: null,
     penutupPesan: null,

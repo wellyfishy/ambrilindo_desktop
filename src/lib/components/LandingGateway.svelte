@@ -5,7 +5,7 @@
   import { hostIpOf, hostUrlFrom, lastHostEvent, readHostIp, readLastSession, saveHostIp } from "$lib/lastSession";
   import { eventStatus } from "$lib/eventStatus";
   import { dim, growIn, growOut, morphPage } from "$lib/motion";
-  import ConfirmModal from "$lib/components/ConfirmModal.svelte";
+  import Dialog from "$lib/components/Dialog.svelte";
   import type { DatabaseSummary, EventItem, EventOverview, FoundHost, NetworkInterfaceInfo, TatamiItem } from "$lib/types";
 
   interface Props {
@@ -40,7 +40,7 @@
   }: Props = $props();
 
   const lastSession = readLastSession();
-  const NO_NAME = "Turnamen tanpa nama";
+  const NO_NAME = "Event tanpa nama";
 
   type View = "home" | "open" | "join";
   let view = $state<View>("home");
@@ -85,7 +85,7 @@
       if (db?.db_path === path) overviews = new Map(list.map((o) => [o.event_id, o] as const));
     } catch (e) {
       // The list still works without its numbers.
-      console.warn("Ringkasan turnamen gagal dimuat:", e);
+      console.warn("Ringkasan event gagal dimuat:", e);
     }
   }
 
@@ -121,17 +121,17 @@
   let lastEvent = $derived(lastHostEvent(lastSession, db));
   let host = $derived.by((): Host | null => {
     if (running) {
-      return { kind: "event", title: shownEvent ? shownEvent.nama_event || NO_NAME : "Turnamen", action: "Kembali ke turnamen", eventId: shownEvent?.id };
+      return { kind: "event", title: shownEvent ? shownEvent.nama_event || NO_NAME : "Event", action: "Kembali ke event", eventId: shownEvent?.id };
     }
-    if (lastEvent) return { kind: "event", title: lastEvent.nama_event || NO_NAME, action: "Buka turnamen", eventId: lastEvent.id };
+    if (lastEvent) return { kind: "event", title: lastEvent.nama_event || NO_NAME, action: "Buka event", eventId: lastEvent.id };
     // Keep the card in place while the database is still being opened.
     if (!ready) {
-      return lastSession?.mode === "host" && lastSession.eventName ? { kind: "event", title: lastSession.eventName, action: "Buka turnamen" } : null;
+      return lastSession?.mode === "host" && lastSession.eventName ? { kind: "event", title: lastSession.eventName, action: "Buka event" } : null;
     }
-    if (!db) return { kind: "missing", title: "Data turnamen tidak ditemukan", action: "Cari file data" };
+    if (!db) return { kind: "missing", title: "Data event tidak ditemukan", action: "Cari file data" };
     const newest = db.events[0];
-    if (newest) return { kind: "event", title: newest.nama_event || NO_NAME, action: "Buka turnamen", eventId: newest.id };
-    return { kind: "create", title: "Belum ada turnamen", action: "Buat turnamen baru" };
+    if (newest) return { kind: "event", title: newest.nama_event || NO_NAME, action: "Buka event", eventId: newest.id };
+    return { kind: "create", title: "Belum ada event", action: "Buat event baru" };
   });
 
   /** "card", or the id of the event pressed in the list. */
@@ -402,7 +402,7 @@
 
 {#snippet joinSteps()}
   <ol class="mt-4 space-y-2 text-base text-zinc-200 list-decimal list-inside">
-    <li>Nyalakan laptop utama dan buka turnamennya.</li>
+    <li>Nyalakan laptop utama dan buka event-nya.</li>
     <li>Sambungkan kedua laptop ke Wi-Fi yang sama.</li>
   </ol>
 {/snippet}
@@ -497,7 +497,7 @@
               host.action,
               opening === "card" ? "Membuka…" : null,
               handleHost,
-              host.kind === "event" ? "Turnamen lain" : null,
+              host.kind === "event" ? "Event lain" : null,
               () => show("open"),
             )}
           {:else}
@@ -523,12 +523,12 @@
       </div>
     {:else if view === "open"}
       <div class="page-open p-6 rounded-3xl bg-[#181a20] border border-white/[0.1]">
-        {@render stepHeader("Pilih turnamen")}
+        {@render stepHeader("Pilih event")}
         <ul class="grid grid-cols-2 gap-3">
           <li>
             <button type="button" onclick={onCreateEvent} disabled={busy} class="tool w-full h-full min-h-20 px-5 py-4 rounded-2xl bg-[#2a2c33] hover:bg-[#363942] text-left text-lg font-bold text-white flex items-center gap-4 transition cursor-pointer disabled:opacity-50 {FOCUS}">
               {@render plus("w-7 h-7")}
-              Buat turnamen baru
+              Buat event baru
             </button>
           </li>
           {#each db?.events ?? [] as event (event.id)}
@@ -621,16 +621,11 @@
   </main>
 </div>
 
-<ConfirmModal
-  open={confirmStop}
-  title="Putuskan semua perangkat?"
-  message="Laptop lain, tablet juri, dan layar yang tersambung akan terputus. Data turnamen tetap aman."
-  confirmText="Putuskan"
-  isLoading={isStopping}
-  onConfirm={stopServer}
-  onCancel={() => (confirmStop = false)}
-  animated
-/>
+{#if confirmStop}
+  <Dialog title="Putuskan semua perangkat?" submit="Putuskan" submitting="Memutuskan…" danger busy={isStopping} onclose={() => (confirmStop = false)} onsubmit={stopServer}>
+    <p class="text-sm text-zinc-200 leading-relaxed">Laptop lain, tablet juri, dan layar yang tersambung akan terputus. Data event tetap aman.</p>
+  </Dialog>
+{/if}
 
 {#if settingsOpen}
   <div
@@ -654,7 +649,7 @@
         </button>
       </div>
 
-      <h3 class="mt-4 text-sm font-bold text-white">File data turnamen</h3>
+      <h3 class="mt-4 text-sm font-bold text-white">File data event</h3>
       <div class="mt-2 flex items-center gap-3">
         <p class="flex-1 min-w-0 text-sm font-mono text-zinc-300 break-all select-text">
           {db ? db.db_path.replace(/^\\\\\?\\/, "") : "Belum ada file yang dibuka"}

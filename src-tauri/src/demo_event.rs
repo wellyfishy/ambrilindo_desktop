@@ -1137,6 +1137,7 @@ impl DatabaseManager {
                             athlete_pairings: HashMap::new(),
                             mix_groups: Vec::new(),
                             format: Some("bagan".to_string()),
+                            manual_order: None,
                         },
                     )
                     .await;
@@ -1255,6 +1256,7 @@ impl DatabaseManager {
                 nama_event: Some(final_name),
                 kode_event: Some(final_code),
                 is_live_sync_enabled: false,
+                is_open: false,
             },
             preset: preset.as_str().to_string(),
             categories: categories_count as usize,

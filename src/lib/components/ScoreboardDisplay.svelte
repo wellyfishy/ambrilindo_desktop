@@ -1109,7 +1109,7 @@
       </div>
       <div class="sb-standby-foot">
         <span class="sb-sync-dot" class:is-active={connected}></span>
-        <span>{connected ? "TERHUBUNG KE SERVER ARENA" : "MENGHUBUNGKAN KE SERVER ARENA…"}</span>
+        <span>{connected ? "TERHUBUNG KE LAPTOP UTAMA" : "MENGHUBUNGKAN KE LAPTOP UTAMA…"}</span>
       </div>
     </div>
   {/if}
@@ -1404,7 +1404,7 @@
       {#if eventName && eventName !== "AMBRILINDO KARATE CHAMPIONSHIP"}
         <span class="sb-event-name">{eventName}</span>
       {/if}
-      <div class="sb-sync-dot" class:is-active={connected} title={connected ? "Live LAN Connected" : "Connecting..."}></div>
+      <div class="sb-sync-dot" class:is-active={connected} title={connected ? "Tersambung ke laptop utama" : "Menyambung ke laptop utama"}></div>
     </div>
   </header>
 

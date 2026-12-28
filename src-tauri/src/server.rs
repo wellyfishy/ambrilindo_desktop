@@ -1036,9 +1036,22 @@ mod ws_routing_tests {
     }
 }
 
+/// The events as phones and other laptops get them: the one open on this laptop is marked, so a
+/// device that has to choose by itself takes the event being played, not the newest.
+async fn events_for_devices(db: &crate::db::DatabaseManager) -> Result<Vec<crate::models::Event>, String> {
+    let mut events = db.get_events().await?;
+    if let Some((id, name)) = HOST_EVENT.read().ok().and_then(|guard| guard.clone()) {
+        for e in &mut events {
+            // the name too: ids repeat across databases
+            e.is_open = e.id == id && e.nama_event.as_deref().unwrap_or_default() == name;
+        }
+    }
+    Ok(events)
+}
+
 async fn list_events_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let db = state.db_snapshot().await;
-    match db.get_events().await {
+    match events_for_devices(&db).await {
         Ok(events) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": events }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
     }
@@ -1528,6 +1541,18 @@ async fn invalidate_cache_for_match(state: &AppState, pool_opt: Option<&sqlx::Po
     }
 }
 
+/// Brackets, or the days and tatami they are scheduled on, changed: every window reads them again.
+fn tell_brackets_changed(state: &AppState) {
+    if let Some(app) = &state.app_handle {
+        let _ = app.emit("bracket_updated", ());
+    }
+    let _ = state.broadcast_tx.send(ArenaMessage {
+        tatami_pk: 0,
+        channel: "bracket".into(),
+        payload: serde_json::json!({ "type": "bracket_updated" }),
+    });
+}
+
 async fn perform_match_save_effects(
     state: &AppState,
     pool_opt: Option<sqlx::Pool<sqlx::Sqlite>>,
@@ -1549,15 +1574,7 @@ async fn perform_match_save_effects(
         });
     }
 
-    if let Some(app) = &state.app_handle {
-        let _ = app.emit("bracket_updated", ());
-    }
-
-    let _ = state.broadcast_tx.send(ArenaMessage {
-        tatami_pk: 0,
-        channel: "bracket".into(),
-        payload: serde_json::json!({ "type": "bracket_updated" }),
-    });
+    tell_brackets_changed(state);
 }
 
 async fn list_enriched_athletes_api(Path(event_id): Path<i64>, State(state): State<Arc<AppState>>) -> impl IntoResponse {
@@ -2462,7 +2479,7 @@ async fn dispatch_command_api(
         },
         // Remote devices poll this to show whether the host is reachable: answering at all means yes.
         "get_server_status" => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": true }))).into_response(),
-        "get_events" => match db.get_events().await {
+        "get_events" => match events_for_devices(&db).await {
             Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
             Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
         },
@@ -2505,7 +2522,10 @@ async fn dispatch_command_api(
         "delete_tatami" => {
             let t_id = get_i64_val(&payload, &["tatamiId", "tatami_id", "id"]).unwrap_or(0);
             match db.delete_tatami(t_id).await {
-                Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response(),
+                Ok(()) => {
+                    tell_brackets_changed(&state);
+                    (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response()
+                }
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
             }
         },
@@ -2513,7 +2533,10 @@ async fn dispatch_command_api(
             let t_id = get_i64_val(&payload, &["tatamiId", "tatami_id", "id"]).unwrap_or(0);
             let num = get_i32_val(&payload, &["newNumber", "new_number"]).unwrap_or(1);
             match db.update_tatami_number(t_id, num).await {
-                Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response(),
+                Ok(()) => {
+                    tell_brackets_changed(&state);
+                    (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response()
+                }
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
             }
         },
@@ -2559,8 +2582,11 @@ async fn dispatch_command_api(
         },
         "delete_category" => {
             let cat_id = get_i64_val(&payload, &["categoryId", "category_id", "id"]).unwrap_or(0);
-            match db.delete_category(cat_id).await {
-                Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response(),
+            match db.delete_category_and_queue(cat_id).await {
+                Ok(()) => {
+                    tell_brackets_changed(&state);
+                    (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response()
+                },
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
             }
         },
@@ -3148,7 +3174,10 @@ async fn dispatch_command_api(
             let ev_id = match required_event_id(&payload) { Ok(v) => v, Err(r) => return r };
             match serde_json::from_value::<SaveTimetablePayload>(payload.get("payload").unwrap_or(&payload).clone()) {
                 Ok(p) => match db.save_timetable_data(ev_id, p).await {
-                    Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response(),
+                    Ok(()) => {
+                        tell_brackets_changed(&state);
+                        (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response()
+                    }
                     Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
                 },
                 Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "status": "error", "message": format!("Invalid payload: {}", e) }))).into_response(),
@@ -3157,14 +3186,20 @@ async fn dispatch_command_api(
         "add_timetable_day" => {
             let ev_id = match required_event_id(&payload) { Ok(v) => v, Err(r) => return r };
             match db.add_timetable_day(ev_id).await {
-                Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
+                Ok(v) => {
+                    tell_brackets_changed(&state);
+                    (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response()
+                }
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
             }
         },
         "delete_timetable_day" => {
             let d_id = get_i64_val(&payload, &["dayId", "day_id"]).unwrap_or(0);
             match db.delete_timetable_day(d_id).await {
-                Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response(),
+                Ok(()) => {
+                    tell_brackets_changed(&state);
+                    (StatusCode::OK, Json(serde_json::json!({ "status": "success" }))).into_response()
+                }
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
             }
         },
@@ -3279,6 +3314,27 @@ async fn dispatch_command_api(
             let kontak = get_str_val(&payload, &["kontak"]).unwrap_or_default();
             let logo = get_str_val(&payload, &["logo"]);
             match db.save_kop_surat(ev_id, org, almt, kontak, logo).await {
+                Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
+                Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
+            }
+        },
+        "get_print_design" | "save_print_design" | "save_print_picture" | "get_print_templates" | "save_print_template" | "delete_print_template" => {
+            let ev_id = get_i64_val(&payload, &["eventId", "event_id"]).unwrap_or(0);
+            let doc = get_str_val(&payload, &["doc"]).unwrap_or_default();
+            let design = payload.get("design").cloned().unwrap_or_default();
+            let text = |key: &str| get_str_val(&payload, &[key]).unwrap_or_default();
+            let done: Result<serde_json::Value, String> = match cmd.as_str() {
+                "get_print_design" => db.get_print_design(ev_id, &doc).await,
+                "save_print_design" => {
+                    let rev = get_i64_val(&payload, &["rev"]).unwrap_or(0);
+                    db.save_print_design(ev_id, &doc, design, rev).await.map(Into::into)
+                }
+                "save_print_picture" => db.save_print_picture(&text("data")).await.map(Into::into),
+                "get_print_templates" => db.get_print_templates(&doc).await.map(Into::into),
+                "save_print_template" => db.save_print_template(&doc, &text("name"), design).await,
+                _ => db.delete_print_template(&text("id")).await.map(|_| serde_json::Value::Null),
+            };
+            match done {
                 Ok(v) => (StatusCode::OK, Json(serde_json::json!({ "status": "success", "data": v }))).into_response(),
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "status": "error", "message": e }))).into_response(),
             }

@@ -7,6 +7,10 @@ pub struct Event {
     pub nama_event: Option<String>,
     pub kode_event: Option<String>,
     pub is_live_sync_enabled: bool,
+    /// The event open on the main laptop. Only told to other devices (see `server::events_for_devices`).
+    #[sqlx(default)]
+    #[serde(default)]
+    pub is_open: bool,
 }
 
 /// What the landing page shows about an event before it is opened.
@@ -1241,6 +1245,9 @@ pub struct FestivalRosterData {
     pub total_matches: usize,
     pub total_clashes: usize,
     pub kop_surat: Option<KopSurat>,
+    /// The categories of each tatami are in the order somebody chose, not by kata/kumite and age.
+    #[serde(default)]
+    pub manual_order: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1259,6 +1266,9 @@ pub struct FestivalRosterState {
     /// "roster" or "bagan". None = never chosen (older files); resolved from the event's data.
     #[serde(default)]
     pub format: Option<String>,
+    /// Some(true): keep `tatami_assignments` in the saved order. None on a save = leave as it was.
+    #[serde(default)]
+    pub manual_order: Option<bool>,
 }
 
 /// Festival format of an event, plus what switching to the roster format would remove.
@@ -1648,6 +1658,9 @@ pub struct ResetTournamentSummary {
     pub deleted_tatamis: u64,
     pub deleted_timetable_days: u64,
     pub deleted_wasits: u64,
+    /// Brackets the web removed as well; `None`: the web was not asked.
+    #[serde(default)]
+    pub deleted_web_bagans: Option<u64>,
 }
 
 // --- KUMITE JUDGE STICK (MOUSE MODE) PERSISTENT LOGS ---

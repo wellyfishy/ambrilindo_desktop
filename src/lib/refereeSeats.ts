@@ -13,8 +13,8 @@ export interface Seat {
 
 /** Seats of a tatami team (desktop panel tab and web "Tim Tatami") */
 export const TEAM_SEATS: Seat[] = [
-  { key: "tatami_manager", label: "Tatami Manager", short: "TM" },
-  { key: "referee", label: "Wasit (Referee)", short: "WASIT" },
+  { key: "tatami_manager", label: "Tatami manager", short: "TM" },
+  { key: "referee", label: "Wasit", short: "WASIT" },
   { key: "judge_1", label: "Juri 1", short: "J1" },
   { key: "judge_2", label: "Juri 2", short: "J2" },
   { key: "judge_3", label: "Juri 3", short: "J3" },
@@ -22,7 +22,7 @@ export const TEAM_SEATS: Seat[] = [
   { key: "judge_5", label: "Juri 5", short: "J5" },
   { key: "judge_6", label: "Juri 6", short: "J6" },
   { key: "kansa", label: "Kansa", short: "KANSA" },
-  { key: "score_supervisor", label: "Score Supervisor", short: "SS" },
+  { key: "score_supervisor", label: "Score supervisor", short: "SS" },
   { key: "vr_wasit", label: "Wasit VR", short: "VR" },
 ];
 
@@ -36,9 +36,9 @@ export function isKataCategory(name: string | null | undefined): boolean {
 
 /** Approval of a bout's officials, as shown to people */
 export const BOUT_STATUS_LABEL: Record<string, string> = {
-  draft: "Draft",
+  draft: "Belum ditetapkan",
   submitted: "Ditetapkan",
-  pending: "Menunggu Chief Referee",
+  pending: "Menunggu chief referee",
   approved: "Disetujui",
 };
 export const BOUT_STATUS_CLASS: Record<string, string> = {
@@ -65,7 +65,7 @@ export function boutJudgeCount(panel: Pick<BoutPanel, "category" | "judges" | "t
 }
 
 /** The tatami manager in charge of the bout (kumite and kata) */
-export const TATAMI_MANAGER_SEAT: Seat = { key: "tatami_manager", label: "Tatami Manager", short: "TM" };
+export const TATAMI_MANAGER_SEAT: Seat = { key: "tatami_manager", label: "Tatami manager", short: "TM" };
 
 /** The Tatami Manager may also sit as Kansa or Score Supervisor of the same bout */
 export function canDoubleSeat(a: string, b: string): boolean {
@@ -113,10 +113,10 @@ export function boutSeats(category: string | null | undefined, judges?: number):
   const n = judges === 2 ? 2 : 4;
   return [
     TATAMI_MANAGER_SEAT,
-    { key: "referee", label: "Wasit (Referee)", short: "WASIT" },
+    { key: "referee", label: "Wasit", short: "WASIT" },
     ...Array.from({ length: n }, (_, i) => judge(i + 1)),
     { key: "kansa", label: "Kansa", short: "KANSA" },
-    { key: "score_supervisor", label: "Score Supervisor", short: "SS" },
+    { key: "score_supervisor", label: "Score supervisor", short: "SS" },
   ];
 }
 
@@ -208,7 +208,7 @@ export function busyReason(busy: RefereeBusy[], wasitId: number, here: { tatami:
   const hits = busy.filter((b) => b.wasit_id === wasitId && b.tatami_number !== here.tatami && b.match_id !== here.matchId);
   if (hits.length === 0) return null;
   const b = hits.find((h) => h.kind === "aktif") ?? hits[0];
-  const where = `Tatami ${b.tatami_number}${b.urutan ? ` (Partai #${b.urutan})` : ""}`;
+  const where = `Tatami ${b.tatami_number}${b.urutan ? ` (Partai ${b.urutan})` : ""}`;
   return b.kind === "aktif" ? `Sedang bertugas di ${where}` : `Sudah dipasang di ${where}`;
 }
 
@@ -246,7 +246,7 @@ export function rankCandidates(
       label = "Tim tatami ini";
     } else if (tatamis.size === 0) {
       rank = 1;
-      label = "Standby";
+      label = "Belum bertugas";
     } else {
       rank = 2;
       label = "Tatami lain (pinjam)";

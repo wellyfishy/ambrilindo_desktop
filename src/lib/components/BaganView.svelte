@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { flushSync, onMount, tick } from "svelte";
+  import { flushSync, onMount, tick, untrack } from "svelte";
+  import { slide } from "svelte/transition";
   import { invoke, withHostParam } from "$lib/api_client";
   import { printWithOrientation } from "$lib/print_helper";
-  import { listen } from "@tauri-apps/api/event";
   import type {
     DetailBaganItem,
     BaganItem,
@@ -17,14 +17,24 @@
     RoundRobinData,
   } from "$lib/types";
   import ControlPanelView from "$lib/components/ControlPanelView.svelte";
-  import { initLiveSync, isMatchLive, getRunningTatamiForMatch, subscribeLiveSync, subscribeBracketUpdates } from "$lib/liveSync";
+  import { initLiveSync, subscribeLiveSync, subscribeBracketUpdates } from "$lib/liveSync";
   import { isLicenseError, errorText, openLicensePanel } from "$lib/license.svelte";
   import { FORKI_LOGO_DATA_URL, AMBRILINDO_LOGO_DATA_URL } from "$lib/assets_base64";
   import FestivalBracketSheet from "./FestivalBracketSheet.svelte";
   import BracketTree from "./BracketTree.svelte";
   import BracketPaperPage from "./BracketPaperPage.svelte";
   import RoundRobinView from "./RoundRobinView.svelte";
-  import { computePodium, deriveBracketMeta, groupRounds } from "$lib/bracket_layout";
+  import Dialog, { FIELD, LABEL } from "./Dialog.svelte";
+  import DeleteDialog from "./DeleteDialog.svelte";
+  import FuzzySelect from "./FuzzySelect.svelte";
+  import MoreMenu, { type MenuItem } from "./MoreMenu.svelte";
+  import Segmented from "./Segmented.svelte";
+  import BaganSkeleton from "./BaganSkeleton.svelte";
+  import { computePodium, groupRounds } from "$lib/bracket_layout";
+  import { categoryTabs, changedSlots, emptyRounds, emptySlotName, fitTree } from "$lib/bagan_view";
+  import { reason } from "$lib/eventData.svelte";
+  import { arrive, isCalm, pop } from "$lib/motion";
+  import { registerUnsavedGuard } from "$lib/unsavedGuard.svelte";
   import { clearLiveDraft } from "$lib/liveDraft";
   import { isBobBaganName } from "$lib/bagan_helpers";
 
@@ -63,67 +73,24 @@
   let liveSyncVersion = $state(0);
 
   let matches = $state<DetailBaganItem[]>([]);
-  let isLoading = $state(true);
+  /** The bracket that is on the screen: the old one stays until the new one has been read. */
+  let shownId = $state<number | null>(null);
+  let pending = $derived(shownId !== baganId);
+  let isSlow = $state(false);
+  let loadError = $state("");
+  let from = $state({ x: 0, y: 0 });
   let logoMap = $state<Record<string, string>>({});
   let activeMatchForControl = $state<DetailBaganItem | null>(null);
 
   let currentBaganInfo = $state<BaganItem | null>(null);
 
-  // Delete this category's bracket (all its pools / final), from the bracket page itself
-  let showDeleteBagan = $state(false);
-  let deleteNeedsResultsConfirm = $state(false);
-  let deleteResultsConfirmed = $state(false);
-  let deleteBaganError = $state("");
-  let isDeletingBagan = $state(false);
-  let deleteCategoryId = $derived((currentBaganInfo ?? baganInfo)?.nomor_tanding_id ?? null);
-  let deleteEventId = $derived((currentBaganInfo ?? baganInfo)?.event_id ?? null);
-  let finishedHere = $derived(matches.filter((m) => m.selesai && !m.team).length);
-
-  function openDeleteBagan() {
-    deleteBaganError = "";
-    deleteResultsConfirmed = false;
-    deleteNeedsResultsConfirm = finishedHere > 0;
-    showDeleteBagan = true;
-  }
-
-  async function deleteThisBagan() {
-    const targetBaganId = (currentBaganInfo ?? baganInfo)?.id ?? baganId;
-    if (!isRepechageBagan && !isFestivalBagan && !isBobBagan && (!deleteCategoryId || !deleteEventId)) return;
-    if (deleteNeedsResultsConfirm && !deleteResultsConfirmed) return;
-    isDeletingBagan = true;
-    deleteBaganError = "";
-    try {
-      const force = deleteNeedsResultsConfirm && deleteResultsConfirmed;
-      if (isRepechageBagan) {
-        // Only the repechage goes; the main bracket stays and gets its juara 3 back.
-        await invoke("delete_repechage_bagan", { baganId: targetBaganId, force });
-      } else if (isFestivalBagan || isBobBagan) {
-        // Safe single-bagan deletion for Festival and BOB brackets
-        await invoke("delete_single_bagan", { baganId: targetBaganId, force });
-      } else {
-        await invoke("delete_category_bagans", { eventId: deleteEventId, categoryId: deleteCategoryId, force });
-      }
-      showDeleteBagan = false;
-      onShowToast(`Bagan ${displayBaganName} dihapus`, "success");
-      onBaganUpdated?.();
-    } catch (err: any) {
-      const msg = typeof err === "string" ? err : err?.message || String(err);
-      // Another pool / the final of this category already has results: ask explicitly
-      if (/partai selesai/i.test(msg)) {
-        deleteNeedsResultsConfirm = true;
-        deleteBaganError = msg;
-      } else {
-        deleteBaganError = `Gagal menghapus bagan: ${msg}`;
-      }
-    } finally {
-      isDeletingBagan = false;
-    }
-  }
-  $effect(() => {
-    currentBaganInfo = baganInfo;
-  });
-
   let displayBaganName = $derived(currentBaganInfo?.nama_bagan || baganName);
+
+  // The list was read again (renamed, new results): only when it is about the bracket on the screen.
+  $effect(() => {
+    const info = baganInfo;
+    if (info && info.id === untrack(() => shownId)) currentBaganInfo = info;
+  });
 
   // Edit Mode state
   let isEditMode = $state(false);
@@ -139,14 +106,17 @@
   let lateUtusanId = $state<number | null>(null);
   let latePerguruanId = $state<number | null>(null);
   let lateSaving = $state(false);
-  let lateError = $state<string | null>(null);
+  let lateError = $state("");
   let lateUtusanList = $state<{ id: number; nama_utusan: string }[]>([]);
   let latePerguruanList = $state<{ id: number; nama_perguruan: string }[]>([]);
 
-  /** Athletes of the category not placed in any slot of this bracket (while editing). */
+  /** Placed in another pool of this category: those are not waiting for a slot here. */
+  let placedElsewhere = $state<number[]>([]);
+
+  /** Athletes of the category that have no slot yet (while editing). */
   let unplacedAthletes = $derived.by(() => {
     if (!isEditMode) return [];
-    const placed = new Set<number>();
+    const placed = new Set<number>(placedElsewhere);
     for (const v of Object.values(editedMatchups)) {
       if (v.atlet1_id) placed.add(Number(v.atlet1_id));
       if (v.atlet2_id) placed.add(Number(v.atlet2_id));
@@ -156,9 +126,9 @@
 
   async function openLateModal() {
     lateName = "";
-    lateError = null;
+    lateError = "";
     lateModalOpen = true;
-    const evId = currentBaganInfo?.event_id ?? baganInfo?.event_id;
+    const evId = currentBaganInfo?.event_id;
     if (!evId) return;
     try {
       const [u, p] = await Promise.all([
@@ -168,15 +138,15 @@
       lateUtusanList = (u || []).map((x) => ({ id: x.id, nama_utusan: x.nama_utusan || "-" }));
       latePerguruanList = (p || []).map((x) => ({ id: x.id, nama_perguruan: x.nama_perguruan || "-" }));
     } catch (e) {
-      console.warn("Gagal memuat kontingen/perguruan:", e);
+      lateError = `Daftar kontingen dan perguruan gagal dimuat. ${reason(e)}`;
     }
   }
 
   async function saveLateAthlete() {
-    const evId = currentBaganInfo?.event_id ?? baganInfo?.event_id;
-    const catId = currentBaganInfo?.nomor_tanding_id ?? baganInfo?.nomor_tanding_id;
+    const evId = currentBaganInfo?.event_id;
+    const catId = currentBaganInfo?.nomor_tanding_id;
     if (!lateName.trim()) {
-      lateError = "Nama atlet wajib diisi.";
+      lateError = "Nama atlet belum diisi.";
       return;
     }
     if (!evId || !catId) {
@@ -184,7 +154,7 @@
       return;
     }
     lateSaving = true;
-    lateError = null;
+    lateError = "";
     try {
       const created = await invoke<EnrichedAtletItem>("create_athlete", {
         input: {
@@ -203,9 +173,9 @@
       });
       categoryAthletes = [...categoryAthletes, created];
       lateModalOpen = false;
-      onShowToast(`${created.nama_atlet} ditambahkan. Pilih slot kosongnya di bagan, lalu Simpan.`, "success");
-    } catch (e: any) {
-      lateError = `${e?.message || e}`;
+      onShowToast(`${created.nama_atlet} terdaftar. Pilihkan tempatnya di bagan, lalu simpan.`, "success");
+    } catch (e) {
+      lateError = reason(e);
     } finally {
       lateSaving = false;
     }
@@ -218,29 +188,13 @@
   let isGeneratingRepechage = $state(false);
   let showRepechageConfirm = $state(false);
   let repechageConfirmRegenerate = $state(false);
+  let repechageError = $state("");
   let isRepechageBagan = $derived(
     displayBaganName.toUpperCase().includes("REFERCHANGE") || displayBaganName.toUpperCase().includes("REPECHAGE")
   );
 
-  // Main bracket target for "← Bagan Utama" when viewing a Repechage bracket
-  let mainBaganForRepechage = $derived.by(() => {
-    if (!isRepechageBagan) return null;
-    if (repechageInfo?.main_bagan_id && repechageInfo.main_bagan_id !== baganId) {
-      const fromList = allBagans.find((b) => b.id === repechageInfo?.main_bagan_id);
-      if (fromList) return fromList;
-      return { id: repechageInfo.main_bagan_id, nama_bagan: "Bagan Utama" } as Pick<BaganItem, "id" | "nama_bagan">;
-    }
-    const catId = (currentBaganInfo ?? baganInfo)?.nomor_tanding_id;
-    if (!catId || !allBagans.length) return null;
-    const siblings = allBagans.filter(
-      (b) =>
-        b.id !== baganId &&
-        b.nomor_tanding_id === catId &&
-        !(b.nama_bagan || "").toUpperCase().includes("REFERCHANGE") &&
-        !(b.nama_bagan || "").toUpperCase().includes("REPECHAGE")
-    );
-    return siblings.find((b) => b.pool === 0) ?? siblings[0] ?? null;
-  });
+  let mainBaganId = $derived(isRepechageBagan ? (repechageInfo?.main_bagan_id ?? null) : null);
+  let tabs = $derived(categoryTabs(allBagans, allBagans.find((b) => b.id === baganId)));
 
   // Round-Robin Tournament state
   let roundRobinData = $state<RoundRobinData | null>(null);
@@ -259,7 +213,56 @@
   let isFestivalBagan = $derived(
     displayBaganName.toUpperCase().includes("FESTIVAL")
   );
-  let canDeleteBagan = $derived(isRepechageBagan || isFestivalBagan || isBobBagan || !!deleteCategoryId);
+  // Delete this category's bracket (all its pools / final), from the bracket page itself
+  let showDeleteBagan = $state(false);
+  /** The server found finished bouts this page did not know about. */
+  let deleteRefused = $state(false);
+  let deleteBaganError = $state("");
+  let isDeletingBagan = $state(false);
+  let deleteCategoryId = $derived(currentBaganInfo?.nomor_tanding_id ?? null);
+  let deleteEventId = $derived(currentBaganInfo?.event_id ?? null);
+  let finishedHere = $derived(matches.filter((m) => m.selesai && !m.team).length);
+  let isSingleDelete = $derived(isRepechageBagan || isFestivalBagan || isBobBagan);
+  /** Everything that goes with it: a normal category loses all its brackets at once. */
+  let doomed = $derived(isSingleDelete ? [] : allBagans.filter((b) => b.nomor_tanding_id === deleteCategoryId));
+  let doomedBouts = $derived(Math.max(finishedHere, doomed.reduce((n, b) => n + (b.finished_matches ?? 0), 0)));
+
+  function openDeleteBagan() {
+    deleteBaganError = "";
+    deleteRefused = false;
+    showDeleteBagan = true;
+  }
+
+  async function deleteThisBagan() {
+    const targetBaganId = baganId;
+    if (!isSingleDelete && (!deleteCategoryId || !deleteEventId)) return;
+    isDeletingBagan = true;
+    deleteBaganError = "";
+    try {
+      // The dialog had it ticked: results go too.
+      const force = doomedBouts > 0 || deleteRefused;
+      if (isRepechageBagan) {
+        // Only the repechage goes; the main bracket stays and gets its juara 3 back.
+        await invoke("delete_repechage_bagan", { baganId: targetBaganId, force });
+      } else if (isFestivalBagan || isBobBagan) {
+        // Safe single-bagan deletion for Festival and BOB brackets
+        await invoke("delete_single_bagan", { baganId: targetBaganId, force });
+      } else {
+        await invoke("delete_category_bagans", { eventId: deleteEventId, categoryId: deleteCategoryId, force });
+      }
+      showDeleteBagan = false;
+      onShowToast(`Bagan ${displayBaganName} dihapus`, "success");
+      onBaganUpdated?.();
+    } catch (err) {
+      const msg = reason(err);
+      // Another laptop finished a bout meanwhile: ask explicitly
+      if (/partai selesai/i.test(msg)) deleteRefused = true;
+      deleteBaganError = `Bagan belum terhapus. ${msg}`;
+    } finally {
+      isDeletingBagan = false;
+    }
+  }
+  let canDeleteBagan = $derived(isSingleDelete || !!deleteCategoryId);
 
   // Slot editing & "+ Atlet Terlambat" are only valid for standard Elimination/Pool brackets
   let supportsSlotEditing = $derived(!isRoundRobin && !isFestivalBagan && !isRepechageBagan);
@@ -283,23 +286,9 @@
         baganId,
         layoutType: newLayout,
       });
-      if (currentBaganInfo) {
-        currentBaganInfo.layout_type = newLayout;
-      }
-      onShowToast?.(`Template bagan festival diubah ke ${newLayout === 'bands' ? 'Horizontal Bands' : '4-Quadrant Grid'}`, "success");
-    } catch (err: any) {
-      console.error("Gagal mengubah template bagan:", err);
-      onShowToast?.(`Gagal mengubah template: ${err?.message || err}`, "error");
-    }
-  }
-
-  async function loadRoundRobinData() {
-    if (!baganId) return;
-    try {
-      const data = await invoke<RoundRobinData>("get_round_robin_data", { baganId });
-      roundRobinData = data;
-    } catch {
-      roundRobinData = null;
+      if (currentBaganInfo) currentBaganInfo = { ...currentBaganInfo, layout_type: newLayout };
+    } catch (err) {
+      onShowToast(`Susunan belum berubah. ${reason(err)}`, "error");
     }
   }
 
@@ -309,37 +298,23 @@
     onBaganUpdated?.();
   }
 
-  async function loadRepechageInfo() {
-    if (!baganId) return;
-    try {
-      const info = await invoke<RepechageInfo>("get_repechage_info", { baganId });
-      repechageInfo = info;
-    } catch (err) {
-      console.error("Gagal memuat info repechage:", err);
-    }
-  }
-
-  function requestGenerateRepechage(regenerate = false) {
-    if (!baganId) return;
-    if (!repechageInfo?.can_generate) {
-      if (repechageInfo?.blocked_reason) onShowToast(repechageInfo.blocked_reason, "info");
-      return;
-    }
+  function requestGenerateRepechage(regenerate: boolean) {
     repechageConfirmRegenerate = regenerate;
+    repechageError = "";
     showRepechageConfirm = true;
   }
 
   async function confirmGenerateRepechage() {
-    if (!baganId || isGeneratingRepechage) return;
-    showRepechageConfirm = false;
     isGeneratingRepechage = true;
+    repechageError = "";
     try {
       const res = await invoke<RepechageResult>("generate_repechage_bracket", { mainBaganId: baganId });
-      await loadRepechageInfo();
-      if (onBaganUpdated) onBaganUpdated();
+      showRepechageConfirm = false;
       onShowToast(res.message, "success");
-    } catch (err: any) {
-      onShowToast(typeof err === "string" ? err : err.message || "Gagal membuat bagan repechage.", "error");
+      await loadBracketData();
+      onBaganUpdated?.();
+    } catch (err) {
+      repechageError = `Repechage belum dibuat. ${reason(err)}`;
     } finally {
       isGeneratingRepechage = false;
     }
@@ -392,7 +367,22 @@
     return found?.tatami_number ?? 1;
   }
 
+  /** The bout whose window is being opened: it lights up, so nobody clicks twice. */
+  let openingMatchId = $state<number | null>(null);
+
   async function handleOpenMatchControl(match: DetailBaganItem) {
+    if (openingMatchId === match.id) return;
+    openingMatchId = match.id;
+    try {
+      await openMatchControl(match);
+    } finally {
+      setTimeout(() => {
+        if (openingMatchId === match.id) openingMatchId = null;
+      }, 700);
+    }
+  }
+
+  async function openMatchControl(match: DetailBaganItem) {
     let targetTatamiNum = 1;
     if (activeRole && activeRole.startsWith("admin_tatami_")) {
       targetTatamiNum = parseInt(activeRole.replace("admin_tatami_", ""), 10) || 1;
@@ -426,142 +416,82 @@
     }
   }
 
-  async function enterEditMode() {
-    editBaganName = currentBaganInfo?.nama_bagan || baganName;
-    if (!supportsSlotEditing) {
-      editedMatchups = {};
-      categoryAthletes = [];
-      isEditMode = true;
-      return;
-    }
-    const map: Record<number, { atlet1_id: number | null; atlet2_id: number | null }> = {};
-    for (const m of matches) {
-      map[m.id] = {
-        atlet1_id: m.atlet1_id ?? null,
-        atlet2_id: m.atlet2_id ?? null,
-      };
-    }
-    editedMatchups = map;
+  let originalMatchups: typeof editedMatchups = {};
+  let isEditDirty = $derived(
+    isEditMode && (editBaganName.trim() !== displayBaganName.trim() || changedSlots(originalMatchups, editedMatchups).length > 0)
+  );
 
-    try {
-      categoryAthletes = await invoke<EnrichedAtletItem[]>("get_athletes_for_bagan", { baganId });
-    } catch (e) {
-      console.warn("get_athletes_for_bagan failed (fallback to matches):", e);
-      const fallbackList: EnrichedAtletItem[] = [];
-      const seenIds = new Set<number>();
-      for (const m of matches) {
-        if (m.atlet1_id && !seenIds.has(m.atlet1_id)) {
-          seenIds.add(m.atlet1_id);
-          fallbackList.push({
-            id: m.atlet1_id,
-            event_id: null,
-            nama_atlet: m.atlet1_nama || `Atlet #${m.atlet1_id}`,
-            nik: null,
-            kode_atlet: null,
-            additional_code: null,
-            is_priority: !!m.atlet1_is_priority,
-            perguruan_id: null,
-            perguruan_nama: null,
-            utusan_id: null,
-            utusan_nama: m.atlet1_kontingen || null,
-            utusan_logo: m.atlet1_logo || null,
-            nomor_tanding_id: null,
-            nomor_tanding_nama: null,
-            nomor_tanding_tipe: null,
-            is_bob: null,
-          });
-        }
-        if (m.atlet2_id && !seenIds.has(m.atlet2_id)) {
-          seenIds.add(m.atlet2_id);
-          fallbackList.push({
-            id: m.atlet2_id,
-            event_id: null,
-            nama_atlet: m.atlet2_nama || `Atlet #${m.atlet2_id}`,
-            nik: null,
-            kode_atlet: null,
-            additional_code: null,
-            is_priority: !!m.atlet2_is_priority,
-            perguruan_id: null,
-            perguruan_nama: null,
-            utusan_id: null,
-            utusan_nama: m.atlet2_kontingen || null,
-            utusan_logo: m.atlet2_logo || null,
-            nomor_tanding_id: null,
-            nomor_tanding_nama: null,
-            nomor_tanding_tipe: null,
-            is_bob: null,
-          });
-        }
+  async function enterEditMode() {
+    editBaganName = displayBaganName;
+    originalMatchups = supportsSlotEditing
+      ? Object.fromEntries(matches.map((m) => [m.id, { atlet1_id: m.atlet1_id ?? null, atlet2_id: m.atlet2_id ?? null }]))
+      : {};
+    editedMatchups = structuredClone(originalMatchups);
+    categoryAthletes = [];
+    if (supportsSlotEditing) {
+      const id = baganId;
+      try {
+        const [list, ...others] = await Promise.all([
+          invoke<EnrichedAtletItem[]>("get_athletes_for_bagan", { baganId }),
+          ...tabs
+            .filter((t) => t.value !== id && t.label !== "Repechage")
+            .map((t) => invoke<DetailBaganItem[]>("get_detail_bagan", { baganId: t.value })),
+        ]);
+        if (id !== baganId) return;
+        categoryAthletes = list;
+        placedElsewhere = others.flat().flatMap((m) => [m.atlet1_id ?? 0, m.atlet2_id ?? 0]);
+      } catch (e) {
+        onShowToast(`Daftar atlet gagal dimuat, susunan belum bisa diubah. ${reason(e)}`, "error");
+        return;
       }
-      categoryAthletes = fallbackList;
     }
+    userZoom = null;
     isEditMode = true;
   }
 
   function cancelEditMode() {
     isEditMode = false;
-    editBaganName = currentBaganInfo?.nama_bagan || baganName;
     editedMatchups = {};
+    userZoom = null;
+    // Results that came in meanwhile were kept off the screen.
+    refreshSoon();
   }
 
-  let lastEditBaganId = $state<number | null>(null);
-  $effect(() => {
-    const id = baganId ?? null;
-    if (lastEditBaganId !== null && id !== lastEditBaganId && isEditMode) {
-      cancelEditMode();
+  async function saveEditMode(): Promise<boolean> {
+    if (!editBaganName.trim()) {
+      onShowToast("Nama bagan belum diisi.", "error");
+      return false;
     }
-    lastEditBaganId = id;
-  });
-
-  async function saveEditMode() {
+    if (!isEditDirty) {
+      cancelEditMode();
+      return true;
+    }
     isSavingEdit = true;
     try {
-      const matchupsPayload: UpdateMatchAthletesInput[] = supportsSlotEditing
-        ? Object.entries(editedMatchups).map(([mIdStr, val]) => {
-            const a1 = val.atlet1_id as any;
-            const a2 = val.atlet2_id as any;
-            return {
-              match_id: Number(mIdStr),
-              atlet1_id:
-                a1 === null || a1 === undefined || a1 === "" || a1 === "null" || Number(a1) === 0 || isNaN(Number(a1))
-                  ? null
-                  : Number(a1),
-              atlet2_id:
-                a2 === null || a2 === undefined || a2 === "" || a2 === "null" || Number(a2) === 0 || isNaN(Number(a2))
-                  ? null
-                  : Number(a2),
-            };
-          })
-        : [];
-
       await invoke("update_bagan_details", {
         baganId,
-        namaBagan: editBaganName.trim() || undefined,
-        matchups: matchupsPayload,
+        namaBagan: editBaganName.trim(),
+        matchups: changedSlots(originalMatchups, editedMatchups) satisfies UpdateMatchAthletesInput[],
       });
-
-      isEditMode = false;
       await loadBracketData();
-      if (onBaganUpdated) onBaganUpdated();
-      onShowToast("Perubahan bagan berhasil disimpan.", "success");
-    } catch (err: any) {
+      isEditMode = false;
+      userZoom = null;
+      onBaganUpdated?.();
+      onShowToast("Perubahan bagan disimpan", "success");
+      return true;
+    } catch (err) {
       // Stay in edit mode with the operator's changes; nothing was saved.
-      onShowToast(`Perubahan bagan tidak tersimpan: ${err?.message || err}`, "error");
+      onShowToast(`Perubahan bagan belum tersimpan. ${reason(err)}`, "error");
+      return false;
     } finally {
       isSavingEdit = false;
     }
   }
 
-  async function resolveLogos(items: DetailBaganItem[]) {
-    const needed = new Set<string>();
-    for (const item of items) {
-      if (item.atlet1_logo) needed.add(item.atlet1_logo);
-      if (item.atlet2_logo) needed.add(item.atlet2_logo);
-    }
-
-    for (const path of needed) {
-      if (logoMap[path]) continue;
-      if (path.startsWith("http://") || path.startsWith("https://") || path.startsWith("data:") || path.startsWith("/img/")) {
+  async function resolveLogos(paths: (string | null | undefined)[]) {
+    for (const path of new Set(paths)) {
+      if (!path || logoMap[path]) continue;
+      if (/^(https?:|data:|\/img\/)/.test(path)) {
         logoMap[path] = path;
         continue;
       }
@@ -595,117 +525,6 @@
     printWithOrientation("landscape", "5mm");
   }
 
-  // Zoom & Viewport adaptivity state
-  let zoom = $state(1.0);
-  let userHasZoomed = $state(false);
-  let contentWidth = $state(1064);
-  let contentHeight = $state(692);
-
-  let viewportEl = $state<HTMLDivElement | null>(null);
-  let gridEl = $state<HTMLDivElement | null>(null);
-
-  function updateContentDimensions() {
-    if (gridEl) {
-      contentWidth = Math.max(1064, gridEl.scrollWidth);
-      contentHeight = Math.max(692, gridEl.scrollHeight);
-    }
-  }
-
-  function zoomIn() {
-    userHasZoomed = true;
-    zoom = Math.min(2.5, Math.round((zoom + 0.15) * 100) / 100);
-  }
-
-  function zoomOut() {
-    userHasZoomed = true;
-    zoom = Math.max(0.5, Math.round((zoom - 0.15) * 100) / 100);
-  }
-
-  function resetZoom() {
-    userHasZoomed = true;
-    zoom = 1.0;
-  }
-
-  function fitToScreen() {
-    if (!viewportEl || !gridEl) return;
-    updateContentDimensions();
-    const vpWidth = viewportEl.clientWidth - 48;
-    const vpHeight = viewportEl.clientHeight - 48;
-
-    if (vpWidth <= 0 || vpHeight <= 0 || contentWidth <= 0 || contentHeight <= 0) return;
-
-    const scaleX = vpWidth / contentWidth;
-    const scaleY = vpHeight / contentHeight;
-    const optimalScale = Math.min(scaleX, scaleY);
-
-    zoom = Math.max(0.6, Math.min(1.8, Math.round(optimalScale * 20) / 20));
-  }
-
-  function handleWheel(e: WheelEvent) {
-    if (isRoundRobin || isFestivalBagan) return;
-    if (e.ctrlKey || e.metaKey) {
-      e.preventDefault();
-      if (e.deltaY < 0) {
-        zoomIn();
-      } else {
-        zoomOut();
-      }
-    }
-  }
-
-  async function loadPodiumData() {
-    try {
-      const data = await invoke<BaganPodium>("get_bagan_podium", { baganId });
-      if (data) {
-        dbPodium = data;
-        const logosToResolve = [data.j1?.logo, data.j2?.logo, data.j3a?.logo, data.j3b?.logo].filter(Boolean) as string[];
-        for (const path of logosToResolve) {
-          if (!logoMap[path]) {
-            if (path.startsWith("http://") || path.startsWith("https://") || path.startsWith("data:") || path.startsWith("/img/")) {
-              logoMap[path] = path;
-            } else {
-              try {
-                const dataUrl = await invoke<string | null>("get_media_data_url", { relativePath: path });
-                if (dataUrl) logoMap[path] = dataUrl;
-              } catch {}
-            }
-          }
-        }
-      }
-    } catch {
-      // In browser fallback or if IPC not ready
-    }
-  }
-
-  async function loadBracketData() {
-    isLoading = true;
-    try {
-      const data = await invoke<DetailBaganItem[]>("get_detail_bagan", { baganId });
-      matches = data;
-      resolveLogos(data);
-      try {
-        const b = await invoke<BaganItem | null>("get_bagan_by_id", { baganId });
-        if (b) currentBaganInfo = b;
-      } catch {}
-      await loadPodiumData();
-      await loadRepechageInfo();
-      await loadRoundRobinData();
-    } catch (err) {
-      console.error("Gagal memuat detail bagan:", err);
-      // Keep whatever was shown before; never substitute stand-in athletes.
-      onShowToast(`Bagan gagal dimuat: ${err}`, "error");
-    } finally {
-      isLoading = false;
-      await tick();
-      requestAnimationFrame(() => {
-        updateContentDimensions();
-        if (!userHasZoomed) {
-          fitToScreen();
-        }
-      });
-    }
-  }
-
   // Group matches by round (1 = Babak 16 Besar, 2 = Perempat Final, 3 = Semi Final, 4 = Final)
   let rounds = $derived(groupRounds(matches));
 
@@ -720,7 +539,7 @@
       const pct = total > 0 ? Math.round((finished / total) * 100) : 0;
       return { finished, total, pct };
     }
-    const info = currentBaganInfo ?? baganInfo;
+    const info = currentBaganInfo;
     const total = Math.max(0, info?.total_matches ?? 0);
     const finished =
       total > 0
@@ -732,7 +551,7 @@
   });
 
   let poolCount = $derived.by(() => {
-    const p = currentBaganInfo?.pool ?? (baganInfo?.pool ?? 1);
+    const p = currentBaganInfo?.pool ?? 1;
     if (p === 2 || p === 4) return p;
     const name = (displayBaganName || "").toLowerCase();
     if (
@@ -755,7 +574,7 @@
   });
 
   let isFinalBagan = $derived.by(() => {
-    if (currentBaganInfo?.pool === 0 || baganInfo?.pool === 0) return true;
+    if (currentBaganInfo?.pool === 0) return true;
     const name = (displayBaganName || "").toUpperCase().trim();
     return name.endsWith("- FINAL") || name.endsWith("FINAL");
   });
@@ -766,25 +585,159 @@
     poolCount,
     isFinalBagan,
     isRepechageBagan,
-    baganName: baganName || "",
+    baganName: displayBaganName,
   });
   // A category with a referchange takes its bronze from the referchange only
   let podium = $derived(computePodium(matches, bracketMeta, dbPodium, !isRepechageBagan && !!repechageInfo?.repechage_bagan_id));
 
+  // Zoom: fits the window until somebody zooms
+  let viewportEl = $state<HTMLDivElement | null>(null);
+  let viewportWidth = $state(0);
+  let viewportHeight = $state(0);
+  let userZoom = $state<number | null>(null);
+
+  let skipped = $derived(isEditMode ? 0 : emptyRounds(matches, bracketMeta, currentBaganInfo?.total_matches ?? 0));
+  let fit = $derived(fitTree(viewportWidth - 34, viewportHeight - 34, 4 - skipped, isEditMode));
+  let zoom = $derived(userZoom ?? fit.scale);
+
+  function zoomBy(step: number) {
+    userZoom = Math.max(0.5, Math.min(2.5, Math.round((zoom + step) * 20) / 20));
+  }
+  const zoomIn = () => zoomBy(0.15);
+  const zoomOut = () => zoomBy(-0.15);
+
+  function handleWheel(e: WheelEvent) {
+    if (isRoundRobin || isFestivalBagan) return;
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      if (e.deltaY < 0) {
+        zoomIn();
+      } else {
+        zoomOut();
+      }
+    }
+  }
+
+  let lastQuestion = 0;
+  let lastAnswer = 0;
+
+  /**
+   * Reads the bracket. Another bracket takes the place of the old one once all of it has been read;
+   * the same bracket again (a result came in) only changes what is different.
+   */
+  async function loadBracketData() {
+    const id = baganId;
+    const mine = ++lastQuestion;
+    const maybe = <T,>(command: string) => invoke<T | null>(command, { baganId: id }).catch(() => null);
+    try {
+      const [list, info, saved, repechage, roundRobin] = await Promise.all([
+        invoke<DetailBaganItem[]>("get_detail_bagan", { baganId: id }),
+        maybe<BaganItem>("get_bagan_by_id"),
+        maybe<BaganPodium>("get_bagan_podium"),
+        maybe<RepechageInfo>("get_repechage_info"),
+        maybe<RoundRobinData>("get_round_robin_data"),
+      ]);
+      // Another bracket was chosen meanwhile, or a newer answer is already there.
+      if (id !== baganId || mine < lastAnswer) return;
+      if (info?.round_robin && !roundRobin) throw new Error("Klasemen tidak terbaca.");
+      lastAnswer = mine;
+      const isOther = shownId !== id;
+      const before = matches;
+      if (isOther) {
+        from = comingFrom(shownId, id);
+        userZoom = null;
+        isEditMode = false;
+        editedMatchups = {};
+        viewportEl?.scrollTo(0, 0);
+      }
+      matches = list;
+      currentBaganInfo = info ?? baganInfo;
+      dbPodium = saved;
+      repechageInfo = repechage;
+      roundRobinData = roundRobin;
+      loadError = "";
+      isSlow = false;
+      shownId = id;
+      resolveLogos([
+        ...list.flatMap((m) => [m.atlet1_logo, m.atlet2_logo]),
+        ...[saved?.j1, saved?.j2, saved?.j3a, saved?.j3b].map((p) => p?.logo),
+      ]);
+      if (!isOther) {
+        await tick();
+        showChanges(before, list);
+      }
+    } catch (err) {
+      if (id !== baganId || mine < lastAnswer) return;
+      console.error("Gagal memuat detail bagan:", err);
+      // Keep whatever was shown before; never substitute stand-in athletes.
+      if (shownId === id) onShowToast(`Bagan gagal dimuat ulang. ${reason(err)}`, "error");
+      else loadError = reason(err);
+    }
+  }
+
+  /** From the side it was chosen from: the tabs lie beside each other, the list goes down. */
+  function comingFrom(old: number | null, id: number) {
+    if (old === null) return { x: 0, y: 0 };
+    const at = (b: number) => tabs.findIndex((t) => t.value === b);
+    if (at(old) >= 0 && at(id) >= 0) return { x: at(id) > at(old) ? 72 : -72, y: 0 };
+    const place = (b: number) => allBagans.findIndex((x) => x.id === b);
+    return { x: 0, y: place(id) > place(old) ? 56 : -56 };
+  }
+
+  /** A result came in: that bout, and the one its winner moves on to, light up once. */
+  function showChanges(before: DetailBaganItem[], after: DetailBaganItem[]) {
+    if (isCalm() || !viewportEl) return;
+    const old = new Map(before.map((m) => [m.id, m]));
+    for (const m of after) {
+      const was = old.get(m.id);
+      if (!was || (was.selesai === m.selesai && was.atlet1_id === m.atlet1_id && was.atlet2_id === m.atlet2_id)) continue;
+      viewportEl.querySelector(`[data-match="${m.id}"]`)?.animate(
+        { boxShadow: ["0 0 0 0 rgb(251 191 36 / 0.9)", "0 0 0 10px rgb(251 191 36 / 0)"], scale: ["1", "1.04", "1"] },
+        { duration: 700, easing: "cubic-bezier(0.2, 0.8, 0.3, 1)" }
+      );
+    }
+  }
+
+  // Results can come from several mats at once: reading once every 300 ms is enough.
+  let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  function refreshSoon() {
+    if (refreshTimer) return;
+    refreshTimer = setTimeout(() => {
+      refreshTimer = null;
+      if (!isEditMode) loadBracketData(); // do not throw away the operator's unsaved edits
+    }, 300);
+  }
 
   $effect(() => {
-    if (baganId) {
-      loadBracketData();
-    }
+    if (!baganId) return;
+    loadError = "";
+    untrack(loadBracketData);
+    // Usually it is there at once: bones that only flash by are worse than none.
+    const slow = setTimeout(() => (isSlow = pending), 160);
+    return () => clearTimeout(slow);
   });
 
-  $effect(() => {
-    if (matches.length > 0) {
-      tick().then(() => {
-        updateContentDimensions();
-      });
-    }
-  });
+  onMount(() =>
+    registerUnsavedGuard({ label: "Bagan", isDirty: () => isEditDirty, save: saveEditMode })
+  );
+
+  let menuItems = $derived<MenuItem[]>([
+    { label: supportsSlotEditing ? "Ubah nama atau susunan atlet" : "Ganti nama bagan", run: enterEditMode },
+    ...(isRoundRobin || isRepechageBagan || isFestivalBagan || !repechageInfo
+      ? []
+      : repechageInfo.repechage_bagan_id
+        ? [
+            {
+              label: "Buat ulang repechage",
+              run: () => requestGenerateRepechage(true),
+              off: repechageInfo.can_generate ? undefined : (repechageInfo.blocked_reason ?? "Partai repechage sudah dimainkan"),
+            },
+          ]
+        : repechageInfo.can_generate || isBobBagan
+          ? []
+          : [{ label: "Buat repechage", run: () => {}, off: repechageInfo.blocked_reason ?? "Belum bisa dibuat" }]),
+    ...(canDeleteBagan ? [{ label: "Hapus bagan", run: openDeleteBagan, danger: true }] : []),
+  ]);
 
   onMount(() => {
     initLiveSync(hostUrl);
@@ -792,98 +745,25 @@
       liveSyncVersion++;
     });
     // Results saved on another laptop (or while this one was offline) arrive over the LAN.
-    let bracketReloadTimer: ReturnType<typeof setTimeout> | null = null;
-    const unsubBracket = subscribeBracketUpdates(() => {
-      if (isEditMode) return; // do not throw away the operator's unsaved edits
-      if (bracketReloadTimer) clearTimeout(bracketReloadTimer);
-      bracketReloadTimer = setTimeout(() => {
-        bracketReloadTimer = null;
-        loadBracketData();
-      }, 300);
-    });
-    loadBracketData();
-
-    let ro: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== "undefined") {
-      ro = new ResizeObserver(() => {
-        updateContentDimensions();
-      });
-      if (gridEl) ro.observe(gridEl);
-      if (viewportEl) ro.observe(viewportEl);
-    }
-
-    const handleWindowResize = () => {
-      updateContentDimensions();
-    };
-    window.addEventListener("resize", handleWindowResize);
+    const unsubBracket = subscribeBracketUpdates(refreshSoon);
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        if (showRepechageConfirm && !isGeneratingRepechage) {
-          showRepechageConfirm = false;
-          return;
-        }
-        if (showDeleteBagan && !isDeletingBagan) {
-          showDeleteBagan = false;
-          return;
-        }
-        if (lateModalOpen && !lateSaving) {
-          lateModalOpen = false;
-          return;
-        }
-      }
       if (isRoundRobin || isFestivalBagan) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if ((e.ctrlKey || e.metaKey) && (e.key === "+" || e.key === "=")) {
-        e.preventDefault();
-        zoomIn();
-      } else if ((e.ctrlKey || e.metaKey) && (e.key === "-" || e.key === "_")) {
-        e.preventDefault();
-        zoomOut();
-      } else if ((e.ctrlKey || e.metaKey) && e.key === "0") {
-        e.preventDefault();
-        resetZoom();
-      }
+      if (!e.ctrlKey && !e.metaKey) return;
+      if (e.key === "+" || e.key === "=") zoomIn();
+      else if (e.key === "-" || e.key === "_") zoomOut();
+      else if (e.key === "0") userZoom = null;
+      else return;
+      e.preventDefault();
     };
     window.addEventListener("keydown", handleKeyDown);
-
-    if (typeof document !== "undefined" && document.fonts && document.fonts.ready) {
-      document.fonts.ready.then(() => {
-        updateContentDimensions();
-      });
-    }
-
-    let unlistenBracketUpdated: (() => void) | undefined;
-    listen("bracket_updated", (event) => {
-      console.log("Bracket updated event received from control panel:", event);
-      loadBracketData();
-    })
-      .then((unsub) => {
-        unlistenBracketUpdated = unsub;
-      })
-      .catch((err) => {
-        console.warn("Gagal listen bracket_updated:", err);
-      });
-
-    let bc: BroadcastChannel | null = null;
-    if (typeof BroadcastChannel !== "undefined") {
-      bc = new BroadcastChannel("ambrilindo_live_sync");
-      bc.onmessage = (event) => {
-        if (event.data?.type === "bracket_updated" || event.data?.type === "tatami_live_state") {
-          loadBracketData();
-        }
-      };
-    }
 
     return () => {
       unsubLive();
       unsubBracket();
-      if (bracketReloadTimer) clearTimeout(bracketReloadTimer);
-      ro?.disconnect();
-      window.removeEventListener("resize", handleWindowResize);
+      if (refreshTimer) clearTimeout(refreshTimer);
       window.removeEventListener("keydown", handleKeyDown);
-      if (unlistenBracketUpdated) unlistenBracketUpdated();
-      bc?.close();
     };
   });
 </script>
@@ -893,7 +773,7 @@
   <div class="contents" data-still>
   <ControlPanelView
     match={activeMatchForControl}
-    baganInfo={currentBaganInfo || baganInfo}
+    baganInfo={currentBaganInfo}
     baganName={displayBaganName || baganName || currentBaganInfo?.nama_bagan || ""}
     eventName={eventName}
     tatamiNumber={activeRole && activeRole.startsWith("admin_tatami_") ? (parseInt(activeRole.replace("admin_tatami_", ""), 10) || 1) : resolveTatamiNumber(activeMatchForControl.assigned_tatami_id)}
@@ -907,289 +787,109 @@
   </div>
 {:else}
 <div class="h-full flex flex-col p-4 select-none {isDarkMode ? 'bg-[#14161b] text-zinc-200' : 'bg-slate-100 text-slate-800'} overflow-hidden font-sans print-sheet {isRoundRobin ? '' : 'has-paper-print'}">
-  <!-- Top Control Bar (Hidden on Print) -->
-  <div class="no-print flex items-center justify-between gap-3 pb-2.5 mb-2.5 border-b {isDarkMode ? 'border-white/[0.08]' : 'border-slate-300'} shrink-0 flex-wrap">
-    <!-- Left: Blue Completion Bar (0% - 100%) -->
-    <div
-      class="flex items-center gap-2.5 min-w-0"
-      title={completionStats.total > 0
-        ? `${completionStats.finished} dari ${completionStats.total} partai selesai (${completionStats.pct}%)`
-        : completionStats.pct === 100
-          ? "Selesai (langsung podium)"
-          : "Belum ada partai"}
-    >
-      <div
-        class="w-36 sm:w-48 h-2 rounded-full overflow-hidden shrink-0 {isDarkMode ? 'bg-white/[0.08]' : 'bg-slate-200'}"
-        role="progressbar"
-        aria-label="Progres penyelesaian bagan"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={completionStats.pct}
-      >
-        <div
-          class="h-full rounded-full bg-gradient-to-r from-blue-600 via-blue-500 to-sky-400 transition-all duration-300 ease-out"
-          style="width: {completionStats.pct}%;"
-        ></div>
-      </div>
-      <span class="text-xs font-mono font-bold tabular-nums {isDarkMode ? 'text-blue-400' : 'text-blue-600'} shrink-0">
-        {completionStats.pct}%
-      </span>
-      <span class="text-[11px] font-mono tabular-nums {isDarkMode ? 'text-zinc-400' : 'text-slate-500'} shrink-0">
-        {completionStats.finished}/{completionStats.total} partai
-      </span>
-    </div>
-
-    <!-- Zoom & Action Toolbar -->
-    <div class="flex items-center gap-2 flex-wrap">
-      <!-- Zoom Toolbar (hidden on Round-Robin & Festival where zoom does not apply) -->
-      {#if !isRoundRobin && !isFestivalBagan}
-        <div class="flex items-center {isDarkMode ? 'bg-[#181a20] border-white/[0.08]' : 'bg-white border-slate-300'} border rounded-lg p-0.5 text-xs font-mono shadow-xs">
-          <button
-            type="button"
-            onclick={zoomOut}
-            disabled={zoom <= 0.5}
-            class="w-7 h-7 flex items-center justify-center {isDarkMode ? 'text-zinc-400 hover:text-white hover:bg-white/[0.08]' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'} rounded-md transition disabled:opacity-30 disabled:hover:bg-transparent active:scale-95"
-            title="Perkecil Tampilan (Ctrl + -)"
-          >
-            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M20 12H4" />
-            </svg>
-          </button>
-
-          <button
-            type="button"
-            onclick={resetZoom}
-            class="px-2 h-7 flex items-center justify-center font-bold {isDarkMode ? 'text-zinc-200 hover:text-white hover:bg-white/[0.08]' : 'text-slate-700 hover:text-slate-900 hover:bg-slate-100'} rounded-md transition min-w-[50px] text-[11px]"
-            title="Klik untuk reset ke 100% (Ctrl + 0)"
-          >
-            {Math.round(zoom * 100)}%
-          </button>
-
-          <button
-            type="button"
-            onclick={zoomIn}
-            disabled={zoom >= 2.5}
-            class="w-7 h-7 flex items-center justify-center {isDarkMode ? 'text-zinc-400 hover:text-white hover:bg-white/[0.08]' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'} rounded-md transition disabled:opacity-30 disabled:hover:bg-transparent active:scale-95"
-            title="Perbesar Tampilan (Ctrl + +)"
-          >
-            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 4v16m8-8H4" />
-            </svg>
-          </button>
-
-          <div class="h-4 w-px {isDarkMode ? 'bg-white/[0.1]' : 'bg-slate-200'} mx-0.5"></div>
-
-          <button
-            type="button"
-            onclick={fitToScreen}
-            class="px-2.5 h-7 flex items-center space-x-1 font-semibold {isDarkMode ? 'text-amber-400 hover:text-amber-300 hover:bg-amber-400/10' : 'text-amber-700 hover:text-amber-800 hover:bg-amber-100/60'} rounded-md transition active:scale-95"
-            title="Sesuaikan skala otomatis dengan layar"
-          >
-            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4" />
-            </svg>
-            <span class="text-[11px] font-sans">Sesuaikan</span>
-          </button>
-        </div>
-      {/if}
-
-      <!-- Print Button -->
-      <button
-        type="button"
-        onclick={printBagan}
-        class="px-3 py-1.5 {isDarkMode ? 'bg-white/[0.05] hover:bg-white/[0.08] text-zinc-200 border-white/[0.1]' : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-300'} text-xs font-semibold border rounded-lg transition flex items-center space-x-1.5 shadow-xs active:scale-95"
-        title="Cetak format kertas A4 Landscape"
-      >
-        <svg class="w-3.5 h-3.5 {isDarkMode ? 'text-zinc-400' : 'text-slate-500'}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4H7v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
-        </svg>
-        <span>Cetak (A4)</span>
-      </button>
-
-      <!-- Festival Template Selector & Compact Indicator -->
-      {#if isFestivalBagan}
-        <select
-          value={currentBaganInfo?.layout_type || "quadrant"}
-          onchange={(e) => handleUpdateLayoutType(e.currentTarget.value)}
-          class="h-8 px-2 text-[11px] font-semibold rounded-lg border {isDarkMode ? 'bg-[#181a20] text-zinc-200 border-white/[0.1]' : 'bg-white text-slate-800 border-slate-300 shadow-xs'} outline-none cursor-pointer"
-          title="Pilih Template Layout Bagan Festival"
-        >
-          <option value="quadrant">4-Quadrant Grid</option>
-          <option value="bands">Horizontal Bands</option>
-        </select>
-        <div class="px-2 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[11px] font-semibold flex items-center gap-1.5">
-          <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-          <span>Festival · {festivalGroupCount} Grup</span>
-        </div>
-      {/if}
-
-      <!-- Round Robin or Repechage Actions -->
-      {#if isRoundRobin}
-        <div class="px-2 py-1 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 text-[11px] font-semibold flex items-center gap-1.5">
-          <span class="w-1.5 h-1.5 rounded-full bg-indigo-400"></span>
-          <span>Round-Robin</span>
-        </div>
-      {:else if !isRepechageBagan && !isFestivalBagan}
-        {#if repechageInfo?.repechage_bagan_id}
-          <button
-            type="button"
-            onclick={() => {
-              if (repechageInfo?.repechage_bagan_id) {
-                if (onSelectBagan) {
-                  onSelectBagan(repechageInfo.repechage_bagan_id, repechageInfo.repechage_bagan_name || "BAGAN REPECHAGE");
-                }
-              }
-            }}
-            class="px-3 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 text-xs font-semibold rounded-lg transition flex items-center space-x-1.5 shadow-xs active:scale-95 cursor-pointer"
-            title="Buka bagan repechage perebutan Juara 3 Bersama"
-          >
-            <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
-            <span>Bagan Repechage</span>
-          </button>
-          {#if repechageInfo.can_generate}
-            <button
-              type="button"
-              onclick={() => requestGenerateRepechage(true)}
-              disabled={isGeneratingRepechage}
-              class="px-3 py-1.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-lg transition active:scale-95 disabled:opacity-50 cursor-pointer"
-              title="Buat ulang bagan repechage dari hasil terbaru (belum ada partai repechage yang selesai)"
-            >
-              {isGeneratingRepechage ? "Membuat..." : "Generate ulang"}
-            </button>
-          {/if}
-        {:else if repechageInfo}
-          <button
-            type="button"
-            onclick={() => requestGenerateRepechage(false)}
-            disabled={isGeneratingRepechage || !repechageInfo.can_generate}
-            class="px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-black font-bold text-xs rounded-lg transition flex items-center space-x-1.5 shadow-sm active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-amber-500 cursor-pointer"
-            title={repechageInfo.can_generate
-              ? "Atlet yang kalah dari finalis (juara 1 & 2) memperebutkan Juara 3A & 3B dalam satu bagan repechage"
-              : (repechageInfo.blocked_reason ?? "Belum bisa membuat repechage")}
-          >
-            <svg class="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
-              <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
-            </svg>
-            <span>{isGeneratingRepechage ? "Membuat..." : "+ Generate Repechage"}</span>
-          </button>
-        {/if}
-      {:else if isRepechageBagan}
-        {#if mainBaganForRepechage && onSelectBagan}
-          <button
-            type="button"
-            onclick={() => onSelectBagan?.(mainBaganForRepechage.id, mainBaganForRepechage.nama_bagan || undefined)}
-            class="px-3 py-1.5 bg-white/[0.05] hover:bg-white/[0.1] text-zinc-200 border border-white/[0.12] text-xs font-semibold rounded-lg transition flex items-center gap-1.5 shadow-xs active:scale-95 cursor-pointer"
-            title="Kembali ke bagan utama kelas ini"
-          >
-            <span>← Bagan Utama</span>
-          </button>
-        {/if}
-        <div class="px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-semibold flex items-center gap-1.5">
-          <span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
-          <span>Repechage</span>
-        </div>
-      {/if}
-
-      {#if isBobBagan}
-        <div class="px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[11px] font-bold tracking-wide">
-          BOB
-        </div>
-      {/if}
-
-
-      {#if !isEditMode}
-        <!-- Edit Mode Button -->
-        <button
-          type="button"
-          onclick={enterEditMode}
-          class="px-3 py-1.5 {isDarkMode ? 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/40' : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300'} text-xs font-semibold border rounded-lg transition flex items-center space-x-1.5 shadow-xs active:scale-95 cursor-pointer"
-          title={supportsSlotEditing ? "Ubah nama bagan dan susunan atlet" : "Ubah nama bagan"}
-        >
-          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-          </svg>
-          <span>{supportsSlotEditing ? "Edit Bagan" : "Ubah Nama"}</span>
-        </button>
-        {#if canDeleteBagan}
-          <button
-            type="button"
-            onclick={openDeleteBagan}
-            class="px-3 py-1.5 {isDarkMode ? 'bg-red-500/10 hover:bg-red-500/20 text-red-300 border-red-500/30' : 'bg-red-50 hover:bg-red-100 text-red-700 border-red-300'} text-xs font-semibold border rounded-lg transition flex items-center space-x-1.5 shadow-xs active:scale-95 cursor-pointer"
-            title={isFestivalBagan || isBobBagan
-              ? "Hapus bagan ini (data atlet tetap tersimpan)"
-              : isRepechageBagan
-                ? "Hapus bagan repechage ini (bagan utama tetap utuh)"
-                : "Hapus bagan nomor tanding ini (atlet tetap terdaftar, bisa diundi lagi)"}
-          >
-            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
-            <span>Hapus Bagan</span>
-          </button>
-        {/if}
-      {:else}
-        <!-- Edit Mode Active Actions -->
-        <div class="flex items-center gap-1.5">
-          <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[11px] font-bold">
-            <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
-            <span>Mode Edit</span>
-          </span>
-          {#if supportsLateEntry}
-            <button
-              type="button"
-              onclick={openLateModal}
-              disabled={isSavingEdit}
-              class="px-3 py-1.5 {isDarkMode ? 'bg-white/[0.05] hover:bg-white/[0.08] text-zinc-200 border-white/[0.1]' : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-300'} text-xs font-semibold border rounded-lg transition active:scale-95 disabled:opacity-50 cursor-pointer"
-              title="Daftarkan atlet yang datang terlambat lalu taruh di slot kosong"
-            >
-              + Atlet Terlambat
-            </button>
-          {/if}
-          <button
-            type="button"
-            onclick={cancelEditMode}
-            disabled={isSavingEdit}
-            class="px-3 py-1.5 {isDarkMode ? 'bg-white/[0.05] hover:bg-white/[0.08] text-zinc-300 border-white/[0.1]' : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-300'} text-xs font-semibold border rounded-lg transition flex items-center space-x-1 shadow-xs active:scale-95 disabled:opacity-50"
-          >
-            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
-            </svg>
-            <span>Batal</span>
-          </button>
-          <button
-            type="button"
-            onclick={saveEditMode}
-            disabled={isSavingEdit}
-            class="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg transition flex items-center space-x-1.5 shadow-sm active:scale-95 disabled:opacity-50"
-          >
-            {#if isSavingEdit}
-              <div class="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
-              <span>Menyimpan...</span>
-            {:else}
-              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
-              </svg>
-              <span>Simpan</span>
-            {/if}
-          </button>
-        </div>
-      {/if}
-    </div>
-  </div>
-
-  <!-- Compact Bagan Name Editor (Only shown while editing bagan) -->
-  {#if isEditMode}
-    <div class="no-print mb-2.5 flex items-center gap-2 shrink-0">
-      {#if currentBaganInfo?.kode || baganInfo?.kode}
-        <span class="text-xs font-mono font-bold {isDarkMode ? 'text-amber-400 bg-amber-500/15' : 'text-amber-800 bg-amber-100'} px-2 py-1.5 rounded-lg border border-amber-500/30 shrink-0">
-          {currentBaganInfo?.kode || baganInfo?.kode}
-        </span>
+  <div class="no-print mb-3 shrink-0 min-h-[46px] flex flex-wrap items-center gap-x-3 gap-y-2">
+    {#if isEditMode}
+      {#if currentBaganInfo?.kode}
+        <span class="h-10 px-3 rounded-xl bg-white/[0.06] text-sm font-bold text-zinc-200 tabular-nums flex items-center shrink-0">{currentBaganInfo.kode}</span>
       {/if}
       <input
         type="text"
         bind:value={editBaganName}
-        placeholder="Nama Bagan..."
+        disabled={isSavingEdit}
         aria-label="Nama bagan"
-        class="flex-1 text-sm font-bold px-3 py-1.5 rounded-lg border border-amber-500/60 focus:outline-none focus:ring-2 focus:ring-amber-400/50 transition {isDarkMode ? 'bg-black/50 text-white' : 'bg-white text-slate-900'}"
+        class="flex-1 min-w-60 h-10 text-sm font-bold px-3.5 rounded-xl bg-[#111215] text-white border border-white/[0.14] focus:border-white outline-none transition-colors select-text"
       />
+      {#if supportsLateEntry}
+        <button type="button" onclick={openLateModal} disabled={isSavingEdit} class="h-10 px-3.5 rounded-xl border border-white/[0.1] bg-white/[0.04] text-zinc-200 hover:bg-white/[0.08] hover:text-white text-sm font-semibold flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 shrink-0">
+          <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14" /></svg>
+          Atlet terlambat
+        </button>
+      {/if}
+      <button type="button" onclick={cancelEditMode} disabled={isSavingEdit} class="h-10 px-3.5 rounded-xl border border-white/[0.1] bg-white/[0.04] text-zinc-200 hover:bg-white/[0.08] hover:text-white text-sm font-semibold flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 shrink-0">Batal</button>
+      <button type="button" onclick={saveEditMode} disabled={isSavingEdit} class="{isSavingEdit ? 'working' : ''} h-10 px-4 rounded-xl bg-white text-black hover:bg-zinc-200 text-sm font-bold flex items-center gap-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:ring-offset-2 focus-visible:ring-offset-[#14161b] shrink-0">
+        {#key isSavingEdit}<span in:pop class="relative">{isSavingEdit ? "Menyimpan…" : "Simpan"}</span>{/key}
+      </button>
+    {:else}
+      {#if tabs.length > 0}
+        <Segmented label="Bagan nomor ini" options={tabs} value={baganId} onpick={(id) => onSelectBagan?.(id)} />
+      {/if}
+      <div class="contents {loadError || (pending && isSlow) ? '*:invisible' : ''}" inert={pending}>
+      {#if tabs.length === 0 && mainBaganId && mainBaganId !== baganId}
+        <button type="button" onclick={() => mainBaganId && onSelectBagan?.(mainBaganId)} class="h-10 px-3.5 rounded-xl border border-white/[0.1] bg-white/[0.04] text-zinc-200 hover:bg-white/[0.08] hover:text-white text-sm font-semibold flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 shrink-0">
+          <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7" /></svg>
+          Bagan utama
+        </button>
+      {/if}
+
+      <div class="flex items-center gap-3 mr-auto">
+        <div
+          class="w-28 h-2 rounded-full overflow-hidden bg-white/[0.1] shrink-0"
+          role="progressbar"
+          aria-label="Partai selesai"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={completionStats.pct}
+        >
+          <div
+            class="h-full rounded-full origin-left transition-[transform,background-color] duration-500 ease-out motion-reduce:transition-none {completionStats.pct === 100 ? 'bg-emerald-400' : 'bg-sky-400'}"
+            style="transform: scaleX({completionStats.pct / 100})"
+          ></div>
+        </div>
+        <span class="text-sm font-semibold text-zinc-300 tabular-nums whitespace-nowrap">
+          {#if completionStats.total > 0}
+            {completionStats.finished} dari {completionStats.total} partai selesai
+          {:else}
+            {completionStats.pct === 100 ? "Selesai" : "Belum ada partai"}
+          {/if}
+        </span>
+      </div>
+
+      {#if !isRoundRobin && !isRepechageBagan && !isFestivalBagan && repechageInfo?.can_generate && !repechageInfo.repechage_bagan_id}
+        <button type="button" onclick={() => requestGenerateRepechage(false)} class="h-10 px-4 rounded-xl bg-white text-black hover:bg-zinc-200 text-sm font-bold flex items-center gap-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:ring-offset-2 focus-visible:ring-offset-[#14161b] shrink-0">Buat repechage</button>
+      {/if}
+
+      <div class="ml-auto flex flex-wrap items-center gap-2">
+      {#if isFestivalBagan}
+        <Segmented
+          label="Susunan grup"
+          options={[{ value: "quadrant", label: "Kotak" }, { value: "bands", label: "Baris" }]}
+          value={currentBaganInfo?.layout_type === "bands" ? "bands" : "quadrant"}
+          onpick={handleUpdateLayoutType}
+        />
+      {:else if !isRoundRobin && elimRounds.length > 0}
+        <div class="flex items-center h-10 px-1 rounded-xl border border-white/[0.1] bg-[#111215] shrink-0" role="group" aria-label="Ukuran tampilan">
+          <button type="button" onclick={zoomOut} disabled={zoom <= 0.5} title="Perkecil (Ctrl -)" aria-label="Perkecil" class="w-9 h-8 rounded-lg flex items-center justify-center text-zinc-300 hover:text-white hover:bg-white/[0.1] transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">
+            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" d="M5 12h14" /></svg>
+          </button>
+          <button type="button" onclick={zoomIn} disabled={zoom >= 2.5} title="Perbesar (Ctrl +)" aria-label="Perbesar" class="w-9 h-8 rounded-lg flex items-center justify-center text-zinc-300 hover:text-white hover:bg-white/[0.1] transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">
+            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" d="M12 5v14M5 12h14" /></svg>
+          </button>
+          {#if userZoom !== null}
+            <button in:pop type="button" onclick={() => (userZoom = null)} title="Pas layar (Ctrl 0)" class="h-8 px-2.5 rounded-lg text-sm font-semibold text-zinc-200 hover:text-white hover:bg-white/[0.1] transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">
+              Pas layar
+            </button>
+          {/if}
+        </div>
+      {/if}
+
+      <button type="button" onclick={printBagan} title="Kertas A4 mendatar" class="h-10 px-3.5 rounded-xl border border-white/[0.1] bg-white/[0.04] text-zinc-200 hover:bg-white/[0.08] hover:text-white text-sm font-semibold flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 shrink-0">
+        <svg class="w-4 h-4 text-zinc-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M7 8V3h10v5M7 17H5a2 2 0 01-2-2v-5a2 2 0 012-2h14a2 2 0 012 2v5a2 2 0 01-2 2h-2M7 14h10v7H7z" /></svg>
+        Cetak
+      </button>
+      <MoreMenu items={menuItems} />
+      </div>
+      </div>
+    {/if}
+  </div>
+
+  {#if isEditMode && supportsSlotEditing && unplacedAthletes.length > 0}
+    <div transition:slide={{ duration: isCalm() ? 0 : 200 }} class="no-print shrink-0">
+      <div class="mb-3 px-3.5 py-2.5 rounded-xl border bg-amber-500/10 border-amber-500/30 flex flex-wrap items-center gap-2 text-sm">
+        <span class="font-bold text-amber-200">Belum masuk bagan</span>
+        {#each unplacedAthletes as a (a.id)}
+          <span in:pop class="px-2.5 py-1 rounded-lg bg-black/30 text-amber-100 font-semibold">{a.nama_atlet}</span>
+        {/each}
+      </div>
     </div>
   {/if}
 
@@ -1203,7 +903,7 @@
       </div>
       <div class="text-center w-full px-36">
         <h1 class="text-lg font-black text-slate-950 tracking-tight uppercase leading-tight truncate">
-          {#if currentBaganInfo?.kode || baganInfo?.kode}({currentBaganInfo?.kode || baganInfo?.kode}){/if}
+          {#if currentBaganInfo?.kode}({currentBaganInfo?.kode}){/if}
           {displayBaganName}
         </h1>
         <p class="text-[11px] font-bold text-slate-800 mt-0.5 flex items-center justify-center gap-1.5 flex-wrap">
@@ -1215,25 +915,28 @@
     </div>
   {/if}
 
-  {#if isEditMode && supportsSlotEditing && unplacedAthletes.length > 0}
-    <div class="no-print mb-2 px-3 py-2 rounded-xl border text-xs {isDarkMode ? 'bg-rose-500/10 border-rose-500/30 text-rose-200' : 'bg-rose-50 border-rose-200 text-rose-800'}">
-      <span class="font-bold">Belum ada di bagan ({unplacedAthletes.length}):</span>
-      {unplacedAthletes.map((a) => a.nama_atlet).join(", ")}
-      <span class="opacity-75"> — pilih di slot kosong (BYE) yang partainya belum dimainkan.</span>
-    </div>
-  {/if}
-
   <!-- Interactive Bracket Tree Viewport -->
   <div
     bind:this={viewportEl}
+    bind:clientWidth={viewportWidth}
+    bind:clientHeight={viewportHeight}
     onwheel={handleWheel}
-    class="bracket-viewport flex-1 overflow-x-auto overflow-y-auto py-2 px-1 scrollbar-thin relative {isDarkMode ? 'bg-[#101216] border-white/[0.06]' : 'bg-white/70 border-slate-200/80'} rounded-xl border"
+    class="bracket-viewport flex-1 overflow-auto scrollbar-thin relative {isDarkMode ? 'bg-[#101216] border-white/[0.06]' : 'bg-white/70 border-slate-200/80'} rounded-xl border"
+    aria-busy={pending}
   >
-    {#if isLoading}
-      <div class="h-64 flex items-center justify-center text-sm {isDarkMode ? 'text-zinc-400' : 'text-slate-500'} font-medium">
-        Memuat struktur bagan turnamen...
+    {#if loadError}
+      <div class="h-full flex flex-col items-center justify-center text-center gap-4 p-6" role="alert">
+        <p class="text-base font-bold text-white max-w-md">Bagan gagal dimuat</p>
+        <p class="text-sm text-zinc-300 max-w-md select-text break-words">{loadError}</p>
+        <button type="button" onclick={() => { loadError = ""; loadBracketData(); }} class="h-10 px-4 rounded-xl bg-white text-black hover:bg-zinc-200 text-sm font-bold flex items-center gap-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:ring-offset-2 focus-visible:ring-offset-[#14161b] shrink-0">Coba lagi</button>
       </div>
-    {:else if isRoundRobin && roundRobinData}
+    {:else if pending && isSlow}
+      <BaganSkeleton kind={/ROUND.ROBIN/i.test(baganName) || baganInfo?.round_robin ? "table" : /FESTIVAL/i.test(baganName) ? "groups" : "tree"} />
+    {/if}
+    {#if shownId !== null && !loadError}
+    {#key shownId}
+    <div in:arrive|global={from} inert={pending} class="bagan-stage isolate {isRoundRobin && roundRobinData ? '' : isFestivalBagan || elimRounds.length === 0 ? 'h-full' : 'w-max min-w-full min-h-full p-4 grid place-content-center overflow-clip'}">
+    {#if isRoundRobin && roundRobinData}
       <RoundRobinView
         data={roundRobinData}
         {matches}
@@ -1244,10 +947,11 @@
         onDecideTie={handleDecideRoundRobinTie}
       />
     {:else if isFestivalBagan}
-      <div class="festival-canvas-wrapper w-full h-full max-w-[1064px] mx-auto p-1 overflow-hidden">
+      <!-- Rows need more height than the window with many groups: then it scrolls. -->
+      <div class="festival-canvas-wrapper w-full h-full max-w-[1064px] mx-auto p-1 overflow-hidden" style="min-height: {currentBaganInfo?.layout_type === 'bands' ? festivalGroupCount * 250 : festivalGroupCount > 4 ? 900 : 0}px">
         <FestivalBracketSheet
           {baganId}
-          baganKode={currentBaganInfo?.kode || baganInfo?.kode}
+          baganKode={currentBaganInfo?.kode}
           categoryName={displayBaganName}
           discipline={displayBaganName.toLowerCase().includes("kata") ? "kata" : "kumite"}
           poolCount={festivalGroupCount}
@@ -1259,40 +963,33 @@
           interactive={true}
           {isDarkMode}
           onMatchClick={handleOpenMatchControl}
+          onNotReady={() => onShowToast("Final belum bisa dibuka, semifinalnya belum selesai", "info")}
         />
       </div>
     {:else if elimRounds.length === 0 && isRepechageBagan}
       <!-- Repechage without bouts: each finalist beat only one opponent, so the bronze is direct -->
-      <div class="h-64 flex flex-col items-center justify-center text-center gap-3">
-        <p class="text-sm font-bold {isDarkMode ? 'text-zinc-200' : 'text-slate-800'}">Tidak ada partai repechage</p>
-        <p class="text-xs {isDarkMode ? 'text-zinc-400' : 'text-slate-500'} max-w-md">
-          Setiap finalis hanya mengalahkan satu lawan, jadi Juara 3A dan 3B langsung ditetapkan.
-        </p>
-        <div class="grid grid-cols-2 gap-3 mt-1">
+      <div class="h-full flex flex-col items-center justify-center text-center gap-5 p-6">
+        <p class="text-lg font-bold text-white max-w-md">Tidak ada partai, juara 3 sudah langsung didapat</p>
+        <div class="flex flex-wrap justify-center gap-3">
           {#each [["3A", podium.j3a], ["3B", podium.j3b]] as [label, entry]}
             {@const e = entry as typeof podium.j3a}
-            <div class="rounded-xl border px-4 py-3 text-left min-w-[200px] {isDarkMode ? 'bg-[#181a20] border-white/[0.1]' : 'bg-white border-slate-200'}">
-              <div class="text-[11px] font-bold {isDarkMode ? 'text-amber-300' : 'text-amber-700'}">Juara {label}</div>
-              <div class="text-sm font-bold {isDarkMode ? 'text-white' : 'text-slate-900'}">{e.name}</div>
-              <div class="text-xs {isDarkMode ? 'text-zinc-400' : 'text-slate-500'}">{e.contingent}</div>
+            <div class="rounded-xl border px-4 py-3 text-left min-w-56 bg-[#181a20] border-white/[0.1]">
+              <div class="text-sm font-bold text-amber-300">Juara {label}</div>
+              <div class="mt-1 text-base font-bold text-white">{e.name}</div>
+              <div class="text-sm text-zinc-300">{e.contingent}</div>
             </div>
           {/each}
         </div>
       </div>
     {:else if elimRounds.length === 0}
-      <div class="h-64 flex flex-col items-center justify-center text-center">
-        <p class="text-sm font-bold {isDarkMode ? 'text-zinc-300' : 'text-slate-700'}">Belum ada partai untuk bagan ini</p>
-        <p class="text-xs {isDarkMode ? 'text-zinc-500' : 'text-slate-400'} mt-1 font-normal">Pengundian nomor tanding belum dilakukan.</p>
+      <div class="h-full flex items-center justify-center p-6">
+        <p class="text-lg font-bold text-white">Bagan ini belum punya partai</p>
       </div>
     {:else}
-      <!-- Scaled Scroll Wrapper -->
-      <div
-        class="zoom-container relative min-w-full min-h-full flex items-start"
-        style="width: {contentWidth * zoom}px; height: {contentHeight * zoom}px;"
-      >
+      <div style="width: {fit.width * zoom}px; height: {fit.height * zoom}px;">
         <div
-          class="bracket-outer relative flex origin-top-left transition-transform duration-100 ease-out"
-          style="transform: scale({zoom}); transform-origin: top left; width: {contentWidth}px; height: {contentHeight}px;"
+          class="relative origin-top-left transition-transform duration-150 ease-out motion-reduce:transition-none"
+          style="transform: scale({zoom}); width: {fit.width}px; height: {fit.height}px;"
         >
           <BracketTree
             {matches}
@@ -1307,10 +1004,19 @@
             {tatamis}
             {liveSyncVersion}
             onMatchClick={handleOpenMatchControl}
-            bind:gridEl
+            highlightMatchId={openingMatchId}
+            clickHint="Buka partai ini"
+            colWidth={fit.colWidth}
+            cardScale={fit.cardScale}
+            podiumScale={isEditMode ? 1 : Math.min(1.4, fit.cardScale)}
+            skipRounds={skipped}
+            emptyName={(m, side) => emptySlotName(matches, bracketMeta, skipped, m, side)}
           />
         </div>
       </div>
+    {/if}
+    </div>
+    {/key}
     {/if}
   </div>
 </div>
@@ -1323,7 +1029,7 @@
       kind={isFestivalBagan ? "festival" : "elim"}
       {matches}
       categoryName={displayBaganName}
-      baganKode={currentBaganInfo?.kode || baganInfo?.kode}
+      baganKode={currentBaganInfo?.kode}
       {eventName}
       {eventVenue}
       {eventDate}
@@ -1338,117 +1044,70 @@
   </div>
 {/if}
 
-<!-- Styled Repechage Confirmation Modal (replaces browser confirm()) -->
 {#if showRepechageConfirm && repechageInfo}
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs no-print font-sans"
-    onmousedown={(e) => {
-      if (e.target === e.currentTarget && !isGeneratingRepechage) showRepechageConfirm = false;
-    }}
+  <Dialog
+    title={repechageConfirmRegenerate ? "Buat ulang repechage?" : "Buat repechage?"}
+    submit={repechageConfirmRegenerate ? "Buat ulang" : "Buat repechage"}
+    submitting="Membuat…"
+    busy={isGeneratingRepechage}
+    error={repechageError}
+    onclose={() => (showRepechageConfirm = false)}
+    onsubmit={confirmGenerateRepechage}
   >
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="repechage-confirm-title"
-      class="bg-[#181a20] border border-amber-500/35 rounded-2xl p-6 shadow-2xl w-full max-w-md text-zinc-200 space-y-4"
-    >
-      <h3 id="repechage-confirm-title" class="text-sm font-black uppercase tracking-wider font-mono text-white">
-        {repechageConfirmRegenerate ? "Buat Ulang Bagan Repechage?" : "Buat Bagan Repechage?"}
-      </h3>
-      {#if repechageConfirmRegenerate}
-        <p class="text-xs text-zinc-300 leading-relaxed">
-          Partai repechage yang ada akan diganti dengan susunan baru dari hasil terbaru.
-        </p>
-        <div class="p-3 rounded-xl bg-white/[0.04] border border-white/[0.08] text-xs font-mono text-zinc-300 space-y-1">
-          <div>Juara 3A: <strong class="text-white">{repechageInfo.pool_a_losers.length}</strong> atlet</div>
-          <div>Juara 3B: <strong class="text-white">{repechageInfo.pool_b_losers.length}</strong> atlet</div>
-        </div>
-      {:else}
-        <div class="p-3 rounded-xl bg-white/[0.04] border border-white/[0.08] text-xs space-y-2">
-          <div>
-            <span class="text-zinc-400">Finalis:</span>
-            <span class="text-white font-semibold"> {repechageInfo.finalist1_name ?? "-"} &amp; {repechageInfo.finalist2_name ?? "-"}</span>
-          </div>
-          <div>
-            <span class="text-zinc-400">Kalah dari finalis 1 (Juara 3A):</span>
-            <span class="text-amber-200"> {repechageInfo.pool_a_losers.join(", ") || "-"}</span>
-          </div>
-          <div>
-            <span class="text-zinc-400">Kalah dari finalis 2 (Juara 3B):</span>
-            <span class="text-amber-200"> {repechageInfo.pool_b_losers.join(", ") || "-"}</span>
-          </div>
-        </div>
-      {/if}
-      <div class="flex justify-end gap-2 pt-1">
-        <button
-          type="button"
-          onclick={() => (showRepechageConfirm = false)}
-          disabled={isGeneratingRepechage}
-          class="h-9 px-3.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl transition cursor-pointer"
-        >
-          Batal
-        </button>
-        <button
-          type="button"
-          onclick={confirmGenerateRepechage}
-          disabled={isGeneratingRepechage}
-          class="h-9 px-4 bg-amber-500 hover:bg-amber-400 text-black font-bold text-xs rounded-xl shadow-md transition disabled:opacity-40 cursor-pointer"
-        >
-          {isGeneratingRepechage ? "Membuat…" : repechageConfirmRegenerate ? "Buat Ulang" : "Buat Repechage"}
-        </button>
-      </div>
+    <div class="grid sm:grid-cols-2 gap-3">
+      {#each [["Juara 3A", repechageInfo.finalist1_name, repechageInfo.pool_a_losers], ["Juara 3B", repechageInfo.finalist2_name, repechageInfo.pool_b_losers]] as const as [medal, finalist, losers] (medal)}
+        <section class="rounded-xl border border-white/[0.1] bg-[#111215] px-4 py-3">
+          <h4 class="text-base font-bold text-amber-300">{medal}</h4>
+          <p class="mt-2 text-sm text-zinc-300">Kalah dari {finalist ?? "finalis"}</p>
+          <ul class="mt-1.5 space-y-1 text-sm font-semibold text-white">
+            {#each losers as name, i (i)}<li>{name}</li>{:else}<li>Tidak ada</li>{/each}
+          </ul>
+        </section>
+      {/each}
     </div>
-  </div>
+    {#if repechageConfirmRegenerate}
+      <p class="mt-4 text-sm text-amber-200">Susunan repechage yang sekarang diganti.</p>
+    {/if}
+  </Dialog>
 {/if}
 
 {#if lateModalOpen}
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs no-print"
-    onmousedown={(e) => {
-      if (e.target === e.currentTarget && !lateSaving) lateModalOpen = false;
-    }}
-  >
-    <div role="dialog" aria-modal="true" aria-labelledby="late-athlete-title" class="bg-[#181a20] border border-white/10 rounded-2xl p-6 shadow-2xl w-full max-w-md text-zinc-200">
-      <h3 id="late-athlete-title" class="text-base font-black text-white uppercase tracking-tight">Atlet Terlambat</h3>
-      <form onsubmit={(e) => { e.preventDefault(); saveLateAthlete(); }}>
-        <div class="mt-4 space-y-3">
-          <label class="block text-[11px] font-mono text-zinc-400 uppercase">
-            Nama atlet
-            <input
-              type="text"
-              bind:value={lateName}
-              class="mt-1 w-full bg-[#14161b] text-sm text-white px-3 py-2 rounded-xl border border-white/[0.1] focus:border-white/40 outline-none uppercase select-text"
-            />
-          </label>
-          <label class="block text-[11px] font-mono text-zinc-400 uppercase">
-            Kontingen
-            <select bind:value={lateUtusanId} class="mt-1 w-full bg-[#14161b] text-sm text-white px-3 py-2 rounded-xl border border-white/[0.1] outline-none">
-              <option value={null}>—</option>
-              {#each lateUtusanList as u (u.id)}<option value={u.id}>{u.nama_utusan}</option>{/each}
-            </select>
-          </label>
-          <label class="block text-[11px] font-mono text-zinc-400 uppercase">
-            Perguruan
-            <select bind:value={latePerguruanId} class="mt-1 w-full bg-[#14161b] text-sm text-white px-3 py-2 rounded-xl border border-white/[0.1] outline-none">
-              <option value={null}>—</option>
-              {#each latePerguruanList as p (p.id)}<option value={p.id}>{p.nama_perguruan}</option>{/each}
-            </select>
-          </label>
-          {#if lateError}
-            <div class="text-xs text-rose-300 font-semibold">{lateError}</div>
-          {/if}
-        </div>
-        <div class="flex justify-end gap-2 mt-6">
-          <button type="button" onclick={() => (lateModalOpen = false)} disabled={lateSaving} class="h-9 px-3.5 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl cursor-pointer">Batal</button>
-          <button type="submit" disabled={lateSaving} class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl shadow-md disabled:opacity-50 cursor-pointer">
-            {lateSaving ? "Menyimpan..." : "Tambahkan"}
-          </button>
-        </div>
-      </form>
+  <Dialog title="Atlet terlambat" submit="Tambahkan" busy={lateSaving} error={lateError} onclose={() => (lateModalOpen = false)} onsubmit={saveLateAthlete}>
+    <div class="space-y-4">
+      <div>
+        <label for="late-name" class={LABEL}>Nama atlet</label>
+        <input data-first id="late-name" type="text" bind:value={lateName} oninput={() => (lateError = "")} autocomplete="off" class="{FIELD} font-semibold uppercase" />
+      </div>
+      <div>
+        <label for="late-utusan" class={LABEL}>Kontingen</label>
+        <FuzzySelect id="late-utusan" bind:value={lateUtusanId} items={lateUtusanList.map((u) => ({ value: u.id, label: u.nama_utusan }))} placeholder="Pilih kontingen" allowClear clearLabel="Tanpa kontingen" clearValue={null} class="w-full" />
+      </div>
+      <div>
+        <label for="late-perguruan" class={LABEL}>Perguruan</label>
+        <FuzzySelect id="late-perguruan" bind:value={latePerguruanId} items={latePerguruanList.map((p) => ({ value: p.id, label: p.nama_perguruan }))} placeholder="Pilih perguruan" allowClear clearLabel="Tanpa perguruan" clearValue={null} class="w-full" />
+      </div>
     </div>
-  </div>
+  </Dialog>
+{/if}
+
+{#if showDeleteBagan}
+  <DeleteDialog
+    name={isRepechageBagan ? "repechage" : `bagan ${displayBaganName}`}
+    lost={[
+      ...(doomed.length > 1 ? [`${doomed.length} bagan nomor ini: ${(tabs.length ? tabs.map((t) => t.label) : doomed.map((b) => b.kode ?? "")).join(", ")}`] : []),
+      ...(doomedBouts > 0 ? [`Hasil ${doomedBouts} partai yang sudah selesai`] : doomed.length > 1 ? [] : ["Susunan partainya"]),
+    ]}
+    kept={isRepechageBagan
+      ? ["Bagan utama", "Juara 3 kembali ke yang kalah di semifinal"]
+      : isSingleDelete
+        ? ["Data atlet", "Bagan yang lain"]
+        : ["Atletnya tetap terdaftar dan bisa di-drawing lagi"]}
+    agree={doomedBouts > 0 || deleteRefused ? "Hasil pertandingan boleh ikut terhapus" : ""}
+    busy={isDeletingBagan}
+    error={deleteBaganError}
+    onclose={() => (showDeleteBagan = false)}
+    onconfirm={deleteThisBagan}
+  />
 {/if}
 
 <style>
@@ -1457,6 +1116,11 @@
   }
 
   @media print {
+    /* Printed while it is still coming in: complete all the same. */
+    .bagan-stage {
+      opacity: 1 !important;
+      translate: none !important;
+    }
     @page {
       size: A4 landscape;
       margin: 5mm;
@@ -1485,57 +1149,3 @@
     }
   }
 </style>
-
-{#if showDeleteBagan}
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs font-sans no-print"
-    onmousedown={(e) => {
-      if (e.target === e.currentTarget && !isDeletingBagan) showDeleteBagan = false;
-    }}
-  >
-    <div role="dialog" aria-modal="true" aria-labelledby="delete-bagan-title" class="bg-[#181a20] border border-white/10 rounded-2xl p-6 shadow-2xl w-full max-w-md text-zinc-200 space-y-4">
-      <h3 id="delete-bagan-title" class="text-sm font-black uppercase tracking-wider font-mono text-white">Hapus bagan?</h3>
-      <p class="text-xs text-zinc-300 leading-relaxed">
-        {#if isRepechageBagan}
-          Hanya bagan <strong class="text-white">{displayBaganName}</strong> yang dihapus. Bagan utama nomor ini tetap ada,
-          dan juara 3 kembali ke atlet yang kalah di semifinal.
-        {:else if isFestivalBagan || isBobBagan}
-          Bagan <strong class="text-white">{displayBaganName}</strong> akan dihapus. Data atlet dan bagan lainnya tetap tersimpan.
-        {:else}
-          Bagan <strong class="text-white">{displayBaganName}</strong> akan dihapus, termasuk pool dan final nomor ini bila ada.
-          Atletnya tetap terdaftar dan nomor ini bisa diundi lagi dari menu Drawing.
-        {/if}
-      </p>
-      {#if deleteBaganError}
-        <p class="text-xs text-red-300">{deleteBaganError}</p>
-      {/if}
-      {#if deleteNeedsResultsConfirm}
-        <label class="flex items-start gap-2.5 p-3 rounded-xl bg-red-500/10 border border-red-500/25 cursor-pointer">
-          <input type="checkbox" bind:checked={deleteResultsConfirmed} class="mt-0.5 w-4 h-4 rounded text-red-500 focus:ring-0" />
-          <span class="text-xs text-red-300">
-            Nomor ini sudah bertanding{finishedHere > 0 ? ` (${finishedHere} partai selesai di bagan ini)` : ""}. Saya paham hasil partai tersebut ikut terhapus.
-          </span>
-        </label>
-      {/if}
-      <div class="flex justify-end gap-2 pt-1">
-        <button
-          type="button"
-          onclick={() => (showDeleteBagan = false)}
-          disabled={isDeletingBagan}
-          class="h-9 px-3.5 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl"
-        >
-          Batal
-        </button>
-        <button
-          type="button"
-          onclick={deleteThisBagan}
-          disabled={isDeletingBagan || (deleteNeedsResultsConfirm && !deleteResultsConfirmed)}
-          class="h-9 px-4 bg-red-600 hover:bg-red-500 text-white font-bold text-xs rounded-xl shadow-md disabled:opacity-40"
-        >
-          {isDeletingBagan ? "Menghapus…" : "Hapus Bagan"}
-        </button>
-      </div>
-    </div>
-  </div>
-{/if}

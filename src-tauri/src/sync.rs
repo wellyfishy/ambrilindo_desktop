@@ -1680,16 +1680,7 @@ impl SyncService {
     /// are not in `known_kodes`. The categories must be named: a push without bagans prunes
     /// nothing by itself, yet the web answers 200.
     pub async fn queue_prune_deleted_bagans(pool: &Pool<Sqlite>, db_path: Option<&PathBuf>, local_event_id: i64, category_ids: &[i64]) {
-        let live: bool = sqlx::query_scalar("SELECT COALESCE(is_live_sync_enabled, 0) FROM backend_event WHERE id = ?")
-            .bind(local_event_id)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or(false);
-        let mode = Self::get_sync_config(db_path).mode;
-        let hosted_event_id = Self::get_event_mapping(db_path, local_event_id, None, &mode).hosted_event_id;
-        let (true, Some(hosted_event_id)) = (live, hosted_event_id) else {
+        let Some(hosted_event_id) = Self::live_hosted_event(pool, db_path, local_event_id).await else {
             Self::note_unsent_categories(pool, local_event_id, category_ids, false).await;
             return;
         };
@@ -1705,6 +1696,169 @@ impl SyncService {
             warn!("Hapus bagan tidak dikirim ke web: nomor tanding [{ids}] tidak ditemukan");
             return;
         }
+        if Self::enqueue_prune(pool, local_event_id, hosted_event_id, &categories).await {
+            Self::note_unsent_categories(pool, local_event_id, category_ids, true).await;
+        }
+    }
+
+    /// The same for categories that were deleted together with their brackets: their names have to
+    /// be read before the delete. With live sync off nothing is kept for later, because the
+    /// categories to remember are gone; the web then keeps what it has.
+    pub async fn queue_prune_deleted_categories(pool: &Pool<Sqlite>, db_path: Option<&PathBuf>, local_event_id: i64, names: &[String]) {
+        if names.is_empty() {
+            return;
+        }
+        if let Some(hosted_event_id) = Self::live_hosted_event(pool, db_path, local_event_id).await {
+            Self::enqueue_prune(pool, local_event_id, hosted_event_id, names).await;
+        }
+    }
+
+    /// "Hapus event" with "hapus juga di web": the web first, then the event here. When the web
+    /// cannot be reached or refuses, nothing is deleted here, so it can be tried again: once the
+    /// event and its link are gone nothing could. Sent directly, not queued, because the queue
+    /// goes with the event. Live sync may be off: this was asked for.
+    pub async fn delete_event_and_web(db: &crate::db::DatabaseManager, event_id: i64) -> Result<crate::models::ResetTournamentSummary, String> {
+        let pool = db.get_pool_cloned().ok_or("Database belum terbuka.")?;
+        let db_path = db.get_db_path();
+        // Held until the event is gone: a waiting live row must not put a bracket back on the web.
+        let _bulk_guard = try_acquire_bulk_sync(db_path)?;
+        let run = queue_run_for(db_path);
+        let _queue_guard = run.lock.lock().await;
+        db.check_delete_event(event_id).await.map_err(|e| format!("Event ini belum dihapus, di web juga belum. {e}"))?;
+        let removed = Self::clear_web_event(&pool, db_path, event_id)
+            .await
+            .map_err(|e| format!("Penghapusan di web belum selesai, jadi event ini belum dihapus. {e}"))?;
+        let mut summary = db
+            .delete_event(event_id)
+            .await
+            .map_err(|e| format!("Data di web sudah dihapus, tetapi event ini gagal dihapus dari laptop. {e}"))?;
+        summary.deleted_web_bagans = Some(removed);
+        Ok(summary)
+    }
+
+    /// Takes the event's desktop brackets (with their results) and its jadwal off the web, and no
+    /// tatami stays "live" there. The web event, its registrations and athletes, and brackets made
+    /// on the web stay. Returns how many brackets the web removed.
+    async fn clear_web_event(pool: &Pool<Sqlite>, db_path: Option<&PathBuf>, event_id: i64) -> Result<u64, String> {
+        let cfg = Self::get_sync_config(db_path);
+        let hosted_of = |id: i64| Self::get_event_mapping(db_path, id, None, &cfg.mode).hosted_event_id;
+        let Some(hosted) = hosted_of(event_id) else {
+            return Err("Event ini tidak terhubung ke web.".to_string());
+        };
+        let others: Vec<(i64, Option<String>)> = sqlx::query_as("SELECT id, nama_event FROM backend_event WHERE id <> ?")
+            .bind(event_id)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| format!("Gagal memuat event: {e}"))?;
+        // The web cannot tell whose brackets they are.
+        if let Some((_, name)) = others.into_iter().find(|(id, _)| hosted_of(*id) == Some(hosted)) {
+            return Err(format!("{} juga terhubung ke event web yang sama.", name.unwrap_or_else(|| "Event lain".to_string())));
+        }
+
+        let base = cfg.url.trim_end_matches('/').to_string();
+        let auth = Self::auth_headers()?;
+        let client = TimedClient::new(std::time::Duration::from_secs(60));
+        let answer = |resp: Result<reqwest::Response, reqwest::Error>| async move {
+            let resp = resp.map_err(|e| {
+                warn!("Hapus event di web: {e}");
+                "Web tidak bisa dihubungi. Periksa internet, lalu coba lagi.".to_string()
+            })?;
+            if !resp.status().is_success() {
+                return Err(Self::http_error(resp).await);
+            }
+            let body: serde_json::Value = resp.json().await.map_err(|e| format!("Jawaban web tidak dikenali: {e}"))?;
+            if body["status"].as_str() != Some("success") {
+                return Err(body["error"].as_str().unwrap_or("Web menolak permintaan ini.").to_string());
+            }
+            Ok(body)
+        };
+
+        // Brackets are removed per nomor tanding. The web's own list is asked as well: one that was
+        // renamed or deleted here while live sync was off still has its bracket there.
+        let known = answer(auth.apply(client.get(&format!("{base}/api/sync/export-atlet/{hosted}/"))).send().await).await?;
+        let mut names: std::collections::BTreeSet<String> = sqlx::query_scalar::<_, String>(
+            "SELECT nama_nomor_tanding FROM backend_nomortanding WHERE event_id = ? AND nama_nomor_tanding IS NOT NULL",
+        )
+        .bind(event_id)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| format!("Gagal memuat nomor tanding: {e}"))?
+        .into_iter()
+        .collect();
+        names.extend(known["nomor_tandings"].as_array().into_iter().flatten().filter_map(|n| n["nama_nomor_tanding"].as_str().map(str::to_string)));
+
+        // Only tatamis the web has heard of: naming one creates it there.
+        let mut tatamis: std::collections::BTreeSet<i64> =
+            sqlx::query_scalar("SELECT tatami_number FROM backend_tatami WHERE event_id = ? AND tatami_number > 0 AND detail_bagan_id IS NOT NULL")
+                .bind(event_id)
+                .fetch_all(pool)
+                .await
+                .map_err(|e| format!("Gagal memuat tatami: {e}"))?
+                .into_iter()
+                .collect();
+        let told: Vec<String> = sqlx::query_scalar("SELECT payload FROM backend_syncqueue WHERE event_id = ? AND endpoint LIKE '%tatami-status%'")
+            .bind(event_id)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| format!("Gagal memuat antrean web: {e}"))?;
+        tatamis.extend(
+            told.iter()
+                .filter_map(|p| serde_json::from_str::<serde_json::Value>(p).ok()?["tatami_number"].as_i64())
+                .filter(|n| *n > 0),
+        );
+        let tatamis: Vec<serde_json::Value> = tatamis
+            .into_iter()
+            .map(|n| {
+                serde_json::json!({
+                    "tatami_number": n,
+                    "is_active": false,
+                    "current_category": null,
+                    "current_match_label": null,
+                    "current_atlet_aka": null,
+                    "current_atlet_ao": null,
+                })
+            })
+            .collect();
+
+        let pruned = answer(
+            auth.apply(client.post(&format!("{base}/api/sync/push-bagan/")))
+                .json(&serde_json::json!({
+                    "event_pk": hosted,
+                    "bagans": [],
+                    "is_full_sync": false,
+                    "prune_categories": names,
+                    "known_kodes": [],
+                    "mirror": false,
+                }))
+                .send()
+                .await,
+        )
+        .await?;
+        answer(
+            auth.apply(client.post(&format!("{base}/api/sync/push-roster/")))
+                .json(&serde_json::json!({ "event_id": hosted, "tatamis": tatamis, "days": [] }))
+                .send()
+                .await,
+        )
+        .await?;
+        Ok(pruned["deleted_bagans"].as_u64().unwrap_or(0))
+    }
+
+    /// The linked web event, when live sync is on.
+    async fn live_hosted_event(pool: &Pool<Sqlite>, db_path: Option<&PathBuf>, local_event_id: i64) -> Option<i64> {
+        let live: bool = sqlx::query_scalar("SELECT COALESCE(is_live_sync_enabled, 0) FROM backend_event WHERE id = ?")
+            .bind(local_event_id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(false);
+        let mode = Self::get_sync_config(db_path).mode;
+        Self::get_event_mapping(db_path, local_event_id, None, &mode).hosted_event_id.filter(|_| live)
+    }
+
+    /// Queues the prune-only push. False: the kodes still here could not be read, nothing is sent.
+    async fn enqueue_prune(pool: &Pool<Sqlite>, local_event_id: i64, hosted_event_id: i64, categories: &[String]) -> bool {
         // Never send a list that failed to load: the web would drop the category's other brackets.
         let known_kodes: Vec<String> = match sqlx::query_scalar(
             "SELECT kode FROM backend_bagan WHERE event_id = ? AND kode IS NOT NULL AND kode <> ''"
@@ -1716,7 +1870,7 @@ impl SyncService {
             Ok(k) => k,
             Err(e) => {
                 warn!("Hapus bagan tidak dikirim ke web: {e}");
-                return;
+                return false;
             }
         };
         let payload = serde_json::json!({
@@ -1731,7 +1885,7 @@ impl SyncService {
             crate::db::DatabaseManager::enqueue_live_sync(&mut conn, Some(local_event_id), "api/sync/push-bagan/", payload).await;
             WORKER_KICK.store(true, Ordering::SeqCst);
         }
-        Self::note_unsent_categories(pool, local_event_id, category_ids, true).await;
+        true
     }
 
     /// `mirror` (full push only): the web is made to match this event exactly. Besides what a
@@ -1759,29 +1913,40 @@ impl SyncService {
         let target_url = format!("{}/api/sync/push-bagan/", sync_cfg.url.trim_end_matches('/'));
         let auth = Self::auth_headers()?;
 
-        let resp = auth
-            .apply(client.post(&target_url))
-            .json(&payload)
-            .send()
-            .await
-            .map_err(|e| format!("Gagal mengirim bagan ke server web: {}", e))?;
+        let mut again = mirror;
+        let body = loop {
+            let resp = auth
+                .apply(client.post(&target_url))
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|e| format!("Gagal mengirim bagan ke server web: {}", e))?;
 
-        if !resp.status().is_success() {
-            return Err(Self::http_error(resp).await);
-        }
+            if !resp.status().is_success() {
+                return Err(Self::http_error(resp).await);
+            }
 
-        let body: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| format!("Respon server tidak valid: {}", e))?;
+            let body: serde_json::Value = resp
+                .json()
+                .await
+                .map_err(|e| format!("Respon server tidak valid: {}", e))?;
 
-        if body.get("status").and_then(|s| s.as_str()) != Some("success") {
-            let err = body
-                .get("error")
-                .and_then(|e| e.as_str())
-                .unwrap_or("Server web gagal menyimpan bagan");
-            return Err(err.to_string());
-        }
+            if body.get("status").and_then(|s| s.as_str()) != Some("success") {
+                let err = body
+                    .get("error")
+                    .and_then(|e| e.as_str())
+                    .unwrap_or("Server web gagal menyimpan bagan");
+                return Err(err.to_string());
+            }
+            // The brackets of a category name each other's athletes (a final its bronzes from the
+            // pools, a pool the runner-up of the other pool), so in no order does the web know
+            // everybody the first time. Afterwards it does: once more is enough, never more.
+            if again && body["unresolved_champions"].as_i64().unwrap_or(0) > 0 {
+                again = false;
+                continue;
+            }
+            break body;
+        };
 
         let msg = body
             .get("message")
@@ -1844,7 +2009,34 @@ impl SyncService {
         .fetch_all(&mut *conn)
         .await
         .unwrap_or_default();
-        let count_of: std::collections::HashMap<i64, i64> = counts.into_iter().collect();
+        let mut count_of: std::collections::HashMap<i64, i64> = counts.into_iter().collect();
+
+        // Festival classes merged after they were scheduled play as one, in the place of the first
+        // (like `followMerges` in roster_adapter.ts), also before Jadwal was saved again.
+        let names: std::collections::HashMap<i64, Option<String>> =
+            sqlx::query_as::<_, (i64, Option<String>)>("SELECT id, nama_nomor_tanding FROM backend_nomortanding WHERE event_id = ?")
+                .bind(local_event_id)
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(|e| format!("Gagal memuat nomor tanding: {}", e))?
+                .into_iter()
+                .collect();
+        let merged = crate::db::festival_merges(db_path.map(|p| p.as_path()), local_event_id, &names.keys().copied().collect());
+        for (from, into) in &merged {
+            let moved = count_of.remove(from).unwrap_or(0);
+            *count_of.entry(*into).or_insert(0) += moved;
+        }
+        let mut placed: std::collections::HashSet<i64> = sqlx::query_scalar(
+            "SELECT DISTINCT c.nomor_tanding_id FROM backend_timetablecell c
+               JOIN backend_timetablerow r ON c.row_id = r.id JOIN backend_timetableday d ON r.day_id = d.id
+              WHERE d.event_id = ? AND c.nomor_tanding_id IS NOT NULL",
+        )
+        .bind(local_event_id)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|e| format!("Gagal memuat jadwal: {}", e))?
+        .into_iter()
+        .collect();
 
         // 2. Days, rows, cells
         let days: Vec<(i64, i64, Option<String>)> = sqlx::query_as(
@@ -1881,8 +2073,15 @@ impl SyncService {
                     .fetch_all(&mut *conn)
                     .await
                     .unwrap_or_default();
-                    for (t_num, nt_id, nt_name, custom_text) in cells {
+                    for (t_num, mut nt_id, mut nt_name, custom_text) in cells {
                         let Some(t_num) = t_num else { continue };
+                        if let Some(into) = nt_id.and_then(|id| merged.get(&id)) {
+                            if !placed.insert(*into) {
+                                continue;
+                            }
+                            nt_id = Some(*into);
+                            nt_name = names.get(into).cloned().flatten();
+                        }
                         let name = nt_name.clone().or_else(|| custom_text.clone()).unwrap_or_default();
                         let atlet = nt_id.and_then(|id| count_of.get(&id).copied()).unwrap_or(0);
                         let bouts = if atlet > 1 { atlet - 1 } else { atlet };

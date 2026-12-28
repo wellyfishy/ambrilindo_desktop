@@ -1,5 +1,9 @@
 <script lang="ts">
+  import { flip } from "svelte/animate";
+  import Segmented from "./Segmented.svelte";
+  import { reason } from "$lib/eventData.svelte";
   import { forfeitLabel } from "$lib/kumiteRules";
+  import { isCalm, pop } from "$lib/motion";
   import type { DetailBaganItem, RoundRobinAthleteStanding, RoundRobinData } from "$lib/types";
 
   interface Props {
@@ -42,6 +46,23 @@
     const m = minutes % 60;
     return [h ? `${h} jam` : "", m || !h ? `${m} menit` : ""].filter(Boolean).join(" ");
   }
+
+  // One part at a time on the screen; paper always gets all of them.
+  const PARTS = [
+    { value: "partai", label: "Partai" },
+    { value: "klasemen", label: "Klasemen" },
+    { value: "matriks", label: "Matriks" },
+  ];
+  let picked = $state<string | null>(null);
+  let part = $derived(picked ?? (data.is_completed ? "klasemen" : "partai"));
+  let from = $state(0);
+  function show(next: string) {
+    const at = (v: string) => PARTS.findIndex((p) => p.value === v);
+    from = at(next) > at(part) ? 48 : -48;
+    picked = next;
+  }
+  /** Rows and names travel to their new place. */
+  const travel = () => ({ duration: isCalm() ? 0 : 320 });
 
   let facts = $derived([
     { label: "Atlet", value: String(athleteCount) },
@@ -103,8 +124,8 @@
     try {
       await onDecideTie(draftOrder);
       editingTie = null;
-    } catch (err: any) {
-      tieError = typeof err === "string" ? err : err?.message || "Urutan gagal disimpan.";
+    } catch (err) {
+      tieError = `Urutan belum tersimpan. ${reason(err)}`;
     } finally {
       isSavingTie = false;
     }
@@ -166,16 +187,19 @@
   }
 </script>
 
-<div class="rr" class:dark={isDarkMode}>
+<div class="rr" class:dark={isDarkMode} style="--from: {from}px">
   <h2 class="print-title">{data.nama_bagan}{#if eventName}<small>{eventName}</small>{/if}</h2>
+  <div class="top">
+  <div class="no-print"><Segmented label="Bagian" options={PARTS} value={part} onpick={show} /></div>
   <dl class="facts">
     {#each facts as fact}
-      <div>
+      <div class:paper-only={fact.label === "Partai selesai"}>
         <dt>{fact.label}</dt>
         <dd>{fact.value}</dd>
       </div>
     {/each}
   </dl>
+  </div>
 
   {#each medalTies as tie (tie.id)}
     <section class="tie no-print" class:decided={tie.decided} aria-label="Atlet dengan hasil sama">
@@ -184,17 +208,17 @@
         <p>Susun dari yang terbaik, sesuai keputusan Wasit (Hantei atau partai tambahan).</p>
         <ol>
           {#each draftOrder as id, i (id)}
-            <li>
+            <li animate:flip={travel()}>
               <span class="tie-rank">{tie.members[0].rank + i}</span>
               <span class="tie-name">{nameOf(id)}</span>
-              <button type="button" onclick={() => moveAthlete(i, -1)} disabled={i === 0 || isSavingTie} aria-label="Naikkan {nameOf(id)}">↑</button>
-              <button type="button" onclick={() => moveAthlete(i, 1)} disabled={i === draftOrder.length - 1 || isSavingTie} aria-label="Turunkan {nameOf(id)}">↓</button>
+              <button type="button" onclick={() => moveAthlete(i, -1)} disabled={i === 0 || isSavingTie} aria-label="Naikkan {nameOf(id)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 15l7-7 7 7" /></svg></button>
+              <button type="button" onclick={() => moveAthlete(i, 1)} disabled={i === draftOrder.length - 1 || isSavingTie} aria-label="Turunkan {nameOf(id)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" /></svg></button>
             </li>
           {/each}
         </ol>
         {#if tieError}<p class="tie-error" role="alert">{tieError}</p>{/if}
         <div class="tie-actions">
-          <button type="button" class="primary" onclick={saveTie} disabled={isSavingTie}>{isSavingTie ? "Menyimpan..." : "Simpan urutan"}</button>
+          <button type="button" class="primary {isSavingTie ? 'working' : ''}" onclick={saveTie} disabled={isSavingTie}>{#key isSavingTie}<span in:pop class="relative inline-block">{isSavingTie ? "Menyimpan…" : "Simpan urutan"}</span>{/key}</button>
           <button type="button" onclick={() => (editingTie = null)} disabled={isSavingTie}>Batal</button>
         </div>
       {:else}
@@ -203,7 +227,7 @@
             <h3>{tie.decided ? "Urutan ditentukan manual" : "Juara belum bisa ditetapkan"}</h3>
             <p>
               {tie.members.map((m) => m.athlete_name).join(", ")}
-              {tie.decided ? "." : "masih sama di semua aturan peringkat. Tentukan urutannya."}
+              {tie.decided ? "" : "masih sama kuat di semua hitungan."}
             </p>
           </div>
           <button type="button" class:primary={!tie.decided} onclick={() => editTie(tie.id, tie.members)}>
@@ -214,7 +238,7 @@
     </section>
   {/each}
 
-  <section class="podium" aria-label={data.is_completed ? "Juara" : "Posisi sementara"}>
+  <section class="podium pane" data-off={part !== "klasemen" || undefined} aria-label={data.is_completed ? "Juara" : "Posisi sementara"}>
     {#each podium as place}
       <div class="place {place.tone}">
         <span class="badge" aria-hidden="true">{place.badge}</span>
@@ -227,7 +251,7 @@
     {/each}
   </section>
 
-  <section class="card">
+  <section class="card pane" data-off={part !== "klasemen" || undefined}>
     <div class="card-head">
       <h3>{data.is_completed ? "Klasemen akhir" : "Klasemen sementara"}</h3>
       <span>{data.is_kata ? "Menang 3 poin, kalah 0" : "Menang 3 poin, seri 1, seri 0 – 0 dan kalah 0"}</span>
@@ -266,7 +290,7 @@
         </thead>
         <tbody>
           {#each data.standings as s (s.athlete_id)}
-            <tr>
+            <tr animate:flip={travel()}>
               <td class="rank">{s.rank}</td>
               <th scope="row" class="left athlete">
                 <span>{s.athlete_name}</span>
@@ -312,7 +336,7 @@
     </footer>
   </section>
 
-  <section class="card">
+  <section class="card pane" data-off={part !== "matriks" || undefined}>
     <div class="card-head">
       <h3>Matriks pertemuan</h3>
       <span>Skor atlet baris lebih dulu</span>
@@ -362,8 +386,8 @@
     </div>
   </section>
 
-  <section class="card">
-    <div class="card-head">
+  <section class="card pane" data-off={part !== "partai" || undefined}>
+    <div class="card-head paper-only">
       <h3>Urutan partai</h3>
     </div>
     <div class="rounds">
@@ -814,6 +838,43 @@
   .rr button:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 1px;
+  }
+
+  /* Screen only: the print is this same page, complete. */
+  .top {
+    display: contents;
+  }
+  @media screen {
+    .top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px 32px;
+    }
+    .pane[data-off],
+    .paper-only {
+      display: none;
+    }
+    .tie svg {
+      width: 18px;
+      height: 18px;
+      margin: auto;
+    }
+    .corner.won .name,
+    .corner.won b {
+      color: var(--win);
+    }
+  }
+  @media screen and (prefers-reduced-motion: no-preference) {
+    .pane {
+      animation: pane-in 300ms cubic-bezier(0.2, 1.2, 0.35, 1);
+    }
+  }
+  @keyframes pane-in {
+    from {
+      opacity: 0;
+      translate: var(--from) 0;
+    }
   }
 
   @media print {

@@ -16,7 +16,6 @@
     clearLabel?: string;
     clearValue?: any;
     disabled?: boolean;
-    compact?: boolean;
     id?: string;
     class?: string;
   }
@@ -29,7 +28,6 @@
     clearLabel = "Semua",
     clearValue = "all",
     disabled = false,
-    compact = false,
     id,
     class: customClass = "",
   }: Props = $props();
@@ -40,6 +38,35 @@
   let searchInputEl = $state<HTMLInputElement | null>(null);
   let containerEl = $state<HTMLDivElement | null>(null);
   let listEl = $state<HTMLUListElement | null>(null);
+  let triggerEl = $state<HTMLButtonElement | null>(null);
+
+  /** The menu lies on top of everything, so a dialog or a table cannot cut it off. Opens upwards when there is no room below. */
+  function onTop(menu: HTMLElement) {
+    const place = () => {
+      const from = triggerEl?.getBoundingClientRect();
+      if (!from) return;
+      const width = Math.min(window.innerWidth - 16, Math.max(from.width, 320));
+      const below = window.innerHeight - from.bottom - 14;
+      const above = from.top - 14;
+      const up = below < 260 && above > below;
+      menu.style.width = `${width}px`;
+      menu.style.maxHeight = `${Math.min(360, up ? above : below)}px`;
+      menu.style.left = `${Math.max(8, Math.min(from.left, window.innerWidth - width - 8))}px`;
+      menu.style.top = up ? "auto" : `${from.bottom + 6}px`;
+      menu.style.bottom = up ? `${window.innerHeight - from.top + 6}px` : "auto";
+    };
+    menu.popover = "manual";
+    menu.showPopover();
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return {
+      destroy() {
+        window.removeEventListener("resize", place);
+        window.removeEventListener("scroll", place, true);
+      },
+    };
+  }
 
   function valuesEqual(a: any, b: any): boolean {
     if (a === b) return true;
@@ -127,6 +154,7 @@
   function selectItem(optVal: any) {
     value = optVal;
     closeDropdown();
+    triggerEl?.focus();
   }
 
   function handleClear(e: MouseEvent) {
@@ -161,7 +189,12 @@
       if (filteredItems.length > 0 && filteredItems[highlightedIndex]) {
         selectItem(filteredItems[highlightedIndex].value);
       }
-    } else if (e.key === "Escape" || e.key === "Tab") {
+    } else if (e.key === "Escape") {
+      // Only the menu closes, not the dialog it is in.
+      e.preventDefault();
+      closeDropdown();
+      triggerEl?.focus();
+    } else if (e.key === "Tab") {
       closeDropdown();
     }
   }
@@ -198,6 +231,7 @@
 >
   <!-- Trigger Button -->
   <button
+    bind:this={triggerEl}
     type="button"
     {id}
     role="combobox"
@@ -206,22 +240,22 @@
     aria-controls={id ? `${id}-listbox` : undefined}
     onclick={() => (isOpen ? closeDropdown() : openDropdown())}
     {disabled}
-    class="w-full flex items-center justify-between text-left transition bg-[#181a20] hover:bg-[#1f222a] border {isOpen ? 'border-white' : 'border-white/[0.1] hover:border-white/20'} rounded-xl text-white outline-none {compact ? 'px-2.5 py-1.5 text-xs' : 'px-3 py-2 text-xs font-medium'} disabled:opacity-50 disabled:pointer-events-none"
+    class="w-full flex items-center justify-between text-left transition bg-[#181a20] hover:bg-[#1f222a] border {isOpen ? 'border-white' : 'border-white/[0.1] hover:border-white/20'} rounded-xl text-white outline-none focus-visible:border-white h-10 px-3 text-sm disabled:opacity-50 disabled:pointer-events-none"
   >
     <div class="flex items-center space-x-1.5 truncate mr-2 min-w-0">
       {#if selectedOption}
-        <span class="truncate font-semibold {isSelected(clearValue) ? 'text-zinc-400' : 'text-zinc-100'}">
+        <span class="truncate {isSelected(clearValue) ? 'text-zinc-300' : 'font-semibold text-white'}">
           {selectedOption.label}
         </span>
         {#if selectedOption.badge}
-          <span class="text-[9.5px] font-mono px-1 py-px rounded bg-white/[0.06] text-zinc-400 border border-white/[0.1] shrink-0">
+          <span class="text-xs px-1.5 py-px rounded bg-white/[0.08] text-zinc-300 shrink-0">
             {selectedOption.badge}
           </span>
         {/if}
       {:else if allowClear && isSelected(clearValue)}
-        <span class="truncate font-semibold text-zinc-400">{clearLabel}</span>
+        <span class="truncate text-zinc-300">{clearLabel}</span>
       {:else}
-        <span class="text-zinc-500 truncate">{placeholder}</span>
+        <span class="text-zinc-400 truncate">{placeholder}</span>
       {/if}
     </div>
 
@@ -232,15 +266,15 @@
           tabindex="0"
           onclick={handleClear}
           onkeydown={(e) => { if (e.key === 'Enter') handleClear(e as any); }}
-          class="p-0.5 hover:text-white rounded hover:bg-white/[0.1] transition"
-          title="Reset pilihan"
+          class="p-1 hover:text-white rounded hover:bg-white/[0.1] transition"
+          aria-label="Batalkan pilihan" title="Batalkan pilihan"
         >
           <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M6 18L18 6M6 6l12 12" />
           </svg>
         </span>
       {/if}
-      <svg class="w-3.5 h-3.5 transition-transform {isOpen ? 'rotate-180 text-white' : 'text-zinc-500'}" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+      <svg class="w-3.5 h-3.5 transition-transform {isOpen ? 'rotate-180 text-white' : 'text-zinc-400'}" fill="none" viewBox="0 0 24 24" stroke="currentColor">
         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
       </svg>
     </div>
@@ -249,29 +283,32 @@
   <!-- Dropdown Menu Box -->
   {#if isOpen}
     <div
-      class="absolute z-50 left-0 mt-1.5 w-full min-w-[240px] max-w-lg bg-[#181a20] border border-white/20 rounded-xl shadow-2xl overflow-hidden animate-fadeIn"
+      use:onTop
+      class="fixed inset-auto m-0 p-0 bg-[#1b1e25] text-zinc-200 border border-white/20 rounded-xl shadow-2xl overflow-hidden flex flex-col"
     >
       <!-- Search Input Header -->
-      <div class="p-2 border-b border-white/[0.08] bg-[#111215]">
+      <div class="p-2 border-b border-white/[0.08] bg-[#111215] shrink-0">
         <div class="relative">
           <input
             bind:this={searchInputEl}
             type="text"
             bind:value={searchQuery}
-            placeholder="Ketik untuk mencari..."
-            class="w-full bg-[#181a20] text-xs text-white pl-7 pr-7 py-1.5 rounded-lg border border-white/[0.12] focus:border-white outline-none"
+            placeholder="Cari"
+            aria-label="Cari pilihan"
+            class="w-full h-9 bg-[#181a20] text-sm text-white pl-8 pr-8 rounded-lg border border-white/[0.12] focus:border-white outline-none"
             oninput={() => { highlightedIndex = 0; }}
           />
-          <svg class="w-3.5 h-3.5 text-zinc-500 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <svg class="w-3.5 h-3.5 text-zinc-400 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
           </svg>
           {#if searchQuery}
             <button
               type="button"
               onclick={() => { searchQuery = ""; highlightedIndex = 0; }}
-              class="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-white text-xs"
+              class="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 flex items-center justify-center text-zinc-400 hover:text-white"
+              aria-label="Hapus pencarian"
             >
-              ✕
+              <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
             </button>
           {/if}
         </div>
@@ -282,7 +319,7 @@
         bind:this={listEl}
         role="listbox"
         id={id ? `${id}-listbox` : undefined}
-        class="max-h-56 overflow-y-auto p-1 divide-y divide-white/[0.02] scrollbar-thin text-xs"
+        class="flex-1 min-h-0 overflow-y-auto p-1 scrollbar-thin text-sm"
       >
         <!-- Optional Clear / All Option -->
         {#if allowClear && !searchQuery}
@@ -291,7 +328,7 @@
             aria-selected={isSelected(clearValue)}
             onclick={() => selectItem(clearValue)}
             onkeydown={(e) => { if (e.key === 'Enter') selectItem(clearValue); }}
-            class="px-3 py-1.5 rounded-lg cursor-pointer flex items-center justify-between text-zinc-400 hover:text-white hover:bg-white/[0.06] transition {isSelected(clearValue) ? 'bg-white/[0.08] font-bold text-white' : ''}"
+            class="px-3 py-2 rounded-lg cursor-pointer flex items-center justify-between text-zinc-300 hover:text-white hover:bg-white/[0.06] transition {isSelected(clearValue) ? 'bg-white/[0.08] font-bold text-white' : ''}"
           >
             <span>{clearLabel}</span>
             {#if isSelected(clearValue)}
@@ -303,7 +340,7 @@
         {/if}
 
         {#if filteredItems.length === 0}
-          <li class="px-3 py-4 text-center text-zinc-500 text-xs font-normal">
+          <li class="px-3 py-4 text-center text-zinc-400">
             Pilihan tidak ditemukan
           </li>
         {:else}
@@ -313,18 +350,18 @@
               aria-selected={isSelected(opt.value)}
               onclick={() => selectItem(opt.value)}
               onkeydown={(e) => { if (e.key === 'Enter') selectItem(opt.value); }}
-              class="px-3 py-1.5 rounded-lg cursor-pointer flex items-center justify-between transition {isSelected(opt.value) ? 'bg-white/[0.1] font-bold text-white' : idx === highlightedIndex ? 'bg-white/[0.06] text-white' : 'text-zinc-300 hover:bg-white/[0.04]'}"
+              class="px-3 py-2 rounded-lg cursor-pointer flex items-center justify-between transition {isSelected(opt.value) ? 'bg-white/[0.1] font-bold text-white' : idx === highlightedIndex ? 'bg-white/[0.06] text-white' : 'text-zinc-300 hover:bg-white/[0.04]'}"
             >
               <div class="min-w-0 truncate mr-2">
                 <div class="truncate font-medium">{opt.label}</div>
                 {#if opt.subLabel}
-                  <div class="text-[10px] text-zinc-500 truncate">{opt.subLabel}</div>
+                  <div class="text-xs text-zinc-400 truncate">{opt.subLabel}</div>
                 {/if}
               </div>
 
               <div class="flex items-center space-x-1.5 shrink-0">
                 {#if opt.badge}
-                  <span class="text-[9px] font-mono font-bold px-1 py-px rounded bg-white/[0.06] text-zinc-400 border border-white/[0.08]">
+                  <span class="text-xs px-1.5 py-px rounded bg-white/[0.08] text-zinc-300">
                     {opt.badge}
                   </span>
                 {/if}
@@ -341,19 +378,3 @@
     </div>
   {/if}
 </div>
-
-<style>
-  @keyframes fadeIn {
-    from {
-      opacity: 0;
-      transform: translateY(-4px);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
-  }
-  .animate-fadeIn {
-    animation: fadeIn 0.1s ease-out forwards;
-  }
-</style>

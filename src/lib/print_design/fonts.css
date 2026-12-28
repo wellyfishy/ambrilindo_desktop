@@ -1,0 +1,19 @@
+/* Fonts of the design editor. Names of their own: the sheets that draw themselves keep the letters they have. */
+@font-face { font-family: "Inter Cetak"; font-style: normal; font-weight: 400; font-display: block; src: url("@fontsource/inter/files/inter-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Inter Cetak"; font-style: normal; font-weight: 600; font-display: block; src: url("@fontsource/inter/files/inter-latin-600-normal.woff2") format("woff2"); }
+@font-face { font-family: "Inter Cetak"; font-style: normal; font-weight: 700; font-display: block; src: url("@fontsource/inter/files/inter-latin-700-normal.woff2") format("woff2"); }
+@font-face { font-family: "Inter Cetak"; font-style: normal; font-weight: 800; font-display: block; src: url("@fontsource/inter/files/inter-latin-800-normal.woff2") format("woff2"); }
+@font-face { font-family: "Inter Cetak"; font-style: normal; font-weight: 900; font-display: block; src: url("@fontsource/inter/files/inter-latin-900-normal.woff2") format("woff2"); }
+@font-face { font-family: "Inter Cetak"; font-style: italic; font-weight: 400; font-display: block; src: url("@fontsource/inter/files/inter-latin-400-italic.woff2") format("woff2"); }
+@font-face { font-family: "Inter Cetak"; font-style: italic; font-weight: 700; font-display: block; src: url("@fontsource/inter/files/inter-latin-700-italic.woff2") format("woff2"); }
+@font-face { font-family: "Roboto Cetak"; font-style: normal; font-weight: 400; font-display: block; src: url("@fontsource/roboto/files/roboto-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Roboto Cetak"; font-style: normal; font-weight: 500; font-display: block; src: url("@fontsource/roboto/files/roboto-latin-500-normal.woff2") format("woff2"); }
+@font-face { font-family: "Roboto Cetak"; font-style: normal; font-weight: 700; font-display: block; src: url("@fontsource/roboto/files/roboto-latin-700-normal.woff2") format("woff2"); }
+@font-face { font-family: "Roboto Cetak"; font-style: normal; font-weight: 900; font-display: block; src: url("@fontsource/roboto/files/roboto-latin-900-normal.woff2") format("woff2"); }
+@font-face { font-family: "Roboto Cetak"; font-style: italic; font-weight: 400; font-display: block; src: url("@fontsource/roboto/files/roboto-latin-400-italic.woff2") format("woff2"); }
+@font-face { font-family: "Roboto Cetak"; font-style: italic; font-weight: 700; font-display: block; src: url("@fontsource/roboto/files/roboto-latin-700-italic.woff2") format("woff2"); }
+@font-face { font-family: "Oswald Cetak"; font-style: normal; font-weight: 300; font-display: block; src: url("@fontsource/oswald/files/oswald-latin-300-normal.woff2") format("woff2"); }
+@font-face { font-family: "Oswald Cetak"; font-style: normal; font-weight: 400; font-display: block; src: url("@fontsource/oswald/files/oswald-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Oswald Cetak"; font-style: normal; font-weight: 500; font-display: block; src: url("@fontsource/oswald/files/oswald-latin-500-normal.woff2") format("woff2"); }
+@font-face { font-family: "Oswald Cetak"; font-style: normal; font-weight: 600; font-display: block; src: url("@fontsource/oswald/files/oswald-latin-600-normal.woff2") format("woff2"); }
+@font-face { font-family: "Oswald Cetak"; font-style: normal; font-weight: 700; font-display: block; src: url("@fontsource/oswald/files/oswald-latin-700-normal.woff2") format("woff2"); }

@@ -7,6 +7,8 @@
   import type { DetailBaganItem, BaganItem, SaveMatchInput, TeamMatchInfo, AssignBoutAthletesInput } from "$lib/types";
   import ControlPanelView from "$lib/components/ControlPanelView.svelte";
   import { clearLiveDraft } from "$lib/liveDraft";
+  import { ask, tell } from "$lib/ask.svelte";
+  import { reason } from "$lib/eventData.svelte";
 
   let overrideMatchId = $state<number | null>(null);
   let overrideBaganId = $state<number | null>(null);
@@ -85,10 +87,11 @@
           return;
         }
         standbyTatami = tatamiNumber;
-        errorMessage = `Belum ada partai berjalan di Tatami ${tatamiNumber}. Buka partai dari Bagan / Jadwal di meja utama, lalu tekan Muat Ulang.`;
+        errorMessage = `Belum ada partai yang dibuka. Buka dulu dari Bagan atau Jadwal di laptop utama.`;
       } catch (err: any) {
+        console.warn("Laptop utama tidak terjangkau:", err);
         standbyTatami = tatamiNumber;
-        errorMessage = `Meja utama tidak terjangkau (${err?.message || err}). Periksa jaringan, lalu tekan Muat Ulang.`;
+        errorMessage = "Belum tersambung ke laptop utama. Cek Wi-Fi, lalu muat ulang.";
       }
       isLoading = false;
       return;
@@ -293,9 +296,9 @@
       console.error("Gagal memuat detail partai:", err);
       if (showSpinner) {
         // Never show a stand-in match: scoring it would write results nowhere.
-        errorMessage = `Partai tidak bisa dimuat dari meja utama: ${err?.message || err}`;
+        errorMessage = "Partai ini tidak bisa dibuka. Cek sambungan ke laptop utama.";
       } else {
-        alert("Gagal menyegarkan data partai: " + (err?.message || err));
+        void tell("Data partai gagal diperbarui", reason(err));
       }
     } finally {
       if (showSpinner) isLoading = false;
@@ -357,17 +360,19 @@
         await handleSwitchBout(created.bout_id);
       }
     } catch (err: any) {
-      alert("Gagal menambah partai: " + (err?.message || err));
+      await tell("Partai gagal ditambah", reason(err));
     }
   }
 
   async function handleDeleteBout(boutId: number) {
-    if (!confirm("Hapus partai beregu ini?")) return;
+    const bout = teamMatchInfo?.bouts.find((b) => b.bout_id === boutId);
+    const yes = await ask({ title: bout ? `Hapus partai ${bout.round}?` : "Hapus partai ini?", lines: [], yes: "Ya, hapus", no: "Batal", danger: true });
+    if (!yes) return;
     try {
       await invoke("delete_team_bout", { boutId });
       await loadMatchData({ silent: true });
     } catch (err: any) {
-      alert("Gagal menghapus partai: " + (err?.message || err));
+      await tell("Partai gagal dihapus", reason(err));
     }
   }
 
@@ -376,7 +381,7 @@
       await invoke("assign_bout_athletes", { input });
       await loadMatchData({ silent: true });
     } catch (err: any) {
-      alert("Gagal menyimpan atlet partai: " + (err?.message || err));
+      await tell("Atlet partai gagal disimpan", reason(err));
     }
   }
 
@@ -394,7 +399,7 @@
         baganId,
       });
     } catch (_) {}
-    alert("Pertandingan Beregu Selesai! Skor akhir dan bagan turnamen telah diperbarui.");
+    await tell("Pertandingan beregu selesai", "Skor akhirnya sudah masuk ke bagan.");
     await handleCloseWindow();
   }
 
@@ -457,11 +462,11 @@
       // Operator tambahan whose LAN host is gone: the result cannot be saved, close the
       // window so the main window can leave the host.
       if (isClientMode() && !(await isHostReachable())) {
-        alert("Host LAN offline: hasil partai TIDAK tersimpan. Control Panel ditutup.");
+        await tell("Hasil partai TIDAK tersimpan", "Laptop utama tidak tersambung. Panel ini akan ditutup.");
         await handleCloseWindow();
         return;
       }
-      alert("Gagal menyimpan hasil partai: " + (err?.message || err));
+      await tell("Hasil partai gagal disimpan", reason(err));
       throw err;
     }
   }
@@ -488,7 +493,7 @@
     try {
       const appWindow = getCurrentWebviewWindow();
       const titleSuffix = baganName ? ` - ${baganName}` : "";
-      await appWindow.setTitle(`Control Panel - Match #${currentMatch?.urutan ?? targetMatchId}${titleSuffix}`);
+      await appWindow.setTitle(`Panel skor - Partai ${currentMatch?.urutan ?? targetMatchId}${titleSuffix}`);
     } catch (_) {}
   }
 
@@ -499,9 +504,9 @@
 
 <div class="w-screen h-screen bg-[#0d0f12] overflow-hidden">
   {#if isLoading}
-    <div class="w-full h-full flex flex-col items-center justify-center text-zinc-400 space-y-3 font-mono">
-      <div class="w-8 h-8 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin"></div>
-      <span class="text-xs">Memuat Cockpit Control Panel Partai #{matchId}...</span>
+    <div class="w-full h-full flex flex-col items-center justify-center text-zinc-400 space-y-3">
+      <div class="w-8 h-8 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+      <span class="text-base font-semibold">Membuka panel skor…</span>
     </div>
   {:else if errorMessage || !currentMatch}
     <div class="w-full h-full flex flex-col items-center justify-center text-red-400 p-6 text-center">
@@ -510,33 +515,33 @@
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
         </svg>
       </div>
-      <h2 class="text-base font-bold text-white mb-1">
-        {standbyTatami ? `Tatami ${standbyTatami} Siaga` : "Gagal Membuka Control Panel"}
+      <h2 class="text-xl font-black text-white mb-1">
+        {standbyTatami ? `Tatami ${standbyTatami}` : "Panel skor tidak bisa dibuka"}
       </h2>
-      <p class="text-xs text-zinc-400 max-w-md mb-4">{errorMessage || "Partai tidak ditemukan."}</p>
+      <p class="text-base text-zinc-200 max-w-md mb-4">{errorMessage || "Partai tidak ditemukan."}</p>
       {#if standbyTatami}
         <div class="flex gap-2 mb-3">
           <button
             type="button"
             onclick={() => window.location.reload()}
-            class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl shadow-md"
+            class="h-11 px-5 bg-white text-black hover:bg-zinc-200 font-bold text-sm rounded-xl shadow-md"
           >
-            Muat Ulang
+            Muat ulang
           </button>
           <a
             href={`/control-panel?matchId=0&baganId=0&isFestival=true&tatami=${standbyTatami}`}
-            class="h-9 px-3.5 inline-flex items-center bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl"
+            class="h-11 px-5 inline-flex items-center bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-sm rounded-xl"
           >
-            Partai Festival Manual
+            Partai festival manual
           </a>
         </div>
       {/if}
       <button
         type="button"
         onclick={handleCloseWindow}
-        class="px-4 py-2 bg-[#1e2029] hover:bg-[#2b2d31] border border-white/10 text-white text-xs font-bold rounded-lg transition"
+        class="h-11 px-5 bg-[#1e2029] hover:bg-[#2b2d31] border border-white/10 text-white text-sm font-bold rounded-xl transition"
       >
-        {typeof window !== "undefined" && !(window as any).__TAURI_INTERNALS__ ? "Keluar ke halaman utama" : "Tutup Jendela"}
+        {typeof window !== "undefined" && !(window as any).__TAURI_INTERNALS__ ? "Pilih layar lain" : "Tutup jendela"}
       </button>
     </div>
   {:else}

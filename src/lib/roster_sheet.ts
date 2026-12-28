@@ -1,9 +1,9 @@
 /**
- * What the printed roster sheets show: names, dates, colours, how rows are divided over pages, and
+ * What the printed roster sheets show: names, dates, colours, rows, and
  * what the organiser should still settle. The schedule itself is read by roster_adapter.ts.
  */
 import { computeColumnTimes, formatMinutesToTime, isBreakText } from "$lib/auto_schedule";
-import type { DaySchedule, ScheduledClass } from "$lib/roster_scheduler";
+import type { BreakWindow, DaySchedule, ScheduledClass } from "$lib/roster_scheduler";
 import { dayName } from "$lib/timetable_helpers";
 import type { EnrichedTimetableCell, EnrichedTimetableDay, TatamiItem } from "$lib/types";
 
@@ -56,100 +56,58 @@ export function rowTone(c: Pick<ScheduledClass, "category" | "discipline" | "isT
 
 export const PHASE_LABEL = ["", "FESTIVAL KATA", "FESTIVAL KUMITE", "KATA PERORANGAN", "KATA BEREGU", "KUMITE PERORANGAN", "KUMITE BEREGU"];
 
-/** Pagi, Siang, Malam: by when the block starts. */
-export function blockName(startMin: number): string {
-  return startMin < 11.5 * 60 ? "Pagi" : startMin < 18 * 60 ? "Siang" : "Malam";
+/** One place on the one-page roster. */
+export interface PaperItem {
+  /** Its turn on the tatami, as counted on this sheet. */
+  no: number;
+  name: string;
+  /** Athletes or teams, 0 when unknown. */
+  count: number;
+  festival: boolean;
+  /** Typed by the operator, so it may be of any length. */
+  free: boolean;
 }
 
-// ---------------------------------------------------------------------------
-// Pages of the master sheet
-// ---------------------------------------------------------------------------
-
-export const TATAMIS_PER_PAGE = 4;
-
-/** Part of a block on one page: from/to row per tatami column. */
-export interface BlockSlice {
-  block: number;
-  from: number[];
-  to: number[];
+/** Part of a day between two breaks: its rows, each with one place per tatami. */
+export interface RosterPart {
+  /** The break before it. */
+  pause: BreakWindow | null;
+  rows: (PaperItem | null)[][];
 }
 
-export interface RosterPage {
-  day: DaySchedule;
-  /** Positions in day.tatamis. */
-  columns: number[];
-  blocks: BlockSlice[];
-  /** 0 for the first page of these tatamis, then 1, 2, ... */
-  part: number;
-  last: boolean;
-}
+/** Something else than festival is played: then the festival is one row and has its own roster. */
+export const hasOpenClasses = (days: DaySchedule[]) => days.some((d) => d.tatamis.some((t) => t.items.some((c) => c.category === "OPEN" && !c.isText)));
 
-export const blockItems = (day: DaySchedule, column: number, block: number): ScheduledClass[] => day.tatamis[column].items.filter((c) => c.blockIndex === block);
-
-/** One page per day and per four tatamis. */
-export function wholePages(days: DaySchedule[]): RosterPage[] {
-  return days.flatMap((day) => {
-    const pages: RosterPage[] = [];
-    for (let at = 0; at < day.tatamis.length; at += TATAMIS_PER_PAGE) {
-      const columns = day.tatamis.map((_, k) => k).slice(at, at + TATAMIS_PER_PAGE);
-      const blocks = Array.from({ length: day.breaks.length + 1 }, (_, block) => ({ block, from: columns.map(() => 0), to: columns.map((k) => blockItems(day, k, block).length) }));
-      pages.push({ day, columns, blocks, part: 0, last: true });
+/**
+ * Rows only count the turns of a tatami. What stands next to each other need not start together.
+ * With `oneFestival` the festival classes that follow each other are one row.
+ */
+export function dayParts(day: DaySchedule, oneFestival: boolean, merged?: Map<number, string[]>): RosterPart[] {
+  const columns = day.tatamis.map((t) => {
+    const blocks: PaperItem[][] = [null, ...day.breaks].map(() => []);
+    let no = 0;
+    for (const c of t.items) {
+      const block = blocks[c.blockIndex];
+      const festival = c.category === "FESTIVAL";
+      const last = block[block.length - 1];
+      if (oneFestival && festival && last?.festival) last.count += c.entryCount;
+      else if (oneFestival && festival) block.push({ no: ++no, name: "FESTIVAL", count: c.entryCount, festival, free: false });
+      else block.push({ no: ++no, name: `${festival && !c.isText ? "FESTIVAL " : ""}${rosterTitle(c, merged)}`.toUpperCase(), count: c.entryCount, festival, free: !!c.isText });
     }
-    return pages;
+    return blocks;
+  });
+  return [null, ...day.breaks].map((pause, b) => {
+    const length = Math.max(0, ...columns.map((blocks) => blocks[b].length));
+    return { pause, rows: Array.from({ length }, (_, r) => columns.map((blocks) => blocks[b][r] ?? null)) };
   });
 }
 
-/** Heights in px, measured on the page at the smallest text size. */
-export interface PageSizes {
-  /** Room for blocks between the header and the footer. */
-  room: number;
-  banner: number;
-  /** Tatami card, column titles and the line below the rows. */
-  blockFrame: number;
-  /** Per block, column and row. */
-  rows: number[][][];
-}
-
-const MIN_ROWS = 3;
-
-/** Divides a page that is too long over more pages; a row is never cut. */
-export function splitPage(page: RosterPage, size: PageSizes): RosterPage[] {
-  const pages: BlockSlice[][] = [[]];
-  let left = size.room;
-  const nextPage = () => {
-    pages.push([]);
-    left = size.room;
-  };
-  page.blocks.forEach((slice, b) => {
-    const from = [...slice.from];
-    const banner = b > 0 ? size.banner : 0;
-    for (;;) {
-      const space = left - banner - size.blockFrame;
-      const to = from.map((start, k) => {
-        let end = start;
-        for (let used = 0; end < slice.to[k] && used + size.rows[b][k][end] <= space; end++) used += size.rows[b][k][end];
-        return end;
-      });
-      const done = to.every((end, k) => end >= slice.to[k]);
-      const current = pages[pages.length - 1];
-      const placed = Math.max(...to.map((end, k) => end - from[k]));
-      if (!done && placed < MIN_ROWS && current.length > 0) {
-        nextPage();
-        continue;
-      }
-      if (!done && placed === 0) {
-        // Not even one row fits on an empty page: put one there rather than going on for ever.
-        to.forEach((_, k) => (to[k] = Math.min(slice.to[k], from[k] + 1)));
-      }
-      current.push({ block: slice.block, from: [...from], to });
-      const height = Math.max(...to.map((end, k) => size.rows[b][k].slice(from[k], end).reduce((n, h) => n + h, 0)));
-      left -= banner + size.blockFrame + height;
-      if (to.every((end, k) => end >= slice.to[k])) break;
-      to.forEach((end, k) => (from[k] = end));
-      nextPage();
-    }
-  });
-  return pages.map((blocks, i) => ({ ...page, blocks, part: i, last: i === pages.length - 1 }));
+/** Name of all days together, for a sheet that holds them all: "HARI 1–3". */
+export function daysTitle(days: Pick<DaySchedule, "dayIndex" | "dateIso">[]): string {
+  if (days.length === 0) return "";
+  const [first, last] = [days[0], days[days.length - 1]];
+  const { title, date } = rosterDay({ label: `Hari ${first.dayIndex}`, tanggal: first.dateIso });
+  return days.length > 1 ? `HARI ${first.dayIndex}–${last.dayIndex}` : [title.toUpperCase(), date].filter(Boolean).join(" • ");
 }
 
 /** Shortest stop that counts as a lunch break, and the hours in which it has to fall. */

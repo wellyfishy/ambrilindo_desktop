@@ -1,50 +1,45 @@
 /**
- * Festival Category Mix Recommendation Engine & Parser
+ * Merging small festival classes, so that everybody has an opponent.
  *
- * Implements standard karate competition mixing principles:
- * 1. Strict Discipline Isolation: KATA only with KATA, KUMITE only with KUMITE.
- * 2. Strict Gender Isolation: PUTRA only with PUTRA, PUTRI only with PUTRI.
- * 3. Proportional Weight Matching (Kumite):
- *    - Best match: Complementary brackets (-55kg and +55kg) or adjacent weights within <= 5kg.
- *    - Fair match: Difference within 6-10kg (with note).
- *    - Incompatible: Difference > 10kg is disallowed for athlete safety.
- * 4. Age Tier Proximity:
- *    - Same Age Group: Best Match (Tier difference = 0, no warning).
- *    - Adjacent Age Group: Allowed with Warning (Tier difference = 1, e.g. Pra Usia Dini -> Usia Dini).
- *    - Tier difference >= 2: Disallowed (e.g. Pra Usia Dini -> Pemula).
- * 5. Multi-Class (Tri-Category) Mix Support:
- *    - Combines 2, 3, or more categories into 1 festival bagan sheet (up to 6 groups / 24 athletes).
+ * What the app suggests by itself keeps kata with kata, kumite with kumite, putra with putra, putri
+ * with putri, at most one age group apart and at most 10 kg apart. Somebody who chooses by hand may
+ * merge anything; `mixNotes` then says what differs.
  */
 
 export interface ParsedFestivalCategory {
-  rawName: string;
   discipline: "kata" | "kumite" | "unknown";
   gender: "putra" | "putri" | "unknown";
   ageGroup: string | null;
-  ageTier: number; // 1 to 7
+  /** 1 (youngest) to 7; 0 = not in the name. */
+  ageTier: number;
   weightSign: "+" | "-" | null;
-  weightVal: number | null; // e.g. 20, 25, 30, 35, 40, 45, 50, 55
+  weightVal: number | null;
 }
 
-export type MixMatchQuality = "best" | "warning" | "incompatible";
-
-export interface MixCandidateRecommendation {
-  categoryId: number;
-  categoryName: string;
-  athleteCount: number;
-  quality: MixMatchQuality;
-  score: number; // Higher is better (0 - 100)
-  reasons: string[];
-  warnings: string[];
-  suggestedName: string;
-  parsed: ParsedFestivalCategory;
+/** As stored: the classes play together under `bagan_name`, in the place of the primary one. */
+export interface FestivalMixGroupData {
+  primary_category_id: number;
+  secondary_category_ids: number[];
+  bagan_name: string;
 }
 
-export interface FestivalCategoryItemLike {
+export interface MixClass {
   id: number;
   nama: string;
-  athlete_count?: number;
-  atlet_count?: number;
+  athletes: number;
+  /** Bouts have been fought already: its merge can not change any more. */
+  played?: boolean;
+}
+
+/** What can be chosen when merging: a class on its own, or classes that are merged already. */
+export interface MixUnit {
+  /** Id of the class, or of the primary class of the merge. */
+  id: number;
+  nama: string;
+  classes: MixClass[];
+  athletes: number;
+  merged: boolean;
+  played: boolean;
 }
 
 export const AGE_TIER_DEFINITIONS: { name: string; tier: number; label: string }[] = [
@@ -105,7 +100,6 @@ export function parseFestivalCategory(name: string): ParsedFestivalCategory {
   const weightVal = weightMatch ? parseInt(weightMatch[2], 10) : null;
 
   return {
-    rawName: name,
     discipline,
     gender,
     ageGroup,
@@ -121,7 +115,7 @@ export function parseFestivalCategory(name: string): ParsedFestivalCategory {
  * ["A", "B"] => "A & B"
  * ["A", "B", "C"] => "A, B & C"
  */
-export function formatListWithAnd(items: string[]): string {
+function formatListWithAnd(items: string[]): string {
   if (!items || items.length === 0) return "";
   if (items.length === 1) return items[0];
   if (items.length === 2) return `${items[0]} & ${items[1]}`;
@@ -129,494 +123,210 @@ export function formatListWithAnd(items: string[]): string {
 }
 
 /**
- * Generates an appropriate standardized merged category name for 2 or more categories.
- * e.g.:
- * - 2 classes same age: "FESTIVAL PEMULA - KUMITE (-55 KG & +55 KG / OPEN) PUTRA"
- * - 2 classes different age: "FESTIVAL (MIX PRA USIA DINI & USIA DINI) - KATA PERORANGAN PUTRI"
- * - 3 classes different age: "FESTIVAL (MIX PRA USIA DINI, USIA DINI & PRA PEMULA) - KATA PERORANGAN PUTRI"
- * - 3 classes kumite: "FESTIVAL (MIX PRA PEMULA & PEMULA) - KUMITE (MIX -35 KG, +35 KG & -45 KG) PUTRA"
+ * Name for classes that play together, as short as it can be:
+ * - "FESTIVAL PRA USIA DINI + USIA DINI - KATA PERORANGAN PUTRI"
+ * - "FESTIVAL PEMULA - KUMITE -55 KG & +55 KG PUTRA"
  */
-export function suggestMultiCategoryBaganName(
-  categories: (FestivalCategoryItemLike | ParsedFestivalCategory | string)[]
-): string {
-  if (!categories || categories.length === 0) return "FESTIVAL BAGAN MIX";
-
-  const parsedList: ParsedFestivalCategory[] = categories.map((c) => {
-    if (typeof c === "string") return parseFestivalCategory(c);
-    if ("discipline" in c) return c as ParsedFestivalCategory;
-    return parseFestivalCategory(c.nama);
-  });
-
-  const first = parsedList[0];
-  const discStr = first.discipline === "kumite" ? "KUMITE" : "KATA PERORANGAN";
-  const genderStr = first.gender === "putri" ? "PUTRI" : "PUTRA";
-
-  // Sort by age tier
-  const sortedByTier = [...parsedList].sort((a, b) => a.ageTier - b.ageTier);
-
-  // Collect unique age groups in ascending tier order
-  const seenAges: string[] = [];
-  for (const p of sortedByTier) {
-    if (p.ageGroup && !seenAges.includes(p.ageGroup.toUpperCase())) {
-      seenAges.push(p.ageGroup.toUpperCase());
-    }
-  }
-
-  // Check unique tiers
-  const uniqueTiers = new Set(parsedList.map((p) => p.ageTier).filter((t) => t > 0));
-
-  // Collect unique weights for Kumite
-  const weights: string[] = [];
-  for (const p of parsedList) {
-    if (p.weightVal !== null) {
-      const wStr = `${p.weightSign || ""}${p.weightVal} KG`;
-      if (!weights.includes(wStr)) {
-        weights.push(wStr);
-      }
-    }
-  }
-
-  // Case 1: Same Age Group (or only 1 recognized age group)
-  if (uniqueTiers.size <= 1) {
-    const ageStr = seenAges.length > 0 ? seenAges[0] : "FESTIVAL";
-
-    if (first.discipline === "kumite") {
-      // Complementary pair (e.g. -55 and +55)
-      if (
-        parsedList.length === 2 &&
-        parsedList[0].weightVal !== null &&
-        parsedList[0].weightVal === parsedList[1].weightVal &&
-        parsedList[0].weightSign !== parsedList[1].weightSign
-      ) {
-        return `FESTIVAL ${ageStr} - KUMITE (-${parsedList[0].weightVal} KG & +${parsedList[0].weightVal} KG / OPEN) ${genderStr}`;
-      }
-      if (weights.length > 0) {
-        return `FESTIVAL ${ageStr} - KUMITE (MIX ${formatListWithAnd(weights)}) ${genderStr}`;
-      }
-      return `FESTIVAL ${ageStr} - KUMITE (MIX OPEN) ${genderStr}`;
-    }
-
-    return `FESTIVAL ${ageStr} - ${discStr} ${genderStr}`;
-  }
-
-  // Case 2: Multiple Age Groups (Mix 2, 3 or more age tiers)
-  const mixAgeHeader = `FESTIVAL (MIX ${formatListWithAnd(seenAges)})`;
-
-  if (first.discipline === "kumite") {
-    if (weights.length > 0) {
-      return `${mixAgeHeader} - KUMITE (MIX ${formatListWithAnd(weights)}) ${genderStr}`;
-    }
-    return `${mixAgeHeader} - KUMITE ${genderStr}`;
-  }
-
-  return `${mixAgeHeader} - ${discStr} ${genderStr}`;
+export function suggestMultiCategoryBaganName(names: string[]): string {
+  const all = names.map(parseFestivalCategory);
+  const has = <K extends "discipline" | "gender">(key: K, value: ParsedFestivalCategory[K]) => all.some((p) => p[key] === value);
+  const ages = [...new Set([...all].sort((a, b) => a.ageTier - b.ageTier).flatMap((p) => (p.ageGroup ? [p.ageGroup.toUpperCase()] : [])))];
+  const weights = all
+    .filter((p) => p.discipline === "kumite" && p.weightVal !== null)
+    .sort((a, b) => a.weightVal! - b.weightVal! || (a.weightSign === "-" ? -1 : 1))
+    .map((p) => `${p.weightSign ?? ""}${p.weightVal} KG`);
+  const kumite = ["KUMITE", formatListWithAnd([...new Set(weights)])].filter(Boolean).join(" ");
+  const discipline = has("discipline", "kumite") ? (has("discipline", "kata") ? "KATA & KUMITE" : kumite) : "KATA PERORANGAN";
+  const gender = formatListWithAnd([...(has("gender", "putra") || !has("gender", "putri") ? ["PUTRA"] : []), ...(has("gender", "putri") ? ["PUTRI"] : [])]);
+  return `FESTIVAL ${ages.length > 0 ? `${ages.join(" + ")} - ` : ""}${discipline} ${gender}`;
 }
 
-/**
- * Backward-compatible helper for 2 categories.
- */
-export function suggestCombinedCategoryName(
-  source: ParsedFestivalCategory | FestivalCategoryItemLike,
-  target: ParsedFestivalCategory | FestivalCategoryItemLike
-): string {
-  return suggestMultiCategoryBaganName([source, target]);
-}
+/** Made by the app (now, or in the longer way of before), not typed by somebody. */
+const automaticName = (name: string, classes: string[]) => fullName(name) === suggestMultiCategoryBaganName(classes) || /\(MIX |\/ OPEN\)/i.test(name);
 
-/**
- * Evaluates candidate categories and returns sorted, scored recommendations.
- */
-export function getFestivalMixRecommendations(
-  sourceCategory: FestivalCategoryItemLike,
-  allCandidates: FestivalCategoryItemLike[]
-): MixCandidateRecommendation[] {
-  const sourceParsed = parseFestivalCategory(sourceCategory.nama);
-  const recommendations: MixCandidateRecommendation[] = [];
+/** The name without the word every festival class starts with. */
+export const shortName = (nama: string) => nama.trim().replace(/^FESTIVAL\s+/i, "");
 
-  for (const candidate of allCandidates) {
-    if (candidate.id === sourceCategory.id) continue;
-    const candCount = candidate.athlete_count ?? candidate.atlet_count ?? 0;
-    if (candCount <= 0) continue;
-
-    const candidateParsed = parseFestivalCategory(candidate.nama);
-
-    // Hard Rules 1 & 2: Discipline and Gender MUST match exactly (reject unknown mismatch too)
-    if (sourceParsed.discipline !== candidateParsed.discipline) {
-      continue;
-    }
-
-    if (sourceParsed.gender !== candidateParsed.gender) {
-      continue;
-    }
-
-    // Hard Rule 3: Age tier difference must be <= 1 (and unknown age never mixes with known age)
-    let tierDiff = 0;
-    if ((sourceParsed.ageTier > 0) !== (candidateParsed.ageTier > 0)) {
-      continue;
-    }
-    if (sourceParsed.ageTier > 0 && candidateParsed.ageTier > 0) {
-      tierDiff = Math.abs(sourceParsed.ageTier - candidateParsed.ageTier);
-      if (tierDiff > 1) {
-        // Disallowed: e.g. Pra Usia Dini with Pemula
-        continue;
-      }
-    }
-
-    // Scoring & Evaluation
-    let score = 100;
-    const reasons: string[] = [];
-    const warnings: string[] = [];
-
-    // Discipline & Gender affirmation
-    if (sourceParsed.discipline !== "unknown") {
-      reasons.push(
-        sourceParsed.discipline === "kumite" ? "Sesama Kumite" : "Sesama Kata Perorangan"
-      );
-    }
-    if (sourceParsed.gender !== "unknown") {
-      reasons.push(sourceParsed.gender === "putri" ? "Sesama Putri" : "Sesama Putra");
-    }
-
-    // Age evaluation
-    if (tierDiff === 0 && sourceParsed.ageGroup) {
-      reasons.push(`Satu kelompok umur (${sourceParsed.ageGroup})`);
-      score += 10;
-    } else if (tierDiff === 1) {
-      score -= 30;
-      warnings.push(
-        `⚠️ Peringatan Usia: Beda 1 kelompok umur (${sourceParsed.ageGroup || "Asal"} → ${candidateParsed.ageGroup || "Tujuan"})`
-      );
-    }
-
-    // Weight evaluation (for Kumite)
-    if (sourceParsed.discipline === "kumite") {
-      if (sourceParsed.weightVal !== null && candidateParsed.weightVal !== null) {
-        const weightDelta = Math.abs(sourceParsed.weightVal - candidateParsed.weightVal);
-
-        if (
-          sourceParsed.weightVal === candidateParsed.weightVal &&
-          sourceParsed.weightSign !== candidateParsed.weightSign
-        ) {
-          // Exact complementary pair (e.g. -55 and +55)
-          reasons.push(`Bobot berpasangan (-${sourceParsed.weightVal} & +${sourceParsed.weightVal} kg)`);
-          score += 20;
-        } else if (weightDelta <= 5) {
-          reasons.push(`Selisih berat aman (hanya ${weightDelta} kg)`);
-          score += 10;
-        } else if (weightDelta <= 10) {
-          score -= 25;
-          warnings.push(`⚠️ Selisih berat badan cukup besar (${weightDelta} kg)`);
-        } else {
-          // Weight difference > 10kg is unsafe for festival children
-          continue;
-        }
-      }
-    }
-
-    // Candidate athlete count bonus:
-    const candAthletes = candidate.athlete_count ?? candidate.atlet_count ?? 0;
-    if (candAthletes === 1) {
-      reasons.push("Target sesama atlet solo (1 vs 1 ideal)");
-      score += 30;
-    } else if (candAthletes >= 2 && candAthletes <= 3) {
-      reasons.push(`Target memiliki ${candAthletes} atlet (ideal membentuk pool 4)`);
-      score += 15;
-    } else if (candAthletes >= 4 && candAthletes <= 6) {
-      reasons.push(`Target memiliki ${candAthletes} atlet (membentuk 2 grup)`);
-      score += 5;
-    } else if (candAthletes >= 7 && candAthletes <= 12) {
-      reasons.push(`Target memiliki ${candAthletes} atlet (membentuk 3 grup)`);
-    }
-
-    const quality: MixMatchQuality = warnings.length > 0 ? "warning" : "best";
-    const suggestedName = suggestMultiCategoryBaganName([sourceCategory, candidate]);
-
-    recommendations.push({
-      categoryId: candidate.id,
-      categoryName: candidate.nama,
-      athleteCount: candAthletes,
-      quality,
-      score,
-      reasons,
-      warnings,
-      suggestedName,
-      parsed: candidateParsed,
+/** The classes as they can be chosen. Reads the merges the way the host does. */
+export function mixUnits(classes: MixClass[], groups: FestivalMixGroupData[]): MixUnit[] {
+  const byId = new Map(classes.map((c) => [c.id, c]));
+  const primaries = new Set(groups.map((g) => g.primary_category_id));
+  const groupOf = new Map<number, FestivalMixGroupData>();
+  const members = new Map<FestivalMixGroupData, MixClass[]>();
+  for (const g of groups) {
+    const primary = byId.get(g.primary_category_id);
+    if (!primary || groupOf.has(primary.id)) continue;
+    const others = g.secondary_category_ids.filter((id) => byId.has(id) && !primaries.has(id) && !groupOf.has(id));
+    if (others.length === 0) continue;
+    const all = [primary, ...new Set(others.map((id) => byId.get(id)!))];
+    members.set(g, all);
+    for (const c of all) groupOf.set(c.id, g);
+  }
+  const units: MixUnit[] = [];
+  for (const c of classes) {
+    const g = groupOf.get(c.id);
+    if (g && g.primary_category_id !== c.id) continue;
+    const own = g ? members.get(g)! : [c];
+    units.push({
+      id: c.id,
+      nama: g ? g.bagan_name : c.nama,
+      classes: own,
+      athletes: own.reduce((n, x) => n + x.athletes, 0),
+      merged: !!g,
+      played: own.some((x) => x.played),
     });
   }
-
-  // Sort descending by score (highest compatibility first)
-  recommendations.sort((a, b) => b.score - a.score);
-
-  return recommendations;
-}
-
-export interface FestivalMixGroupData {
-  primary_category_id: number;
-  secondary_category_ids: number[];
-  bagan_name: string;
-}
-
-export interface AutoMixProposal {
-  id: string;
-  sourceCategory: FestivalCategoryItemLike;
-  targetCategories: FestivalCategoryItemLike[];
-  proposedBaganName: string;
-  quality: MixMatchQuality;
-  score: number;
-  reasons: string[];
-  warnings: string[];
-  combinedAthletes: number;
-  selected: boolean;
-}
-
-export interface AutoMixResult {
-  proposals: AutoMixProposal[];
-  unmatchedSolos: FestivalCategoryItemLike[];
+  return units;
 }
 
 /**
- * Automatically computes intelligent mix proposals for solo categories (1 athlete).
- * Prioritizes:
- * - Pass 1: Solo <-> Solo (1 vs 1)
- * - Pass 2: Solo <-> Small Categories (2 - 3 athletes)
- * - Pass 3: Solo <-> Medium Categories (4 - 12 athletes)
- * - Pass 4: Solo <-> Attach to existing proposal (Tri-category / Mix 3 Kelas)
+ * The merges after these units play together: the small ones go to the biggest, which keeps its
+ * place on the roster. The list stays flat: the host ignores a merge inside a merge.
  */
-export function computeAutoMixProposals(
-  categories: FestivalCategoryItemLike[],
-  existingMixGroups: FestivalMixGroupData[] = []
-): AutoMixResult {
-  // Build set of already mixed IDs
-  const alreadyMixedIds = new Set<number>();
-  for (const g of existingMixGroups) {
-    alreadyMixedIds.add(g.primary_category_id);
-    for (const sid of g.secondary_category_ids) {
-      alreadyMixedIds.add(sid);
-    }
-  }
+export function joinUnits(groups: FestivalMixGroupData[], units: MixUnit[], name: string): FestivalMixGroupData[] {
+  const ids = units.flatMap((u) => u.classes.map((c) => c.id));
+  const primary = units.reduce((a, b) => (b.athletes > a.athletes || (b.athletes === a.athletes && b.merged && !a.merged) ? b : a)).id;
+  return [...splitOff(groups, ids), { primary_category_id: primary, secondary_category_ids: ids.filter((id) => id !== primary), bagan_name: fullName(name) }];
+}
 
-  // Filter available categories that have athletes
-  const availableCategories = categories.filter((c) => {
-    const cnt = c.athlete_count ?? c.atlet_count ?? 0;
-    return cnt > 0 && !alreadyMixedIds.has(c.id);
+/** The merges without these classes; a merge that loses its primary class or all others is gone. */
+export function splitOff(groups: FestivalMixGroupData[], ids: number[]): FestivalMixGroupData[] {
+  const gone = new Set(ids);
+  return groups
+    .filter((g) => !gone.has(g.primary_category_id))
+    .map((g) => ({ ...g, secondary_category_ids: g.secondary_category_ids.filter((id) => !gone.has(id)) }))
+    .filter((g) => g.secondary_category_ids.length > 0);
+}
+
+/** The merges after one class has left its merge; the others stay together when there are two or more. */
+export function takeOut(groups: FestivalMixGroupData[], unit: MixUnit, id: number): FestivalMixGroupData[] {
+  const stay = unit.classes.filter((c) => c.id !== id);
+  return groups.flatMap((g) => {
+    if (g.primary_category_id !== unit.id) return [g];
+    if (stay.length < 2) return [];
+    const primary = stay.find((c) => c.id === unit.id) ?? stay.reduce((a, b) => (b.athletes > a.athletes ? b : a));
+    const name = automaticName(g.bagan_name, unit.classes.map((c) => c.nama)) ? suggestMultiCategoryBaganName(stay.map((c) => c.nama)) : g.bagan_name;
+    return [{ primary_category_id: primary.id, secondary_category_ids: stay.filter((c) => c !== primary).map((c) => c.id), bagan_name: name }];
   });
-
-  // Find solo categories (1 athlete)
-  const solos = availableCategories.filter((c) => {
-    const cnt = c.athlete_count ?? c.atlet_count ?? 0;
-    return cnt <= 1;
-  });
-
-  const proposals: AutoMixProposal[] = [];
-  const unmatchedSolos: FestivalCategoryItemLike[] = [];
-  const pairedIds = new Set<number>();
-
-  for (const soloA of solos) {
-    if (pairedIds.has(soloA.id)) continue;
-
-    // 1. Try to pair with another unmatched Solo first (1 vs 1)
-    const candidateSolos = solos.filter(
-      (s) => s.id !== soloA.id && !pairedIds.has(s.id)
-    );
-    const soloRecs = getFestivalMixRecommendations(soloA, candidateSolos);
-
-    let chosenCandidate: FestivalCategoryItemLike | null = null;
-    let chosenRec: MixCandidateRecommendation | null = null;
-
-    if (soloRecs.length > 0 && soloRecs[0].quality !== "incompatible") {
-      chosenRec = soloRecs[0];
-      chosenCandidate = candidateSolos.find((s) => s.id === chosenRec!.categoryId) || null;
-    }
-
-    // 2. If no matching solo found, try to pair with small non-solo category (2 - 3 athletes)
-    if (!chosenCandidate) {
-      const smallCandidates = availableCategories.filter((c) => {
-        if (c.id === soloA.id || pairedIds.has(c.id)) return false;
-        const cnt = c.athlete_count ?? c.atlet_count ?? 0;
-        return cnt >= 2 && cnt <= 3;
-      });
-      const smallRecs = getFestivalMixRecommendations(soloA, smallCandidates);
-      if (smallRecs.length > 0 && smallRecs[0].quality !== "incompatible") {
-        chosenRec = smallRecs[0];
-        chosenCandidate = smallCandidates.find((c) => c.id === chosenRec!.categoryId) || null;
-      }
-    }
-
-    // 3. If still no pair found, expand to medium categories (4 - 12 athletes)
-    // Avoids stranding athletes when an adjacent tier category has a healthy squad
-    if (!chosenCandidate) {
-      const mediumCandidates = availableCategories.filter((c) => {
-        if (c.id === soloA.id || pairedIds.has(c.id)) return false;
-        const cnt = c.athlete_count ?? c.atlet_count ?? 0;
-        return cnt >= 4 && cnt <= 12;
-      });
-      const mediumRecs = getFestivalMixRecommendations(soloA, mediumCandidates);
-      if (mediumRecs.length > 0 && mediumRecs[0].quality !== "incompatible") {
-        chosenRec = mediumRecs[0];
-        chosenCandidate = mediumCandidates.find((c) => c.id === chosenRec!.categoryId) || null;
-      }
-    }
-
-    if (chosenCandidate && chosenRec) {
-      pairedIds.add(soloA.id);
-      pairedIds.add(chosenCandidate.id);
-
-      const cntA = soloA.athlete_count ?? soloA.atlet_count ?? 0;
-      const cntB = chosenCandidate.athlete_count ?? chosenCandidate.atlet_count ?? 0;
-
-      proposals.push({
-        id: `auto-mix-${soloA.id}-${chosenCandidate.id}`,
-        sourceCategory: soloA,
-        targetCategories: [chosenCandidate],
-        proposedBaganName: suggestMultiCategoryBaganName([soloA, chosenCandidate]),
-        quality: chosenRec.quality,
-        score: chosenRec.score,
-        reasons: chosenRec.reasons,
-        warnings: chosenRec.warnings,
-        combinedAthletes: cntA + cntB,
-        selected: true,
-      });
-    }
-  }
-
-  // 4. Pass 4: Multi-Class / Tri-Category Mix
-  // Check if any remaining solo can safely be attached to an existing proposal
-  for (const soloA of solos) {
-    if (pairedIds.has(soloA.id)) continue;
-
-    const sp = parseFestivalCategory(soloA.nama);
-    let matchedProposal: AutoMixProposal | null = null;
-
-    for (const p of proposals) {
-      // The solo must satisfy the mixing rules (discipline, gender, age tier <= 1, weight <= 10 kg)
-      // against EVERY class already in the proposal, not just one of them.
-      const allProposalCategories = [p.sourceCategory, ...p.targetCategories];
-      const compatible = getFestivalMixRecommendations(soloA, allProposalCategories);
-      if (compatible.length !== allProposalCategories.length) continue;
-
-      // Check max combined athletes (limit to 16 athletes) & max 3 categories total (1 source + 2 targets)
-      const soloCnt = soloA.athlete_count ?? soloA.atlet_count ?? 1;
-      if (p.combinedAthletes + soloCnt <= 16 && p.targetCategories.length < 2) {
-        matchedProposal = p;
-        break;
-      }
-    }
-
-    if (matchedProposal) {
-      pairedIds.add(soloA.id);
-      matchedProposal.targetCategories.push(soloA);
-      const allCats = [matchedProposal.sourceCategory, ...matchedProposal.targetCategories];
-      matchedProposal.proposedBaganName = suggestMultiCategoryBaganName(allCats);
-      const soloCnt = soloA.athlete_count ?? soloA.atlet_count ?? 1;
-      matchedProposal.combinedAthletes += soloCnt;
-      matchedProposal.reasons.push(`Mix ${allCats.length} Kelas: Ditambahkan ${soloA.nama} (${soloCnt} atlet)`);
-      if (matchedProposal.quality !== "warning") {
-        const anyAgeDiff = allCats.some((c) => {
-          const cp = parseFestivalCategory(c.nama);
-          return cp.ageTier > 0 && sp.ageTier > 0 && cp.ageTier !== sp.ageTier;
-        });
-        if (anyAgeDiff) {
-          matchedProposal.quality = "warning";
-          matchedProposal.warnings.push(`⚠️ Beda usia dengan salah satu kelas gabungan (${soloA.nama})`);
-        }
-      }
-    } else {
-      unmatchedSolos.push(soloA);
-    }
-  }
-
-  return { proposals, unmatchedSolos };
 }
 
-function recomputeProposalQuality(
-  sourceCategory: FestivalCategoryItemLike,
-  targetCategories: FestivalCategoryItemLike[]
-): { quality: MixMatchQuality; reasons: string[]; warnings: string[] } {
-  const allCats = [sourceCategory, ...targetCategories];
-  const parsed = allCats.map((c) => ({ cat: c, p: parseFestivalCategory(c.nama) }));
-  const reasons: string[] = [];
-  const warnings: string[] = [];
+/** As it is stored: in capitals and starting with FESTIVAL, by which the app knows the class. */
+export const fullName = (name: string) => `FESTIVAL ${shortName(name).trim().toUpperCase()}`;
 
-  if (allCats.length > 1) {
-    reasons.push(`Mix ${allCats.length} Kelas`);
+/** What differs between these classes, in plain words. Nothing = they fit. */
+export function mixNotes(names: string[]): string[] {
+  const all = names.map(parseFestivalCategory);
+  const notes: string[] = [];
+  if (all.some((p) => p.discipline === "kata") && all.some((p) => p.discipline === "kumite")) notes.push("kata campur kumite");
+  if (all.some((p) => p.gender === "putra") && all.some((p) => p.gender === "putri")) notes.push("putra campur putri");
+  const tiers = all.filter((p) => p.ageTier > 0).map((p) => p.ageTier);
+  const years = tiers.length > 1 ? Math.max(...tiers) - Math.min(...tiers) : 0;
+  if (years > 0) notes.push(years === 1 ? "beda umur" : `beda umur ${years} tingkat`);
+  const kg = all.filter((p) => p.discipline === "kumite" && p.weightVal !== null).map((p) => p.weightVal!);
+  const gap = kg.length > 1 ? Math.max(...kg) - Math.min(...kg) : 0;
+  if (gap > 5) notes.push(`beda berat ${gap} kg`);
+  return notes;
+}
+
+/** How well two classes fit, higher is better; null = the app does not suggest it. */
+export function mixFit(a: string, b: string): number | null {
+  const [p, q] = [parseFestivalCategory(a), parseFestivalCategory(b)];
+  if (p.discipline !== q.discipline || p.gender !== q.gender) return null;
+  if (p.ageTier > 0 !== q.ageTier > 0) return null;
+  const years = Math.abs(p.ageTier - q.ageTier);
+  if (years > 1) return null;
+  let score = years === 0 ? 110 : 70;
+  if (p.discipline === "kumite" && p.weightVal !== null && q.weightVal !== null) {
+    const kg = Math.abs(p.weightVal - q.weightVal);
+    if (kg > 10) return null;
+    score += kg === 0 && p.weightSign !== q.weightSign ? 20 : kg <= 5 ? 10 : -25;
   }
+  return score;
+}
 
-  const sp = parsed[0].p;
-  for (let i = 1; i < parsed.length; i++) {
-    const { cat, p } = parsed[i];
-    if (sp.discipline !== p.discipline) {
-      warnings.push(`⚠️ Beda disiplin (${cat.nama})`);
-    }
-    if (sp.gender !== p.gender) {
-      warnings.push(`⚠️ Beda gender (${cat.nama})`);
-    }
-    if (sp.ageTier > 0 && p.ageTier > 0 && sp.ageTier !== p.ageTier) {
-      const diff = Math.abs(sp.ageTier - p.ageTier);
-      warnings.push(`⚠️ Selisih usia ${diff} tingkat (${cat.nama})`);
-    }
-    if (sp.discipline === "kumite" && sp.weightVal !== null && p.weightVal !== null) {
-      const wDiff = Math.abs(sp.weightVal - p.weightVal);
-      if (wDiff > 5) {
-        warnings.push(`⚠️ Selisih berat ${wDiff} kg (${cat.nama})`);
-      }
+/** The worst fit between two units, class by class; null as soon as one pair does not fit. */
+export function unitFit(a: MixUnit, b: MixUnit): number | null {
+  let worst = Infinity;
+  for (const x of a.classes) {
+    for (const y of b.classes) {
+      const fit = mixFit(x.nama, y.nama);
+      if (fit === null) return null;
+      worst = Math.min(worst, fit);
     }
   }
+  return worst;
+}
 
-  const quality: MixMatchQuality = warnings.length > 0 ? "warning" : "best";
-  return { quality, reasons, warnings };
+/** A suggested merge has at most this many classes. */
+const MOST_CLASSES = 3;
+
+/**
+ * An opponent for every class with one athlete: the nearest class by age and weight, the smallest
+ * when several are equally near. That can be a merge that was suggested just now. `alone` found nobody.
+ */
+export function suggestMixes(units: MixUnit[]): { mixes: MixUnit[][]; alone: MixUnit[] } {
+  const free = units.filter((u) => u.athletes > 0 && !u.played);
+  const solos = free.filter((u) => u.athletes === 1);
+  const mixes: MixUnit[][] = [];
+  const alone: MixUnit[] = [];
+  const mixOf = (u: MixUnit) => mixes.find((m) => m.includes(u));
+  const count = (mix: MixUnit[]) => mix.reduce((n, u) => n + u.athletes, 0);
+  // The one with the fewest possible opponents chooses first, so that nobody is left over needlessly.
+  const choices = (u: MixUnit) => free.filter((o) => o !== u && unitFit(u, o) !== null).length;
+  for (const solo of [...solos].sort((a, b) => choices(a) - choices(b))) {
+    if (mixOf(solo)) continue;
+    let best: { mix: MixUnit[]; fit: number } | null = null;
+    for (const mix of [...mixes, ...free.filter((u) => u !== solo && !mixOf(u)).map((u) => [u])]) {
+      const fits = mix.map((u) => unitFit(solo, u));
+      if (fits.includes(null) || [solo, ...mix].reduce((n, u) => n + u.classes.length, 0) > MOST_CLASSES) continue;
+      const fit = Math.min(...(fits as number[]));
+      if (!best || fit > best.fit || (fit === best.fit && count(mix) < count(best.mix))) best = { mix, fit };
+    }
+    if (!best) alone.push(solo);
+    else if (mixes.includes(best.mix)) best.mix.push(solo);
+    else mixes.push([solo, ...best.mix]);
+  }
+  // As on the roster, not in the order they were found.
+  const at = new Map(units.map((u, i) => [u.id, i]));
+  const byPlace = (a: MixUnit, b: MixUnit) => at.get(a.id)! - at.get(b.id)!;
+  for (const mix of mixes) mix.sort(byPlace);
+  return { mixes: mixes.sort((a, b) => byPlace(a[0], b[0])), alone: alone.sort(byPlace) };
 }
 
 /**
- * Adds another category into an existing AutoMixProposal (Mix 3+ Kelas).
+ * The best partner for a class: what `suggestMixes` chose for it (that can be two others together),
+ * else the nearest one of the same discipline and gender, also when it differs more than the app
+ * suggests by itself.
  */
-export function addCategoryToProposal(
-  proposal: AutoMixProposal,
-  newCat: FestivalCategoryItemLike
-): AutoMixProposal {
-  // Prevent duplicate addition
-  if (
-    proposal.sourceCategory.id === newCat.id ||
-    proposal.targetCategories.some((c) => c.id === newCat.id)
-  ) {
-    return proposal;
-  }
-
-  const updatedTargets = [...proposal.targetCategories, newCat];
-  const allCats = [proposal.sourceCategory, ...updatedTargets];
-  const newBaganName = suggestMultiCategoryBaganName(allCats);
-  const newCombinedAthletes = allCats.reduce((sum, c) => sum + (c.athlete_count ?? c.atlet_count ?? 0), 0);
-  const meta = recomputeProposalQuality(proposal.sourceCategory, updatedTargets);
-
-  return {
-    ...proposal,
-    targetCategories: updatedTargets,
-    proposedBaganName: newBaganName,
-    combinedAthletes: newCombinedAthletes,
-    quality: meta.quality,
-    reasons: meta.reasons,
-    warnings: meta.warnings,
-  };
+export function nearestFor(unit: MixUnit, units: MixUnit[], suggested: MixUnit[][]): MixUnit[] | null {
+  const mix = suggested.find((m) => m.some((u) => u.id === unit.id));
+  if (mix) return mix.filter((u) => u.id !== unit.id);
+  const same = (u: MixUnit) => new Set([...unit.classes, ...u.classes].map((c) => parseFestivalCategory(c.nama)).map((p) => `${p.discipline} ${p.gender}`)).size === 1;
+  const nearest = byFit(unit, units).find((u) => !u.played && same(u));
+  return nearest ? [nearest] : null;
 }
 
-/**
- * Removes a target category from a proposal and recomputes warnings/quality cleanly.
- */
-export function removeTargetCategoryFromProposal(
-  proposal: AutoMixProposal,
-  targetCatId: number
-): AutoMixProposal {
-  const updatedTargets = proposal.targetCategories.filter((c) => c.id !== targetCatId);
-  const allCats = [proposal.sourceCategory, ...updatedTargets];
-  const newBaganName = suggestMultiCategoryBaganName(allCats);
-  const newCombinedAthletes = allCats.reduce((sum, c) => sum + (c.athlete_count ?? c.atlet_count ?? 0), 0);
-  const meta = recomputeProposalQuality(proposal.sourceCategory, updatedTargets);
-
-  return {
-    ...proposal,
-    targetCategories: updatedTargets,
-    proposedBaganName: newBaganName,
-    combinedAthletes: newCombinedAthletes,
-    quality: meta.quality,
-    reasons: meta.reasons,
-    warnings: meta.warnings,
+/** All others: the ones that fit best on top, then the ones that differ least; played ones last. */
+export function byFit(unit: MixUnit, units: MixUnit[]): MixUnit[] {
+  const a = parseFestivalCategory(unit.classes[0].nama);
+  const far = (u: MixUnit) => {
+    const fit = unitFit(unit, u);
+    if (fit !== null) return -fit;
+    const b = parseFestivalCategory(u.classes[0].nama);
+    return (a.discipline !== b.discipline ? 1000 : 0) + (a.gender !== b.gender ? 100 : 0) + Math.abs(a.ageTier - b.ageTier) * 60 + Math.abs((a.weightVal ?? 0) - (b.weightVal ?? 0));
   };
+  return units
+    .filter((u) => u.id !== unit.id && u.athletes > 0)
+    .map((u, i) => ({ u, i, far: far(u) + (u.played ? 1e6 : 0) }))
+    .sort((x, y) => x.far - y.far || x.i - y.i)
+    .map((x) => x.u);
 }
+
+/** How the host draws a class: groups of at most 4, at most 6 groups on one bracket sheet. */
+export const festivalGroups = (athletes: number) => Math.ceil(athletes / 4);
+export const festivalBagans = (athletes: number) => Math.ceil(festivalGroups(athletes) / 6);
+/** Bouts that are really fought: everyone but the winner of a group loses once. */
+export const festivalBouts = (athletes: number) => athletes - festivalGroups(athletes);
+
+/** Name for these units together. */
+export const mixName = (units: MixUnit[]) => suggestMultiCategoryBaganName(units.flatMap((u) => u.classes.map((c) => c.nama)));

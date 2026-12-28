@@ -67,13 +67,13 @@
 >
   <div class="bg-[#181a20] border border-white/10 rounded-t-2xl sm:rounded-2xl shadow-2xl w-full sm:max-w-3xl max-h-[88vh] flex flex-col">
     <div class="px-4 pt-4 pb-3 border-b border-white/[0.08] flex items-center gap-3">
-      <h3 class="text-sm font-black uppercase tracking-wider text-white font-mono flex-1 truncate">{title}</h3>
+      <h3 class="text-lg font-black text-white flex-1 truncate">{title}</h3>
       {#if onClear && currentId}
-        <button type="button" onclick={onClear} class="h-9 px-3.5 bg-white/[0.04] text-red-300 border border-white/[0.1] font-semibold text-xs rounded-xl">
+        <button type="button" onclick={onClear} class="h-11 px-3.5 bg-white/[0.04] text-red-300 border border-white/[0.1] font-semibold text-[13px] leading-4 rounded-xl">
           Kosongkan
         </button>
       {/if}
-      <button type="button" onclick={onClose} class="p-1.5 text-zinc-400 hover:text-white rounded-lg hover:bg-white/[0.08]" aria-label="Tutup">
+      <button type="button" onclick={onClose} class="w-11 h-11 shrink-0 flex items-center justify-center text-zinc-300 hover:text-white rounded-lg hover:bg-white/[0.08]" aria-label="Tutup">
         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" /></svg>
       </button>
     </div>
@@ -86,13 +86,13 @@
         enterkeyhint="done"
         autocomplete="off"
         autocapitalize="characters"
-        placeholder="Ketik nama lalu Enter…"
+        placeholder="Cari nama wasit"
         class="w-full bg-[#111215] text-base text-white px-3.5 py-3 rounded-xl border border-white/[0.1] focus:border-white outline-none"
       />
       {#if query.trim()}
-        <div class="mt-1.5 text-[11px] font-mono {best ? (best.busy ? 'text-orange-300' : best.conflict ? 'text-amber-300' : 'text-emerald-300') : 'text-zinc-500'}">
+        <div class="mt-1.5 text-[13px] leading-4 {best ? (best.busy ? 'text-orange-300' : best.conflict ? 'text-amber-300' : 'text-emerald-300') : 'text-zinc-400'}">
           {#if best}
-            Enter ↵ {best.wasit.nama_wasit}{best.busy ? ` · ⛔ ${best.busy}` : ""}{best.conflict ? ` · ⚠ ${best.conflict}` : ""}
+            Enter: {best.wasit.nama_wasit}{best.busy ? ` · ${best.busy}` : ""}{best.conflict ? ` · ${best.conflict}` : ""}
           {:else}
             Tidak ada nama yang mirip
           {/if}
@@ -118,10 +118,10 @@
           <RefereeAvatar foto={c.wasit.foto} nama={c.wasit.nama_wasit} size={52} />
           <div class="min-w-0 flex-1">
             <div class="text-sm font-bold text-white truncate">{c.wasit.nama_wasit}</div>
-            <div class="text-[11px] text-zinc-400 truncate">
+            <div class="text-[13px] leading-4 text-zinc-400 truncate">
               {c.wasit.nama_perguruan || "PB / Umum"}{c.wasit.kab_kota ? ` • ${c.wasit.kab_kota}` : ""}
             </div>
-            <div class="mt-1 flex flex-wrap gap-1 text-[10px] font-mono font-bold">
+            <div class="mt-1 flex flex-wrap gap-1 text-[13px] leading-4 font-bold">
               <span class="px-1.5 py-0.5 rounded {c.rank === 0 ? 'bg-emerald-500/15 text-emerald-300' : 'bg-white/[0.06] text-zinc-300'}">
                 {c.label}
               </span>
@@ -129,16 +129,16 @@
                 <span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300">{c.wasit.keterangan}</span>
               {/if}
               {#if c.busy}
-                <span class="px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-200" title={c.busy}>⛔ {c.busy}</span>
+                <span class="px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-200" title={c.busy}><svg class="w-3.5 h-3.5 shrink-0 inline-block align-[-2px]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z" /></svg> {c.busy}</span>
               {/if}
               {#if c.conflict}
-                <span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300" title={c.conflict}>⚠ {c.conflict}</span>
+                <span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300" title={c.conflict}><svg class="w-3.5 h-3.5 shrink-0 inline-block align-[-2px]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z" /></svg> {c.conflict}</span>
               {/if}
             </div>
           </div>
         </button>
       {:else}
-        <div class="col-span-full py-10 text-center text-xs text-zinc-500">Tidak ada wasit yang cocok.</div>
+        <div class="col-span-full py-10 text-center text-[13px] leading-4 text-zinc-400">Tidak ada wasit yang cocok.</div>
       {/each}
     </div>
   </div>

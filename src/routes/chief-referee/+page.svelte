@@ -25,7 +25,9 @@
   } from "$lib/refereeSeats";
   import RefereeSeatCard from "$lib/components/RefereeSeatCard.svelte";
   import RefereePicker from "$lib/components/RefereePicker.svelte";
-  import PortalExitButton from "$lib/components/PortalExitButton.svelte";
+  import BoutCorners from "$lib/components/BoutCorners.svelte";
+  import VenueHeader from "$lib/components/VenueHeader.svelte";
+  import { openEvent } from "$lib/openEvent";
 
   let eventId = $state<number | null>(Number(page.url.searchParams.get("event")) || null);
   let eventName = $state("");
@@ -65,11 +67,11 @@
   async function loadEvent() {
     try {
       const rawList = await apiCall<EventItem[]>("get_events");
-      const list = [...(rawList ?? [])].sort((a, b) => b.id - a.id);
-      if (!eventId && list.length) eventId = list[0].id;
+      const list = rawList ?? [];
+      if (!eventId) eventId = openEvent(list)?.id ?? eventId;
       eventName = list.find((e) => e.id === eventId)?.nama_event ?? "";
     } catch {
-      loadError = "Meja utama belum terhubung, mencoba lagi…";
+      loadError = "Belum tersambung ke laptop utama. Mencoba lagi…";
     }
   }
 
@@ -116,7 +118,7 @@
       httpOk = true;
     } catch (e: any) {
       httpOk = false;
-      loadError = typeof e === "string" ? e : e?.message || "Gagal memuat antrean";
+      loadError = typeof e === "string" ? e : e?.message || "Permintaan tidak bisa dibuka";
     } finally {
       isLoadingQueue = false;
       isInitialLoading = false;
@@ -133,7 +135,7 @@
       panels = rest;
       await load();
     } catch (e: any) {
-      actionError = typeof e === "string" ? e : e?.message || "Gagal menyimpan keputusan";
+      actionError = typeof e === "string" ? e : e?.message || "Keputusan belum tersimpan. Coba lagi.";
       await load();
     } finally {
       busyId = null;
@@ -202,7 +204,7 @@
         const { [id]: _stale, ...rest } = panels;
         panels = rest;
       } else {
-        actionError = typeof e === "string" ? e : e?.message || "Gagal menyimpan revisi";
+        actionError = typeof e === "string" ? e : e?.message || "Perubahan belum tersimpan. Coba lagi.";
       }
       await load();
     } finally {
@@ -298,7 +300,7 @@
 </script>
 
 <svelte:head>
-  <title>Chief Referee</title>
+  <title>Chief referee</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 </svelte:head>
 
@@ -311,64 +313,40 @@
 />
 
 <div class="fixed inset-0 bg-[#0c0e12] text-zinc-100 flex flex-col select-none font-sans overflow-hidden touch-manipulation">
-  <header class="bg-[#14161b] border-b border-white/10 px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 shrink-0 shadow-lg">
-    <div class="flex items-center gap-2 min-w-0">
-      <PortalExitButton title="Keluar dari Chief Referee?" />
-      <span class="px-2.5 py-1 rounded-lg bg-violet-500/20 text-violet-100 font-mono font-black text-xs tracking-wider border border-violet-400/40 shrink-0">CHIEF REFEREE</span>
-      <span class="text-xs text-zinc-400 truncate hidden sm:inline">{eventName}</span>
-    </div>
-    <div class="flex items-center gap-2 shrink-0">
-      <span class="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold border {queue?.pending.length ? 'bg-violet-500/20 text-violet-100 border-violet-400/50' : 'bg-white/[0.06] text-zinc-400 border-white/10'}">
-        {queue?.pending.length ?? 0} MENUNGGU
-      </span>
-      <span class="flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold font-mono border {linkLive ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' : httpOk ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' : 'bg-rose-500/10 text-rose-300 border-rose-500/30'}">
-        <span class="w-1.5 h-1.5 rounded-full {linkLive ? 'bg-emerald-400 animate-pulse' : httpOk ? 'bg-amber-300 animate-pulse' : 'bg-rose-400'}"></span>
-        <span class="hidden sm:inline">{linkLive ? "ONLINE" : httpOk ? "ONLINE · HTTP" : typeof navigator !== "undefined" && navigator.onLine === false ? "OFFLINE" : "MENYAMBUNG"}</span>
-      </span>
-      <button
-        type="button"
-        onclick={unlockAudio}
-        title={audioUnlocked ? "Notifikasi suara aktif (ketuk untuk tes bunyi)" : "Aktifkan bunyi notifikasi permintaan masuk"}
-        class="h-8 px-2.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 transition cursor-pointer {audioUnlocked
-          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-          : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/10 text-zinc-300'}"
-      >
-        <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
-        </svg>
-        <span class="hidden md:inline">{audioUnlocked ? "Suara Aktif" : "Aktifkan Suara"}</span>
-      </button>
-      <button
-        type="button"
-        onclick={() => load(true)}
-        title="Segarkan antrean"
-        aria-label="Segarkan antrean"
-        class="p-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-zinc-400 hover:text-white border border-white/10 transition cursor-pointer"
-      >
-        <svg class="w-4 h-4 {isRefreshing ? 'animate-spin text-violet-300' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-        </svg>
-      </button>
-    </div>
-  </header>
+  <VenueHeader role="Chief referee" status={linkLive ? "live" : httpOk ? "backup" : typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : "connecting"} match={eventName}
+    onRefresh={() => load(true)} refreshing={isRefreshing}>
+    <button
+      type="button"
+      onclick={unlockAudio}
+      aria-label={audioUnlocked ? "Coba bunyinya" : "Nyalakan bunyi"}
+      title={audioUnlocked ? "Coba bunyinya" : "Nyalakan bunyi saat ada permintaan"}
+      class="h-11 min-w-11 px-3 shrink-0 rounded-xl border text-sm font-bold flex items-center justify-center gap-2 active:scale-95 transition cursor-pointer {audioUnlocked
+        ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-300'
+        : 'bg-amber-500/15 border-amber-500/40 text-amber-200'}"
+    >
+      <svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z{audioUnlocked ? 'M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728' : 'M17 9l4 6m0-6l-4 6'}" />
+      </svg>
+      <span class="hidden sm:inline">{audioUnlocked ? "Bunyi menyala" : "Nyalakan bunyi"}</span>
+    </button>
+  </VenueHeader>
 
   <main class="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-3">
     {#if loadError}
-      <div class="rounded-xl px-3 py-2 text-xs font-semibold bg-amber-500/10 border border-amber-500/30 text-amber-200">{loadError}</div>
+      <div class="rounded-xl px-3 py-2 text-[13px] leading-4 font-semibold bg-amber-500/10 border border-amber-500/30 text-amber-200">{loadError}</div>
     {/if}
     {#if actionError}
-      <div class="rounded-xl px-3 py-2 text-xs font-semibold bg-red-500/10 border border-red-500/30 text-red-200">{actionError}</div>
+      <div class="rounded-xl px-3 py-2 text-[13px] leading-4 font-semibold bg-red-500/10 border border-red-500/30 text-red-200">{actionError}</div>
     {/if}
 
     {#if isInitialLoading && !queue}
       <div class="rounded-2xl border border-white/[0.08] bg-[#13151b] py-14 flex flex-col items-center justify-center gap-3 text-center">
         <span class="w-6 h-6 rounded-full border-2 border-violet-400/30 border-t-violet-400 animate-spin"></span>
-        <div class="text-xs font-mono text-zinc-400">Memuat antrean persetujuan Chief Referee…</div>
+        <div class="text-[13px] leading-4 text-zinc-400">Membuka permintaan…</div>
       </div>
     {:else if queue && queue.pending.length === 0}
       <div class="rounded-2xl border border-white/[0.08] bg-[#13151b] py-14 text-center">
-        <div class="text-sm font-bold text-white">Tidak ada permintaan</div>
-        <div class="text-xs text-zinc-500 mt-1">Permintaan muncul saat operator membuka partai yang wasitnya sudah ditetapkan.</div>
+        <div class="text-lg font-black text-white">Tidak ada permintaan</div>
       </div>
     {/if}
 
@@ -377,15 +355,15 @@
       <section class="rounded-2xl border-2 border-violet-400/40 bg-[#14161d] shadow-xl">
         <div class="px-3 py-2.5 border-b border-white/[0.08] flex items-center justify-between flex-wrap gap-2">
           <div class="flex items-center gap-2 flex-wrap min-w-0">
-            <span class="px-2.5 py-1 rounded-lg bg-white text-black font-mono font-black text-sm">TATAMI {item.tatami_number ?? "-"}</span>
+            <span class="px-2.5 py-1 rounded-lg bg-white text-black font-black text-sm">Tatami {item.tatami_number ?? "-"}</span>
             <span class="text-sm font-black text-white uppercase">{item.category ?? ""}</span>
-            {#if p}<span class="text-xs font-mono text-zinc-400">Partai #{p.urutan ?? "-"} • {roundLabel(p)}</span>{/if}
+            {#if p}<span class="text-[13px] leading-4 text-zinc-400">Partai {p.urutan ?? "-"} · {roundLabel(p)}</span>{/if}
           </div>
-          <span class="text-[11px] font-mono text-violet-200">Menunggu sejak {timeOf(item.status_at)}</span>
+          <span class="text-[13px] leading-4 text-violet-200">Sejak {timeOf(item.status_at)}</span>
         </div>
 
         {#if !p}
-          <div class="p-4 text-xs font-mono text-zinc-500">Memuat wasit & juri…</div>
+          <div class="p-4 text-[13px] leading-4 text-zinc-400">Membuka wasit dan juri…</div>
         {:else}
           {@const judges = boutJudgeCount(p, null)}
           {@const seats = boutSeats(p.category, judges)}
@@ -394,15 +372,10 @@
           {@const conflicts = seats.filter((s) => shownSeats[s.key] && (conflictReason(shownSeats[s.key]!, p) || busyFor(p, shownSeats[s.key]!.wasit_id))).length}
           {@const empty = seats.filter((s) => !shownSeats[s.key]).length}
           <div class="p-3 flex flex-col gap-3">
-            <div class="flex items-center flex-wrap gap-x-2 gap-y-1 text-[13px]">
-              <span class="px-2 py-0.5 rounded bg-sky-600 text-white font-mono font-black text-[11px]">AO</span>
-              <span class="font-bold text-white">{p.ao_nama ?? "-"}</span>
-              <span class="text-xs text-zinc-400">({[p.ao_perguruan, p.ao_utusan].filter(Boolean).join(" • ") || "-"})</span>
-              <span class="px-1.5 py-0.5 rounded bg-white/10 text-white font-mono font-black text-[10px] mx-1">VS</span>
-              <span class="font-bold text-white">{p.aka_nama ?? "-"}</span>
-              <span class="text-xs text-zinc-400">({[p.aka_perguruan, p.aka_utusan].filter(Boolean).join(" • ") || "-"})</span>
-              <span class="px-2 py-0.5 rounded bg-red-600 text-white font-mono font-black text-[11px]">AKA</span>
-            </div>
+            <BoutCorners
+              ao={{ name: p.ao_nama ?? "-", club: [p.ao_perguruan, p.ao_utusan].filter(Boolean).join(" • ") }}
+              aka={{ name: p.aka_nama ?? "-", club: [p.aka_perguruan, p.aka_utusan].filter(Boolean).join(" • ") }}
+            />
 
             <div class="grid gap-2" style="grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));">
               {#each seats as seat (seat.key)}
@@ -420,7 +393,7 @@
                       onRelease={() => setReviseSeat(seat.key, null)}
                     />
                     {#if reviseChanged.includes(seat.key)}
-                      <span class="absolute -top-2 left-2 px-1.5 py-0.5 rounded bg-violet-500 text-white text-[9px] font-black">DIUBAH</span>
+                      <span class="absolute -top-2 left-2 px-1.5 py-0.5 rounded bg-violet-500 text-white text-[13px] leading-4 font-black">Diubah</span>
                     {/if}
                   </div>
                 {:else}
@@ -432,15 +405,15 @@
               <input
                 type="text"
                 bind:value={reviseNote}
-                placeholder="Catatan revisi untuk Tatami Manager (opsional)"
+                placeholder="Catatan untuk tatami manager (boleh kosong)"
                 class="w-full bg-[#111215] text-sm text-white px-3 py-2 rounded-xl border border-violet-400/40 focus:border-white outline-none"
               />
             {/if}
 
             <div class="flex items-center justify-between flex-wrap gap-2">
-              <div class="flex items-center gap-2 text-[11px] font-mono font-bold">
+              <div class="flex items-center gap-2 text-[13px] leading-4 font-bold">
                 <span class="text-zinc-400">{judges} juri</span>
-                {#if conflicts}<span class="px-2 py-0.5 rounded bg-yellow-500/15 text-yellow-200 border border-yellow-400/50">⚠ {conflicts} bentrok</span>{/if}
+                {#if conflicts}<span class="px-2 py-0.5 rounded bg-yellow-500/15 text-yellow-200 border border-yellow-400/50"><svg class="w-4 h-4 shrink-0 inline-block align-[-3px]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z" /></svg> {conflicts} bentrok</span>{/if}
                 {#if empty}<span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-500/40">{empty} kursi kosong</span>{/if}
               </div>
               {#if revising}
@@ -461,9 +434,9 @@
                     disabled={busyId === item.match_id || reviseChanged.length === 0 || seats.every((s) => !reviseSeats[s.key])}
                     onclick={saveRevision}
                     class="h-12 px-6 rounded-xl bg-violet-500 hover:bg-violet-400 text-white font-black text-sm shadow-lg transition disabled:opacity-40"
-                    title={reviseChanged.length === 0 ? "Belum ada kursi yang diubah" : ""}
+                    title={reviseChanged.length === 0 ? "Belum ada yang diubah" : ""}
                   >
-                    {busyId === item.match_id ? "Menyimpan…" : `Simpan revisi & setujui${reviseChanged.length ? ` (${reviseChanged.length})` : ""}`}
+                    {busyId === item.match_id ? "Menyimpan…" : `Simpan dan terima${reviseChanged.length ? ` (${reviseChanged.length})` : ""}`}
                   </button>
                 </div>
               {:else}
@@ -474,7 +447,7 @@
                   onclick={() => startRevise(item.match_id)}
                   class="h-12 px-5 rounded-xl border-2 border-violet-400/60 bg-violet-500/10 text-violet-100 font-black text-sm hover:bg-violet-500 hover:text-white transition disabled:opacity-40"
                 >
-                  Revisi
+                  Ubah
                 </button>
                 <button
                   type="button"
@@ -502,17 +475,17 @@
 
     {#if queue?.recent.length}
       <section class="rounded-2xl border border-white/[0.08] bg-[#13151b]">
-        <div class="px-3 py-2 border-b border-white/[0.08] text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-400">Riwayat keputusan</div>
+        <div class="px-3 py-2 border-b border-white/[0.08] text-[13px] leading-4 font-bold text-zinc-400">Riwayat keputusan</div>
         <div class="divide-y divide-white/[0.05]">
           {#each queue.recent as r (r.id)}
-            <div class="px-3 py-2 flex items-center gap-3 text-xs">
-              <span class="font-mono text-zinc-500 shrink-0">{timeOf(r.at)}</span>
-              <span class="px-1.5 py-0.5 rounded text-[10px] font-black border shrink-0 {r.action === 'approve' ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40' : r.action === 'revise' ? 'bg-violet-500/20 text-violet-200 border-violet-400/50' : 'bg-red-500/15 text-red-300 border-red-500/40'}">
-                {r.action === "approve" ? "DITERIMA" : r.action === "revise" ? "DIREVISI" : "DITOLAK"}
+            <div class="px-3 py-2.5 flex items-center flex-wrap sm:flex-nowrap gap-x-3 gap-y-1 text-[13px] leading-4">
+              <span class="text-zinc-400 shrink-0">{timeOf(r.at)}</span>
+              <span class="px-1.5 py-0.5 rounded text-[13px] leading-4 font-black border shrink-0 {r.action === 'approve' ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40' : r.action === 'revise' ? 'bg-violet-500/20 text-violet-200 border-violet-400/50' : 'bg-red-500/15 text-red-300 border-red-500/40'}">
+                {r.action === "approve" ? "Diterima" : r.action === "revise" ? "Diubah" : "Ditolak"}
               </span>
-              <span class="font-mono text-zinc-300 shrink-0">T{r.tatami_number ?? "-"}</span>
-              <span class="min-w-0 flex-1 truncate text-zinc-200">
-                {r.category ?? ""} · Partai #{r.urutan ?? "-"} · AO {r.ao_nama ?? "-"} vs AKA {r.aka_nama ?? "-"}
+              <span class="text-zinc-300 shrink-0">Tatami {r.tatami_number ?? "-"}</span>
+              <span class="min-w-0 w-full sm:w-auto sm:flex-1 truncate text-zinc-200">
+                {r.category ?? ""} · Partai {r.urutan ?? "-"} · AO {r.ao_nama ?? "-"} vs AKA {r.aka_nama ?? "-"}
               </span>
               {#if r.note}<span class="text-zinc-400 truncate max-w-[40%]">{r.note}</span>{/if}
             </div>
@@ -525,7 +498,7 @@
   {#if pickSeat && reviseFor && panels[reviseFor]}
     {@const p = panels[reviseFor]}
     <RefereePicker
-      title={`Revisi · Partai #${p.urutan ?? ""} · ${pickSeat.label}`}
+      title={`Partai ${p.urutan ?? ""} · ${pickSeat.label}`}
       {wasits}
       tatamiId={p.tatami_id}
       panel={p}
@@ -549,9 +522,9 @@
   {#if rejectFor}
     <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs" role="presentation" onclick={() => (rejectFor = null)}>
       <!-- svelte-ignore a11y_click_events_have_key_events -->
-      <div class="w-full max-w-md bg-[#181a20] border border-white/10 rounded-2xl shadow-2xl" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => e.stopPropagation()}>
+      <div class="w-full max-w-md bg-[#181a20] border border-white/10 rounded-2xl shadow-2xl" role="dialog" aria-modal="true" aria-label="Alasan menolak" tabindex="-1" onclick={(e) => e.stopPropagation()}>
         <div class="px-5 py-4 bg-[#111215] border-b border-white/[0.08] rounded-t-2xl">
-          <h3 class="text-sm font-bold text-white tracking-tight">Tolak Partai</h3>
+          <h3 class="text-lg font-black text-white">Kenapa ditolak?</h3>
         </div>
         <div class="p-5 flex flex-col gap-3">
           <div class="flex flex-wrap gap-2">
@@ -560,7 +533,7 @@
               <button
                 type="button"
                 onclick={() => (rejectChips = on ? rejectChips.filter((x) => x !== r) : [...rejectChips, r])}
-                class="px-3 py-2 rounded-lg text-xs font-semibold border transition {on ? 'bg-red-600 text-white border-red-500' : 'bg-white/[0.04] text-zinc-300 border-white/10 hover:text-white'}"
+                class="px-3 h-11 rounded-lg text-[13px] leading-4 font-semibold border transition {on ? 'bg-red-600 text-white border-red-500' : 'bg-white/[0.04] text-zinc-300 border-white/10 hover:text-white'}"
               >
                 {r}
               </button>
@@ -569,22 +542,19 @@
           <textarea
             bind:value={rejectText}
             rows="3"
-            placeholder="Catatan alasan penolakan (wajib jika belum memilih alasan di atas)"
+            placeholder="Atau tulis alasannya"
             class="w-full bg-[#111215] text-sm text-white px-3 py-2 rounded-xl border border-white/[0.1] focus:border-white outline-none resize-none select-text"
           ></textarea>
-          {#if !canConfirmReject}
-            <p class="text-[11px] text-amber-300">Pilih minimal satu alasan atau tulis catatan agar Tatami Manager tahu bagian yang perlu diperbaiki.</p>
-          {/if}
         </div>
         <div class="px-5 py-3.5 bg-[#111215] border-t border-white/[0.08] rounded-b-2xl flex justify-end gap-2">
-          <button type="button" onclick={() => (rejectFor = null)} class="h-10 px-4 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl">Batal</button>
+          <button type="button" onclick={() => (rejectFor = null)} class="h-11 px-4 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-[13px] leading-4 rounded-xl">Batal</button>
           <button
             type="button"
             disabled={!canConfirmReject}
             onclick={confirmReject}
-            class="h-10 px-5 bg-red-600 hover:bg-red-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-xs rounded-xl shadow-md"
+            class="h-11 px-5 bg-red-600 hover:bg-red-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-[13px] leading-4 rounded-xl shadow-md"
           >
-            Tolak Partai
+            Tolak
           </button>
         </div>
       </div>

@@ -78,37 +78,37 @@
   }
 </script>
 
-<div class="w-full bg-[#111216] border border-white/10 rounded-xl p-2.5 flex flex-col gap-2 text-xs font-mono">
+<div class="w-full bg-[#111216] border border-white/10 rounded-xl p-2.5 flex flex-col gap-2 text-[13px] leading-4">
   <div class="flex items-center gap-2">
-    <span class="font-bold uppercase tracking-wider text-zinc-300">Monitor Juri</span>
+    <span class="font-bold uppercase tracking-wider text-zinc-300">Stick juri</span>
     {#if checkMode}
-      <span class="px-1.5 py-0.5 rounded bg-amber-500 text-black font-black text-[10px]">UJI STICK</span>
+      <span class="px-1.5 py-0.5 rounded bg-amber-500 text-black font-black text-[13px] leading-4">Uji stick</span>
     {:else if hantei}
-      <span class="px-1.5 py-0.5 rounded bg-rose-600 text-white font-black text-[10px]">HANTEI</span>
+      <span class="px-1.5 py-0.5 rounded bg-rose-600 text-white font-black text-[13px] leading-4">Hantei</span>
     {:else if !timerRunning}
-      <span class="px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-400 font-bold text-[10px]" title="Banner poin hanya muncul saat timer berjalan; riwayat tetap tersimpan">YAME</span>
+      <span class="px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-400 font-bold text-[13px] leading-4" title="Banner poin hanya muncul saat timer berjalan; riwayat tetap tersimpan">Yame</span>
     {/if}
     <div class="ml-auto flex items-center gap-1">
       {#if !readOnly}
       <button
         type="button"
         onclick={onToggleCheck}
-        class="h-7 px-2 rounded-md border font-bold transition {checkMode ? 'bg-amber-500 border-amber-400 text-black' : 'bg-[#1e2029] border-white/10 text-zinc-300 hover:text-white'}"
+        class="h-9 px-2 rounded-md border font-bold transition {checkMode ? 'bg-amber-500 border-amber-400 text-black' : 'bg-[#1e2029] border-white/10 text-zinc-300 hover:text-white'}"
         title="Uji 24 tombol stick juri (tampil juga di TV, semua klik tersimpan di Riwayat)"
       >
-        Uji Stick
+        Uji stick
       </button>
       {/if}
       {#if !historyAlwaysOpen}
         <button
           type="button"
           onclick={() => (onOpenHistory ? onOpenHistory() : (showHistoryToggle = !showHistoryToggle))}
-          class="h-7 px-2 rounded-md border font-bold transition flex items-center gap-1 {showHistory ? 'bg-white/[0.08] border-white/20 text-white' : 'bg-[#1e2029] border-white/10 text-zinc-300 hover:text-white'}"
+          class="h-9 px-2 rounded-md border font-bold transition flex items-center gap-1 {showHistory ? 'bg-white/[0.08] border-white/20 text-white' : 'bg-[#1e2029] border-white/10 text-zinc-300 hover:text-white'}"
           title="Riwayat semua input stick juri (tersimpan otomatis, termasuk 1 juri & uji stick)"
         >
           <span>Riwayat</span>
           {#if history.length > 0}
-            <span class="px-1 py-0 rounded bg-white/10 text-[9px] font-black tabular-nums">{history.length}</span>
+            <span class="px-1 py-0 rounded bg-white/10 text-[13px] leading-4 font-black tabular-nums">{history.length}</span>
           {/if}
         </button>
       {/if}
@@ -117,7 +117,7 @@
 
   {#if checkMode}
     <!-- 4 judges × (AKA 1 2 3 / AO 1 2 3): lit once each button has been pressed -->
-    <div class="flex items-center justify-between text-[11px] text-zinc-400">
+    <div class="flex items-center justify-between text-[13px] leading-4 text-zinc-400">
       <span>Tekan setiap tombol stick sekali</span>
       <span class="font-black text-white">{tested.length} / 24</span>
     </div>
@@ -126,16 +126,16 @@
       {#each JUDGE_KEYS as keys, j}
         {@const done = keys.filter((k) => tested.includes(k)).length}
         <div class="rounded-lg border p-1 {done === 6 ? 'border-emerald-500/60 bg-emerald-500/5' : 'border-white/10'}">
-          <div class="flex items-center justify-between mb-1 px-0.5 text-[9px] font-bold">
+          <div class="flex items-center justify-between mb-1 px-0.5 text-[13px] leading-4 font-bold">
             <span class="text-zinc-300">J{j + 1}</span>
-            <span class={done === 6 ? "text-emerald-400" : "text-zinc-500"}>{done}/6</span>
+            <span class={done === 6 ? "text-emerald-400" : "text-zinc-400"}>{done}/6</span>
           </div>
           <div class="grid grid-cols-3 gap-0.5">
             {#each keys as k}
               {@const info = KEY_MAP[k]}
               {@const hit = tested.includes(k)}
               <div
-                class="h-5 rounded flex items-center justify-center text-[10px] font-black border transition
+                class="h-5 rounded flex items-center justify-center text-[13px] leading-4 font-black border transition
                   {hit ? (info.side === 'aka' ? 'bg-red-600 border-red-400 text-white' : 'bg-blue-600 border-blue-400 text-white') : info.side === 'aka' ? 'bg-red-950/40 border-red-500/20 text-red-300/50' : 'bg-blue-950/40 border-blue-500/20 text-blue-300/50'}
                   {lastKey === k ? 'ring-2 ring-amber-400' : ''}"
                 title="{info.side === 'aka' ? 'AKA' : 'AO'} {info.level} (tombol '{k}')"
@@ -151,9 +151,9 @@
       <button
         type="button"
         onclick={onResetCheck}
-        class="self-end h-7 px-2.5 rounded-md bg-[#1e2029] hover:bg-[#2b2d31] border border-white/10 text-zinc-300 font-bold"
+        class="self-end h-9 px-2.5 rounded-md bg-[#1e2029] hover:bg-[#2b2d31] border border-white/10 text-zinc-300 font-bold"
       >
-        Ulangi Uji
+        Ulangi
       </button>
     {/if}
   {:else}
@@ -163,24 +163,24 @@
           class="rounded-lg border px-1 py-1.5 text-center transition
             {v ? (v.side === 'aka' ? 'bg-red-600/20 border-red-500' : 'bg-blue-600/20 border-blue-500') : 'bg-[#1e2029] border-white/5'}"
         >
-          <div class="text-[9px] font-bold text-zinc-500">JURI {j + 1}</div>
-          <div class="text-[11px] font-black truncate {v ? 'text-white' : 'text-zinc-600'}">{voteLabel(v)}</div>
+          <div class="text-[13px] leading-4 font-bold text-zinc-400">Juri {j + 1}</div>
+          <div class="text-[13px] leading-4 font-black truncate {v ? 'text-white' : 'text-zinc-400'}">{voteLabel(v)}</div>
         </div>
       {/each}
     </div>
 
-    <div class="h-8 rounded-lg border flex items-center justify-center font-black text-[12px] {toneClass[resultText?.tone ?? 'none']}">
-      {resultText ? resultText.text : "Menunggu sinyal juri…"}
+    <div class="h-8 rounded-lg border flex items-center justify-center font-black text-[13px] leading-4 {toneClass[resultText?.tone ?? 'none']}">
+      {resultText ? resultText.text : "Belum ada sinyal"}
     </div>
   {/if}
 
   {#if showHistory}
     <div class="{historyAlwaysOpen ? 'flex-1 min-h-0' : 'max-h-48'} overflow-y-auto rounded-lg border border-white/10">
       {#if history.length === 0}
-        <div class="py-2 text-center text-zinc-500 text-[11px]">Belum ada sinyal tersimpan</div>
+        <div class="py-2 text-center text-zinc-400 text-[13px] leading-4">Riwayat masih kosong</div>
       {:else}
-        <table class="w-full text-[10px]">
-          <thead class="sticky top-0 bg-[#181a20] text-zinc-500 z-10">
+        <table class="w-full text-[13px] leading-4">
+          <thead class="sticky top-0 bg-[#181a20] text-zinc-400 z-10">
             <tr><th class="py-1 px-1">Waktu</th><th>J1</th><th>J2</th><th>J3</th><th>J4</th><th class="px-1">Hasil</th></tr>
           </thead>
           <tbody>
@@ -190,11 +190,11 @@
                 <td class="py-1 px-1 text-zinc-300 whitespace-nowrap" title={row.wallTime ? `Jam ${row.wallTime}` : ""}>
                   <div>{row.time}</div>
                   {#if badge}
-                    <span class="inline-block px-1 py-0 rounded border text-[8px] font-black leading-tight {badge.cls}">{badge.text}</span>
+                    <span class="inline-block px-1 py-0 rounded border text-[13px] font-black leading-tight {badge.cls}">{badge.text}</span>
                   {/if}
                 </td>
                 {#each row.votes as v}
-                  <td class={v ? (v.side === "aka" ? "text-red-300 font-bold" : "text-blue-300 font-bold") : "text-zinc-600"}>{voteLabel(v, !!row.isHantei)}</td>
+                  <td class={v ? (v.side === "aka" ? "text-red-300 font-bold" : "text-blue-300 font-bold") : "text-zinc-400"}>{voteLabel(v, !!row.isHantei)}</td>
                 {/each}
                 <td class="px-1 font-black {row.tone === 'aka' ? 'text-red-300' : row.tone === 'ao' ? 'text-blue-300' : row.tone === 'seri' ? 'text-amber-300' : 'text-zinc-400'}">{row.result}</td>
               </tr>

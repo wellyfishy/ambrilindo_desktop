@@ -47,6 +47,8 @@ export interface EventItem {
   nama_event: string | null;
   kode_event: string | null;
   is_live_sync_enabled: boolean;
+  /** Open on the main laptop; only filled for other devices (see `openEvent.ts`). */
+  is_open?: boolean;
 }
 
 /** Size and progress of an event, shown on the landing page before it is opened. */
@@ -628,6 +630,8 @@ export interface TimetableCategoryOption {
   roster_class?: import("./roster_scheduler").RawClassInput;
   /** Festival classes played together as this one, itself first. */
   merged_names?: string[];
+  /** Name of the merge as the festival roster shows it. */
+  merged_title?: string;
 }
 
 export interface TatamiLiveStatus {
@@ -801,6 +805,8 @@ export interface FestivalRosterData {
   total_matches: number;
   total_clashes: number;
   kop_surat?: KopSurat | null;
+  /** The categories of each tatami are in the order somebody chose, not by kata/kumite and age. */
+  manual_order?: boolean;
 }
 
 export interface FestivalMixGroup {
@@ -814,6 +820,8 @@ export interface FestivalRosterState {
   athlete_pairings: Record<string, number[]>;
   mix_groups?: FestivalMixGroup[];
   format?: FestivalFormat | null;
+  /** true: keep `tatami_assignments` in this order. Left out: as it was. */
+  manual_order?: boolean;
 }
 
 export type FestivalFormat = "roster" | "bagan";

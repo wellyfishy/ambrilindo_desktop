@@ -59,10 +59,16 @@ export async function watchLicense(): Promise<void> {
   });
 }
 
-export function hasModule(module: LicenseModule, status: LicenseStatus | null = license.status): boolean {
-  if (!status || status.state !== "active") return false;
-  if (status.expiresAt && Date.now() / 1000 > status.expiresAt) return false;
-  return status.modules.includes(module);
+/** Kata and Kumite stay open this long after the licence ran out, so a running event can finish
+ *  (OFFLINE_GRACE_SECS in license.rs, which checks the same thing). */
+export const GRACE_SECS = 48 * 3600;
+
+export function hasModule(module: LicenseModule, status: LicenseStatus | null = license.status, now = Date.now() / 1000): boolean {
+  if (!status || (status.state !== "active" && status.state !== "expired")) return false;
+  if (!status.modules.includes(module)) return false;
+  if (status.state === "active" && (!status.expiresAt || now <= status.expiresAt)) return true;
+  // Ran out. The main laptop decides that, this laptop's clock may still be a few minutes behind.
+  return module !== "drawing" && !!status.expiresAt && now <= status.expiresAt + GRACE_SECS;
 }
 
 /** Kata or Kumite, by a bracket's tipe_tanding / name (mirrors license::discipline_of in Rust). */

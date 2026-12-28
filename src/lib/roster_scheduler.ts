@@ -40,7 +40,7 @@ export interface RawClassInput {
   ageGroup: AgeGroup;
   /** null: the name does not say, or both. Such a class counts as both for the rest rules. */
   gender: Gender | null;
-  /** Light to heavy: 55 for -55 kg, 1084 for +84 kg. */
+  /** The heavier the higher: 55 for -55 kg, 1084 for +84 kg. */
   weightOrder?: number;
   /** Athletes, or teams of a team event. */
   entryCount: number;
@@ -218,6 +218,16 @@ export function phaseRank(c: Pick<RawClassInput, "category" | "discipline" | "is
 }
 
 export const ageRank = (c: Pick<RawClassInput, "ageGroup">) => AGE_GROUPS.indexOf(c.ageGroup) + 1;
+
+/**
+ * The order in which a tatami plays its classes, the way organisers write a roster: festival, kata,
+ * beregu, kumite, beregu; in each the young ones first, putra before putri, and heavy to light
+ * (+84, -84, -75, ...). This is a rule, not a wish: the planner only chooses the tatami.
+ */
+export function compareClasses(a: RawClassInput, b: RawClassInput): number {
+  const gender = (c: RawClassInput) => (c.gender === "PUTRA" ? 0 : c.gender === "PUTRI" ? 1 : 2);
+  return phaseRank(a) - phaseRank(b) || ageRank(a) - ageRank(b) || gender(a) - gender(b) || (b.weightOrder ?? 0) - (a.weightOrder ?? 0) || a.id - b.id;
+}
 
 type Cohort = Pick<RawClassInput, "category" | "discipline" | "isTeam" | "ageGroup" | "gender">;
 
@@ -428,6 +438,9 @@ export function homeGenders(classes: Pick<Timed, "gender" | "durationMinutes">[]
 }
 
 const POLISH_ROUNDS = 50;
+const SHAKES = 6;
+/** While the tatamis finish too far apart. */
+const MAX_SHAKES = 40;
 /**
  * Points per minute that a tatami would stand idle. The first is the one of the specification; it is
  * so low that a tatami rather waits for the next kata than starts kumite, which made the demo event
@@ -436,6 +449,8 @@ const POLISH_ROUNDS = 50;
 const WAIT_WEIGHTS = [40, 150, 500];
 /** Points per idle minute while polishing: a low one finds an even finish, a high one short waits. */
 const IDLE_WEIGHTS = [2, 1, 2];
+/** Points per run of one age group and gender on a tatami: its weights rather follow each other. */
+const GROUP_WEIGHT = 8;
 
 function planDay(classes: Timed[], day: DayConfig, config: EventScheduleConfig, begin?: DayStart) {
   const K = day.tatamiCount;
@@ -468,6 +483,9 @@ function planDay(classes: Timed[], day: DayConfig, config: EventScheduleConfig, 
   const together = (p: Play) => apart.reduce((n, [i, j]) => n + Math.max(0, Math.min(p.end[i], p.end[j]) - Math.max(p.start[i], p.start[j])), 0);
 
   const fits = (start: number, minutes: number, b: BreakWindow) => start < b.startMin && start + minutes <= b.startMin + b.overflowToleranceMin;
+
+  const place = classes.map((c) => classes.reduce((n, other) => n + (compareClasses(other, c) < 0 ? 1 : 0), 0));
+  const inOrder = (seq: number[]) => [...seq].sort((a, b) => place[a] - place[b]);
 
   /** Times of fixed sequences; null when they wait for each other. */
   const play = (seqs: number[][]): Play | null => {
@@ -558,36 +576,34 @@ function planDay(classes: Timed[], day: DayConfig, config: EventScheduleConfig, 
         Math.max(0, earliest.get(i)! - clock[t]) * waitWeight +
         affinity(classes[i].gender) +
         (age[i] === lastAge[t] ? 120 : 0) +
-        dur[i] * 2 -
-        weight[i] * 0.5;
+        dur[i] * 2 +
+        weight[i] * 0.01;
       const best = candidates.reduce((a, b) => (score(b) > score(a) ? b : a));
       clock[t] = end[best] = Math.max(clock[t], earliest.get(best)!) + dur[best];
       lastAge[t] = age[best];
       seqs[t].push(best);
       todo.delete(best);
     }
-    return seqs;
+    return seqs.map(inOrder);
   };
 
-  // 4.3 Polish
+  // 4.3 Polish: only which tatami plays what. Sorted sequences never wait for each other in a circle.
   const cost = (seqs: number[][], p: Play, idleWeight = 2) => {
     const last = Math.max(...p.ends);
     const spread = last - Math.min(...p.ends);
-    let mess = 0;
     let away = 0;
+    let groups = 0;
     seqs.forEach((seq, t) =>
       seq.forEach((i, k) => {
         if (home[t] && classes[i].gender && classes[i].gender !== home[t]) away += dur[i];
-        // small children after older ones, or kumite before kata
         const p = seq[k - 1];
-        if (k > 0 && phase[p] > phase[i]) mess += 2;
-        else if (k > 0 && phase[p] === phase[i] && age[p] > age[i]) mess += 1 + 0.5 * (age[p] - age[i]);
+        if (k === 0 || phase[p] !== phase[i] || age[p] !== age[i] || classes[p].gender !== classes[i].gender) groups++;
       }),
     );
-    return 100 * together(p) + 50 * Math.max(0, spread - config.maxMakespanSpreadMin) + 4 * last + idleWeight * (p.idle + p.beforeBreak) + 0.15 * away + 40 * mess;
+    return 100 * together(p) + 50 * Math.max(0, spread - config.maxMakespanSpreadMin) + 4 * last + idleWeight * (p.idle + p.beforeBreak) + 0.15 * away + GROUP_WEIGHT * groups;
   };
-  const polish = (waitWeight: number, idleWeight: number) => {
-    let seqs = construct(waitWeight);
+  const polish = (from: number[][], idleWeight: number) => {
+    let seqs = from;
     let now = play(seqs)!;
     let value = cost(seqs, now, idleWeight);
     for (let round = 0; round < POLISH_ROUNDS; round++) {
@@ -603,21 +619,18 @@ function planDay(classes: Timed[], day: DayConfig, config: EventScheduleConfig, 
           const i = seqs[a][k];
           const without = [...seqs[a].slice(0, k), ...seqs[a].slice(k + 1)];
           for (let b = 0; b < K; b++) {
-            // to another place, on this tatami or another one
-            const target = b === a ? without : seqs[b];
-            for (let at = 0; at <= target.length; at++) {
-              if (b === a && at === k) continue;
-              const next = [...seqs];
-              next[a] = without;
-              next[b] = [...target.slice(0, at), i, ...target.slice(at)];
-              consider(next);
-            }
-            // or change places with a class of another tatami
+            if (b === a) continue;
+            // to another tatami
+            const next = [...seqs];
+            next[a] = without;
+            next[b] = inOrder([...seqs[b], i]);
+            consider(next);
+            // or change places with a class there
             if (b > a)
               for (let j = 0; j < seqs[b].length; j++) {
                 const next = [...seqs];
-                next[a] = seqs[a].with(k, seqs[b][j]);
-                next[b] = seqs[b].with(j, i);
+                next[a] = inOrder([...without, seqs[b][j]]);
+                next[b] = inOrder(seqs[b].with(j, i));
                 consider(next);
               }
           }
@@ -627,26 +640,23 @@ function planDay(classes: Timed[], day: DayConfig, config: EventScheduleConfig, 
     }
     return { seqs, now, value: cost(seqs, now) };
   };
-  const plans = WAIT_WEIGHTS.map((w, i) => polish(w, IDLE_WEIGHTS[i]));
-  let { seqs, now } = plans.reduce((a, b) => (b.value < a.value ? b : a));
-
-  // Classes of one phase, age group and gender next to each other: light to heavy.
-  for (let t = 0; t < K; t++)
-    for (let pass = 0; pass < seqs[t].length; pass++) {
-      let swapped = false;
-      for (let k = 1; k < seqs[t].length; k++) {
-        const [a, b] = [seqs[t][k - 1], seqs[t][k]];
-        if (phase[a] !== phase[b] || age[a] !== age[b] || classes[a].gender !== classes[b].gender || weight[a] <= weight[b]) continue;
-        const next = seqs.map((s, u) => (u === t ? [...s.slice(0, k - 1), b, a, ...s.slice(k + 1)] : s));
-        const p = play(next);
-        if (!p || Math.max(...p.ends) > Math.max(...now.ends) || Math.min(...p.ends) < Math.min(...now.ends) || together(p) > together(now)) continue;
-        seqs = next;
-        now = p;
-        swapped = true;
-      }
-      if (!swapped) break;
+  const plans = WAIT_WEIGHTS.map((w, i) => polish(construct(w), IDLE_WEIGHTS[i]));
+  let best = plans.reduce((a, b) => (b.value < a.value ? b : a));
+  // One change at a time can get stuck: shake a few classes loose and polish again. Always the same shakes.
+  let seed = 7;
+  const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+  const uneven = () => Math.max(...best.now.ends) - Math.min(...best.now.ends) > MAX_SPREAD_MIN;
+  for (let shake = 0; shake < (uneven() ? MAX_SHAKES : SHAKES) && K > 1 && N > K; shake++) {
+    let seqs = best.seqs;
+    for (let n = 0; n < 2 + (shake % 5); n++) {
+      const i = random(N);
+      const to = random(K);
+      seqs = seqs.map((seq, t) => (t === to ? inOrder([...seq.filter((x) => x !== i), i]) : seq.filter((x) => x !== i)));
     }
-
+    const next = polish(seqs, 2);
+    if (next.value < best.value - 1e-6) best = next;
+  }
+  const { seqs, now } = best;
   return { seqs, play: now, home };
 }
 

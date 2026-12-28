@@ -5,7 +5,7 @@
   // so it follows match changes and reconnects at once.
   import { onMount, onDestroy } from "svelte";
   import { page } from "$app/state";
-  import PortalExitButton from "$lib/components/PortalExitButton.svelte";
+  import VenueHeader from "$lib/components/VenueHeader.svelte";
   import {
     connectVrLink,
     emptyView,
@@ -58,7 +58,7 @@
     const ok = await sendVrRequest(tatamiNumber, side, points, view.matchId);
     if (!ok) {
       pending = { ...pending, [side]: null };
-      sendError = { ...sendError, [side]: "Gagal mengirim pengajuan VR. Periksa koneksi lalu coba lagi." };
+      sendError = { ...sendError, [side]: "Pengajuan belum terkirim. Coba lagi." };
     }
   }
 
@@ -74,7 +74,7 @@
     }
     const ok = await sendVrDecision(tatamiNumber, side, "cancelled", undefined, view.matchId);
     if (!ok) {
-      sendError = { ...sendError, [side]: "Gagal membatalkan VR ke control panel. Periksa koneksi." };
+      sendError = { ...sendError, [side]: "Belum bisa dibatalkan. Coba lagi." };
     }
   }
 
@@ -125,10 +125,6 @@
     } catch {}
   }
 
-  function toggleFullscreen() {
-    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
-    else document.exitFullscreen?.().catch(() => {});
-  }
 
   const SIDES: { side: VrSide; label: string }[] = [
     { side: "aka", label: "AKA (MERAH)" },
@@ -137,60 +133,29 @@
 </script>
 
 <svelte:head>
-  <title>Coach Supervisor • Tatami {tatamiNumber}</title>
+  <title>Coach supervisor • Tatami {tatamiNumber}</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 </svelte:head>
 
 <div class="min-h-screen bg-[#0e1014] text-zinc-100 flex flex-col font-sans select-none touch-manipulation">
   <!-- Header -->
-  <header class="bg-[#14161c] border-b border-white/10 px-4 py-3 flex items-center justify-between gap-3 sticky top-0 z-30">
-    <div class="flex items-center gap-3 min-w-0">
-      <PortalExitButton title="Keluar dari Coach Supervisor?" />
-      <div class="px-2.5 py-1 rounded-lg bg-amber-500 text-black font-black text-sm shrink-0">T{tatamiNumber}</div>
-      <div class="min-w-0">
-        <div class="text-[11px] font-bold uppercase tracking-wider text-zinc-400">Video Review · Pelatih</div>
-        <div class="text-xs font-black text-white uppercase truncate">
-          {view.category || "Menunggu data partai…"}{view.round ? ` · ${view.round}` : ""}{view.isTeamMatch && view.totalBouts > 0 ? ` · Beregu P${view.activeBoutRound}/${view.totalBouts}` : view.matchNumber ? ` · Partai ${view.matchNumber}` : ""}
-        </div>
-      </div>
-    </div>
-    <div class="flex items-center gap-2 shrink-0">
-      <div class="hidden sm:flex items-center bg-black/30 border border-white/10 rounded-lg p-0.5 text-[11px] font-bold">
-        {#each [["both", "AKA+AO"], ["aka", "AKA"], ["ao", "AO"]] as [f, label]}
-          <button
-            type="button"
-            onclick={() => setFocus(f as Focus)}
-            class="px-2.5 py-1 rounded-md transition {focus === f ? 'bg-white text-black' : 'text-zinc-400 hover:text-white'}"
-          >{label}</button>
-        {/each}
-      </div>
-      <span class="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-mono font-bold border
-        {status === 'live' ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' : status === 'offline' ? 'bg-rose-500/15 text-rose-400 border-rose-500/30' : 'bg-amber-500/15 text-amber-300 border-amber-500/30'}">
-        <span class="w-2 h-2 rounded-full {status === 'live' ? 'bg-emerald-400' : status === 'offline' ? 'bg-rose-500' : 'bg-amber-400 animate-pulse'}"></span>
-        {status === "live" ? "ONLINE" : status === "offline" ? "OFFLINE" : "MENYAMBUNG…"}
-      </span>
-      <button type="button" onclick={() => link?.refresh()} class="w-8 h-8 rounded-lg border border-white/10 text-zinc-400 hover:text-white flex items-center justify-center" title="Sinkronkan ulang dengan Control Panel" aria-label="Sinkronkan ulang">
-        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
-      </button>
-      <button type="button" onclick={toggleFullscreen} class="w-8 h-8 rounded-lg border border-white/10 text-zinc-400 hover:text-white flex items-center justify-center" aria-label="Layar penuh">
-        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4"/></svg>
-      </button>
-    </div>
-  </header>
+  <VenueHeader role="Coach supervisor" tatami={tatamiNumber} {status}
+    match={[view.isTeamMatch && view.totalBouts > 0 ? `Partai ${view.activeBoutRound} dari ${view.totalBouts}` : view.matchNumber ? `Partai ${view.matchNumber}` : "", view.round, view.category].filter(Boolean).join(" · ")}
+    onRefresh={() => link?.refresh()} fullscreen />
 
-  <!-- Focus switch on small screens -->
-  <div class="sm:hidden flex items-center justify-center gap-1 p-2 text-[11px] font-bold">
-    {#each [["both", "AKA+AO"], ["aka", "AKA"], ["ao", "AO"]] as [f, label]}
-      <button type="button" onclick={() => setFocus(f as Focus)} class="px-3 py-1 rounded-md border {focus === f ? 'bg-white text-black border-white' : 'border-white/10 text-zinc-400'}">{label}</button>
-    {/each}
+  <!-- Which corners this tablet shows -->
+  <div class="px-3 sm:px-4 pt-3 flex justify-center">
+    <div class="w-full sm:max-w-md grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#14161c] border border-white/10" role="group" aria-label="Sudut yang ditampilkan">
+      {#each [["both", "Keduanya"], ["aka", "AKA"], ["ao", "AO"]] as [f, label] (f)}
+        <button type="button" aria-pressed={focus === f} onclick={() => setFocus(f as Focus)} class="h-11 rounded-lg text-sm font-bold transition {focus === f ? 'bg-white text-black' : 'text-zinc-300 hover:text-white'}">{label}</button>
+      {/each}
+    </div>
   </div>
 
   <main class="flex-1 p-3 sm:p-4 flex flex-col gap-3">
     {#if view.hasData && !view.vrEnabled}
       <div class="rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-300 text-sm font-semibold px-4 py-2 text-center">
-        {view.isKata
-          ? "Partai ini adalah Kata — Video Review (VR) hanya digunakan untuk pertandingan Kumite."
-          : "Kategori pertandingan ini tidak menggunakan Video Review (VR)."}
+        {view.isKata ? "Partai kata tidak memakai VR" : "Nomor tanding ini tidak memakai VR"}
       </div>
     {/if}
 
@@ -205,12 +170,12 @@
             <div class="flex items-center justify-between gap-2 px-4 py-3 {side === 'aka' ? 'bg-red-600' : 'bg-blue-600'}">
               <span class="font-black tracking-wide">{label}</span>
               {#if st !== "novr"}
-                <span class="px-2.5 py-1 rounded-full text-[11px] font-black font-mono
+                <span class="px-2.5 py-1 rounded-full text-[13px] leading-4 font-black
                   {st === 'reviewing' || st === 'sending' ? 'bg-amber-400 text-black animate-pulse'
                   : st === 'used' || st === 'rejected' ? 'bg-black/40 text-rose-200'
                   : st === 'nodata' ? 'bg-black/30 text-white/80'
                   : 'bg-white text-black'}">
-                  {st === "reviewing" || st === "sending" ? "REVIEW BERJALAN" : st === "used" || st === "rejected" ? "KARTU HANGUS" : st === "nodata" ? "STANDBY" : "KARTU AKTIF"}
+                  {st === "reviewing" || st === "sending" ? "Sedang ditinjau" : st === "used" || st === "rejected" ? "Kartu hangus" : st === "nodata" ? "Menunggu" : "Kartu tersedia"}
                 </span>
               {/if}
             </div>
@@ -221,8 +186,7 @@
                 <div class="text-2xl font-black uppercase leading-tight truncate">{corner.name}</div>
                 <div class="text-sm text-zinc-400 truncate">{corner.club || "-"}</div>
               {:else}
-                <div class="text-base font-bold text-zinc-500 truncate">Menunggu partai dibuka…</div>
-                <div class="text-xs text-zinc-600 truncate">Meja Tatami {tatamiNumber}</div>
+                <div class="text-lg font-bold text-zinc-400 truncate">Menunggu partai dibuka</div>
               {/if}
             </div>
 
@@ -239,10 +203,10 @@
                       ? 'bg-amber-400 border-amber-200 text-black shadow-lg shadow-amber-500/30'
                       : canAsk(side)
                         ? (side === 'aka' ? 'bg-red-600/20 border-red-500 text-white hover:bg-red-600/40' : 'bg-blue-600/20 border-blue-500 text-white hover:bg-blue-600/40')
-                        : 'bg-white/[0.03] border-white/10 text-zinc-600 cursor-not-allowed'}"
+                        : 'bg-white/[0.03] border-white/10 text-zinc-400 cursor-not-allowed'}"
                 >
                   <span class="text-5xl font-black leading-none">{pts}</span>
-                  <span class="text-xs font-black tracking-wider">{POINT_NAME[pts]}</span>
+                  <span class="text-[13px] leading-4 font-black">{POINT_NAME[pts]}</span>
                 </button>
               {/each}
             </div>
@@ -250,29 +214,28 @@
             <!-- Status bar -->
             <div class="border-t border-white/10 px-4 py-3 flex items-center justify-between gap-3 bg-black/20">
               <div class="min-w-0">
-                <div class="text-[10px] font-bold text-zinc-500 uppercase">Status review</div>
-                <div class="text-sm font-bold truncate
+                <div class="text-base leading-6 font-bold
                   {sendError[side] ? 'text-rose-300' : st === 'accepted' ? 'text-emerald-400' : st === 'rejected' || st === 'used' ? 'text-rose-400' : st === 'minai' ? 'text-amber-300' : st === 'reviewing' || st === 'sending' ? 'text-amber-300' : 'text-zinc-300'}">
                   {#if sendError[side]}
                     {sendError[side]}
                   {:else if st === "nodata"}
-                    Menunggu data dari control panel…
+                    Belum ada partai
                   {:else if st === "novr"}
-                    Video Review nonaktif
+                    Tidak memakai VR
                   {:else if st === "sending"}
                     {#if pending[side] && now - pending[side]!.at > 4000}
-                      Belum diterima control panel, periksa koneksi…
+                      Panel skor belum menerima
                     {:else}
                       Mengirim pengajuan {asked ? POINT_NAME[asked] : ""}…
                     {/if}
                   {:else if st === "reviewing"}
                     Sedang ditinjau wasit VR{asked ? `: ${asked} poin (${POINT_NAME[asked]})` : ""}
                   {:else if st === "accepted"}
-                    ✓ Diterima{view.requests[side]?.points ? ` +${view.requests[side]?.points} poin` : ""} (kartu tetap aktif)
+                    Diterima{view.requests[side]?.points ? `, +${view.requests[side]?.points} poin` : ""}. Kartu masih bisa dipakai
                   {:else if st === "rejected"}
-                    ✕ Ditolak (kartu hangus)
+                    Ditolak. Kartu hangus
                   {:else if st === "minai"}
-                    Minai: tidak terlihat (kartu tetap aktif)
+                    Minai, tidak terlihat. Kartu masih bisa dipakai
                   {:else if st === "used"}
                     Kartu VR sudah hangus
                   {:else}
@@ -286,17 +249,17 @@
                     <button
                       type="button"
                       onclick={() => retryPending(side)}
-                      class="h-10 px-3.5 rounded-lg bg-white hover:bg-zinc-200 text-black text-xs font-black transition active:scale-95"
+                      class="h-11 px-4 rounded-lg bg-white hover:bg-zinc-200 text-black text-sm font-black transition active:scale-95"
                     >
-                      KIRIM ULANG
+                      Kirim ulang
                     </button>
                   {/if}
                   <button
                     type="button"
                     onclick={() => cancel(side)}
-                    class="h-10 px-4 rounded-lg bg-amber-500 hover:bg-amber-400 text-black text-xs font-black transition active:scale-95"
+                    class="h-11 px-4 rounded-lg bg-amber-500 hover:bg-amber-400 text-black text-sm font-black transition active:scale-95"
                   >
-                    BATAL / REVISI
+                    Batalkan
                   </button>
                 </div>
               {/if}
@@ -306,8 +269,8 @@
       {/each}
     </div>
 
-    <div class="text-center text-[11px] font-mono text-zinc-500">
-      Skor AKA {view.aka.score} – {view.ao.score} AO · {formatClock(view.timerMs)}{view.isTimerRunning ? " (berjalan)" : ""}
-    </div>
+    {#if view.hasData}
+      <div class="text-center text-sm font-bold tabular-nums text-zinc-300">AKA {view.aka.score} – {view.ao.score} AO · {formatClock(view.timerMs)}</div>
+    {/if}
   </main>
 </div>

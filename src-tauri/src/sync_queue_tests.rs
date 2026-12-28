@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 /// Credentials and pauses are process-wide: one of these tests at a time.
 static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Answers by the payload: `DENY` -> 403 event_not_granted, `NOTFOUND` -> 404, else 200.
+/// Answers by the payload: `DENY` -> 403 event_not_granted, `NOTFOUND` -> 404, `STRANGER` -> 200
+/// with a champion it does not know, else 200.
 /// Records every body it received, in order.
 async fn fake_web() -> (String, Arc<Mutex<Vec<String>>>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -50,6 +51,8 @@ async fn fake_web() -> (String, Arc<Mutex<Vec<String>>>) {
                     ("403 Forbidden", r#"{"error":"Event ini belum diizinkan untuk lisensi Anda.","code":"event_not_granted"}"#)
                 } else if body.contains("NOTFOUND") {
                     ("404 Not Found", r#"{"error":"Partai tidak ditemukan"}"#)
+                } else if body.contains("STRANGER") {
+                    ("200 OK", r#"{"status":"success","unresolved_champions":1}"#)
                 } else {
                     ("200 OK", r#"{"status":"success"}"#)
                 };
@@ -137,6 +140,35 @@ async fn event_not_granted_pauses_only_that_event() {
     // "Kirim sekarang" clears the pause and tries the head again.
     SyncService::send_now(&pool, path).await.unwrap();
     assert_eq!(seen.lock().unwrap().iter().filter(|x| x.contains("DENY-a1")).count(), 2, "retried after Kirim sekarang");
+    test_auth::set(None);
+}
+
+/// "Kirim ulang semua hasil": a champion the web does not know yet is sent once more, also when
+/// the web keeps saying so; otherwise everything goes once. A normal push is never repeated.
+#[tokio::test]
+async fn unknown_champions_are_sent_once_more() {
+    let _g = LOCK.lock().await;
+    let Some(t) = crate::test_support::real_db_copy().await else { return };
+    let pool = t.db.get_pool_cloned().unwrap();
+    let path = Some(&t.path);
+    let (web, seen) = fake_web().await;
+    SyncService::set_sync_config(path, "custom", Some(web)).unwrap();
+    test_auth::set(Some(test_auth::Mode::Legacy("test".into())));
+    let (bagan, ev): (i64, i64) = sqlx::query_as("SELECT id, event_id FROM backend_bagan LIMIT 1").fetch_one(&pool).await.unwrap();
+    SyncService::set_event_mapping(path, ev, 999, "Uji", "custom").unwrap();
+    let sent = || std::mem::take(&mut *seen.lock().unwrap());
+
+    SyncService::force_sync_results_to_hosted(&pool, path, ev).await.unwrap();
+    assert_eq!(sent().len(), 1, "everybody known: sent once");
+
+    sqlx::query("UPDATE backend_bagan SET nama_bagan = 'STRANGER' WHERE id = ?").bind(bagan).execute(&pool).await.unwrap();
+    SyncService::force_sync_results_to_hosted(&pool, path, ev).await.unwrap();
+    let twice = sent();
+    assert_eq!(twice.len(), 2, "once more, never again");
+    assert_eq!(twice[0], twice[1], "the same content");
+
+    SyncService::push_bagan_to_hosted(&pool, path, ev, Some(vec![bagan])).await.unwrap();
+    assert_eq!(sent().len(), 1, "a normal push is not repeated");
     test_auth::set(None);
 }
 
@@ -465,4 +497,159 @@ async fn unsent_notes_survive_a_restart_and_a_push_in_progress() {
     sent.expect("push");
     let left: Vec<i64> = sqlx::query_scalar("SELECT ref_id FROM ambrilindo_unsent WHERE event_id = ?").bind(a).fetch_all(&pool).await.unwrap();
     assert_eq!(left, vec![bouts[1]], "only what was noted during the push stays");
+}
+
+/// "Hapus event" with "hapus juga di web": the web goes first, and the event stays when the web
+/// cannot be reached, refuses, is not linked, or also belongs to another event here.
+#[tokio::test]
+async fn event_is_deleted_here_only_after_the_web_agreed() {
+    let _g = LOCK.lock().await;
+    let Some(t) = crate::test_support::real_db_copy().await else { return };
+    let pool = t.db.get_pool_cloned().unwrap();
+    let path = Some(&t.path);
+    test_auth::set(Some(test_auth::Mode::Legacy("test".into())));
+    // Events 1 and 2 of the fixture are still used by athletes of another event.
+    let (used, _) = two_events(&pool).await;
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM backend_event ORDER BY id LIMIT 4").fetch_all(&pool).await.unwrap();
+    let (a, b) = (ids[2], ids[3]);
+    let here = |id: i64| {
+        let pool = pool.clone();
+        async move { sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM backend_event WHERE id = ?").bind(id).fetch_one(&pool).await.unwrap() }
+    };
+    let rows = |id: i64| {
+        let pool = pool.clone();
+        async move { sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM backend_nomortanding WHERE event_id = ?").bind(id).fetch_one(&pool).await.unwrap() }
+    };
+    let (rows_a, rows_b) = (rows(a).await, rows(b).await);
+
+    // Nobody answers there.
+    SyncService::set_sync_config(path, "custom", Some("http://127.0.0.1:9".into())).unwrap();
+    assert!(SyncService::delete_event_and_web(&t.db, a).await.is_err(), "not linked");
+    SyncService::set_event_mapping(path, a, 901, "Web A", "custom").unwrap();
+    let e = SyncService::delete_event_and_web(&t.db, a).await.unwrap_err();
+    assert!(e.contains("belum dihapus") && e.contains("internet"), "{e}");
+    assert_eq!((here(a).await, rows(a).await), (1, rows_a), "offline: nothing deleted here");
+
+    let (web, seen) = fake_web().await;
+    SyncService::set_sync_config(path, "custom", Some(web)).unwrap();
+    SyncService::set_event_mapping(path, a, 901, "Web A", "custom").unwrap();
+
+    // Another event here shares the web event: its brackets would go too.
+    SyncService::set_event_mapping(path, b, 901, "Web A", "custom").unwrap();
+    let e = SyncService::delete_event_and_web(&t.db, a).await.unwrap_err();
+    assert!(e.contains("event web yang sama"), "{e}");
+    assert!(seen.lock().unwrap().is_empty(), "the web was not asked");
+    SyncService::set_event_mapping(path, b, 902, "Web B", "custom").unwrap();
+
+    // It could not be deleted here: the web is not touched either.
+    if t.db.check_delete_event(used).await.is_err() {
+        SyncService::set_event_mapping(path, used, 903, "Web C", "custom").unwrap();
+        let e = SyncService::delete_event_and_web(&t.db, used).await.unwrap_err();
+        assert!(e.contains("di web juga belum"), "{e}");
+        assert!(seen.lock().unwrap().is_empty(), "the web was not asked");
+        assert_eq!(here(used).await, 1);
+    }
+
+    // The web refuses.
+    let (deny, name): (i64, String) = sqlx::query_as("SELECT id, nama_nomor_tanding FROM backend_nomortanding WHERE event_id = ? LIMIT 1").bind(a).fetch_one(&pool).await.unwrap();
+    let rename = |to: String| sqlx::query("UPDATE backend_nomortanding SET nama_nomor_tanding = ? WHERE id = ?").bind(to).bind(deny).execute(&pool);
+    rename("DENY".into()).await.unwrap();
+    let e = SyncService::delete_event_and_web(&t.db, a).await.unwrap_err();
+    assert!(e.contains("belum diizinkan"), "{e}");
+    assert_eq!((here(a).await, rows(a).await), (1, rows_a), "refused: nothing deleted here");
+    rename(name).await.unwrap();
+
+    // Live sync off does not matter, and a waiting row never follows the deletion.
+    SyncService::toggle_live_sync(&pool, a, false).await.unwrap();
+    enqueue(&pool, a, "api/tatami-status/", r#"{"k":"late","tatami_number":7}"#).await;
+    seen.lock().unwrap().clear();
+    let done = SyncService::delete_event_and_web(&t.db, a).await.unwrap();
+    assert_eq!(done.deleted_web_bagans, Some(0));
+    assert_eq!((here(a).await, rows(a).await), (0, 0));
+    assert_eq!((here(b).await, rows(b).await), (1, rows_b), "the other event is untouched");
+    SyncService::process_sync_queue(&pool, path).await.unwrap();
+    let sent = seen.lock().unwrap().clone();
+    assert!(!sent.iter().any(|x| x.contains("late")), "{sent:?}");
+    let roster: serde_json::Value = serde_json::from_str(sent.iter().find(|x| x.contains("\"days\"")).unwrap()).unwrap();
+    assert_eq!(roster["event_id"], 901);
+    assert!(roster["tatamis"].as_array().unwrap().iter().any(|x| x["tatami_number"] == 7 && x["is_active"] == false), "{roster}");
+    test_auth::set(None);
+}
+
+/// Festival classes merged after they were scheduled reach the web as one class, in the place of
+/// the first, with everybody's athletes; also when Jadwal was not saved again.
+#[tokio::test]
+async fn merged_festival_classes_reach_the_web_as_one() {
+    let _g = LOCK.lock().await;
+    let Some(t) = crate::test_support::real_db_copy().await else { return };
+    let pool = t.db.get_pool_cloned().unwrap();
+    let path = Some(&t.path);
+    test_auth::set(Some(test_auth::Mode::Legacy("test".into())));
+    let ev: Option<i64> = sqlx::query_scalar(
+        "SELECT d.event_id FROM backend_timetablecell c JOIN backend_timetablerow r ON r.id = c.row_id JOIN backend_timetableday d ON d.id = r.day_id
+          WHERE c.nomor_tanding_id IS NOT NULL AND r.row_type = 'slot' GROUP BY d.event_id HAVING COUNT(DISTINCT c.nomor_tanding_id) > 2 LIMIT 1",
+    )
+    .fetch_optional(&pool)
+    .await
+    .unwrap();
+    let ev = ev.expect("an event with a Jadwal");
+    let (web, seen) = fake_web().await;
+    SyncService::set_sync_config(path, "custom", Some(web)).unwrap();
+    SyncService::set_event_mapping(path, ev, 901, "Web", "custom").unwrap();
+    let push = || async {
+        seen.lock().unwrap().clear();
+        SyncService::push_roster_to_hosted(&pool, path, ev).await.unwrap();
+        let v: serde_json::Value = serde_json::from_str(seen.lock().unwrap().last().unwrap()).unwrap();
+        let mut out: Vec<(String, i64)> = Vec::new();
+        for c in v["days"].as_array().unwrap().iter().flat_map(|d| d["rows"].as_array().unwrap()).flat_map(|r| r["cells"].as_array().unwrap()) {
+            out.push((c["nomor_tanding_name"].as_str().unwrap().to_string(), c["total_atlets"].as_i64().unwrap()));
+        }
+        out
+    };
+    let before = push().await;
+    let ids: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT DISTINCT n.id, n.nama_nomor_tanding FROM backend_timetablecell c JOIN backend_timetablerow r ON r.id = c.row_id
+           JOIN backend_timetableday d ON d.id = r.day_id JOIN backend_nomortanding n ON n.id = c.nomor_tanding_id WHERE d.event_id = ? AND r.row_type = 'slot' ORDER BY n.id LIMIT 2",
+    )
+    .bind(ev)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let ((a, a_name), (b, b_name)) = (ids[0].clone(), ids[1].clone());
+    let entries = |list: &[(String, i64)], name: &str| list.iter().find(|x| x.0 == name).map(|x| x.1);
+    let sum = entries(&before, &a_name).unwrap() + entries(&before, &b_name).unwrap();
+
+    let file = t.path.parent().unwrap().join(format!("festival_roster_{ev}.json"));
+    let state = |format: &str| serde_json::json!({ "tatami_assignments": {}, "athlete_pairings": {}, "format": format, "mix_groups": [{ "primary_category_id": a, "secondary_category_ids": [b], "bagan_name": "GABUNGAN" }] }).to_string();
+    std::fs::write(&file, state("roster")).unwrap();
+    let after = push().await;
+    assert_eq!(entries(&after, &b_name), None, "the merged class is gone");
+    assert_eq!(entries(&after, &a_name), Some(sum), "its athletes play in the first class");
+    assert_eq!(after.iter().filter(|x| x.0 == a_name).count(), before.iter().filter(|x| x.0 == a_name).count(), "listed as often as before");
+
+    // Only the merged class was scheduled: the class takes its place.
+    sqlx::query("UPDATE backend_timetablecell SET nomor_tanding_id = NULL WHERE nomor_tanding_id = ?").bind(a).execute(&pool).await.unwrap();
+    let moved = push().await;
+    assert_eq!((entries(&moved, &a_name), entries(&moved, &b_name)), (Some(sum), None));
+
+    // With festival brackets nothing is merged.
+    std::fs::write(&file, state("bagan")).unwrap();
+    assert!(entries(&push().await, &b_name).is_some());
+    test_auth::set(None);
+}
+
+/// A phone that joins without a link to an event starts with the one open on the main laptop.
+#[tokio::test]
+async fn devices_hear_which_event_is_open() {
+    let Some(srv) = crate::test_support::server_on_real_copy().await else { return };
+    let open = || async {
+        let v: serde_json::Value = reqwest::get(format!("{}/api/events", srv.base)).await.unwrap().json().await.unwrap();
+        v["data"].as_array().unwrap().iter().filter(|e| e["is_open"] == true).map(|e| e["id"].as_i64().unwrap()).collect::<Vec<_>>()
+    };
+    let oldest = srv.state.db_snapshot().await.get_events().await.unwrap().pop().unwrap();
+    crate::server::set_host_event(Some((oldest.id, oldest.nama_event.unwrap())));
+    assert_eq!(open().await, vec![oldest.id]);
+    crate::server::set_host_event(Some((oldest.id, "Database lain".into())));
+    assert!(open().await.is_empty(), "the same id in another database is another event");
+    crate::server::set_host_event(None);
 }

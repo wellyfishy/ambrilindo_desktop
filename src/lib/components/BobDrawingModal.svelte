@@ -1,506 +1,250 @@
 <script lang="ts">
+  import { onMount } from "svelte";
+  import { slide } from "svelte/transition";
   import { apiCall } from "$lib/api_client";
   import { detectCandidateGender } from "$lib/bagan_helpers";
-  import type { BobSourceCategory, BobBaganResult, CreateBobBaganPayload } from "$lib/types";
+  import { reason } from "$lib/eventData.svelte";
+  import { bonesOut, dealChildren, isCalm, pop } from "$lib/motion";
+  import type { BobBaganResult, BobSourceCategory, CreateBobBaganPayload, EnrichedNomorTanding } from "$lib/types";
+  import Dialog, { FIELD, LABEL } from "./Dialog.svelte";
+  import Fold from "./Fold.svelte";
+  import { PRIMARY, SECONDARY } from "./ListPage.svelte";
+  import Segmented from "./Segmented.svelte";
+  import Tick from "./Tick.svelte";
 
   interface Props {
     eventId: number;
-    isOpen: boolean;
     onClose: () => void;
     onSuccess: (result: BobBaganResult) => void;
   }
+  let { eventId, onClose, onSuccess }: Props = $props();
 
-  let { eventId, isOpen, onClose, onSuccess }: Props = $props();
+  type Discipline = "1" | "2"; // "1" = kata, "2" = kumite
+  type Gender = "all" | "putra" | "putri";
+  /** The knock-out bracket has 16 places. */
+  const MAX_CHAMPIONS = 16;
 
-  let candidates = $state<BobSourceCategory[]>([]);
-  let isLoading = $state(true);
-  let isSubmitting = $state(false);
-  let errorMessage = $state<string | null>(null);
+  let candidates = $state.raw<BobSourceCategory[]>([]);
+  let categories = $state.raw<EnrichedNomorTanding[]>([]);
+  let loaded = $state(false);
+  let loadError = $state("");
+  let error = $state("");
+  let busy = $state(false);
 
-  let tipeTanding = $state<"1" | "2">("2"); // "1" = Kata, "2" = Kumite
-  let genderFilter = $state<"all" | "putra" | "putri">("all");
+  let discipline = $state<Discipline>("2");
+  let gender = $state<Gender>("all");
+  let search = $state("");
+  // Nothing is chosen at first: the ages and the sexes are easily mixed up.
+  let chosen = $state.raw<number[]>([]);
+  let format = $state<"elimination" | "round_robin">("elimination");
+  let apart = $state<"kontingen" | "perguruan">("kontingen");
   let hasVr = $state(false);
-  let namaBob = $state("BEST OF THE BEST KUMITE SENIOR PUTRA");
-  let selectedBaganIds = $state<number[]>([]);
-  let shuffleType = $state<"kontingen" | "perguruan">("kontingen");
-  let formatType = $state<"elimination" | "round_robin">("elimination");
-  let searchQuery = $state("");
-  let completedOnly = $state(false);
 
-  const DEFAULT_TITLES = new Set([
-    "BEST OF THE BEST KUMITE SENIOR PUTRA",
-    "BEST OF THE BEST KUMITE SENIOR PUTRI",
-    "BEST OF THE BEST KATA SENIOR PUTRA",
-    "BEST OF THE BEST KATA SENIOR PUTRI",
-  ]);
-
-  function syncDefaultTitle(disc: "1" | "2", gender: "all" | "putra" | "putri") {
-    if (!DEFAULT_TITLES.has(namaBob.trim().toUpperCase())) return;
-    const discWord = disc === "1" ? "KATA" : "KUMITE";
-    const genderWord = gender === "putri" ? "PUTRI" : "PUTRA";
-    namaBob = `BEST OF THE BEST ${discWord} SENIOR ${genderWord}`;
+  const defaultName = (d: Discipline, g: Gender) => `BEST OF THE BEST ${d === "1" ? "KATA" : "KUMITE"} SENIOR ${g === "putri" ? "PUTRI" : "PUTRA"}`;
+  const DEFAULT_NAMES = new Set((["1", "2"] as const).flatMap((d) => (["putra", "putri"] as const).map((g) => defaultName(d, g))));
+  let name = $state(defaultName("2", "all"));
+  /** The suggested name follows the filters until somebody types their own. */
+  function suggestName() {
+    if (DEFAULT_NAMES.has(name.trim().toUpperCase())) name = defaultName(discipline, gender);
   }
 
-  function candidateDiscipline(c: BobSourceCategory): "1" | "2" {
-    if (c.tipe_tanding === "1" || c.tipe_tanding === "2") return c.tipe_tanding;
-    return c.nama_bagan.toUpperCase().includes("KATA") ? "1" : "2";
-  }
+  const disciplineOf = (c: BobSourceCategory): Discipline =>
+    c.tipe_tanding === "1" || c.tipe_tanding === "2" ? c.tipe_tanding : c.nama_bagan.toUpperCase().includes("KATA") ? "1" : "2";
 
-  let disciplineCandidates = $derived(
-    candidates.filter((c) => candidateDiscipline(c) === tipeTanding)
-  );
-
-  let filteredCandidates = $derived(
-    disciplineCandidates
-      .filter((c) => {
-        if (completedOnly && !c.is_completed) return false;
-        if (genderFilter !== "all") {
-          const g = detectCandidateGender(c.nama_bagan);
-          if (g !== genderFilter) return false;
-        }
-        const q = searchQuery.toLowerCase().trim();
-        if (!q) return true;
-        return (
-          c.nama_bagan.toLowerCase().includes(q) ||
-          c.kode_bagan.toLowerCase().includes(q) ||
-          (c.juara_1_nama && c.juara_1_nama.toLowerCase().includes(q)) ||
-          (c.juara_1_kontingen && c.juara_1_kontingen.toLowerCase().includes(q))
-        );
-      })
-      .sort((a, b) => Number(b.is_completed) - Number(a.is_completed))
-  );
-
-  let eligibleCount = $derived(
-    filteredCandidates.filter((c) => c.is_completed).length
-  );
-
-  let selectedEligibleCandidates = $derived(
-    disciplineCandidates.filter((c) => selectedBaganIds.includes(c.bagan_id) && c.is_completed)
-  );
-
-  let selectedEligibleIds = $derived(selectedEligibleCandidates.map((c) => c.bagan_id));
-  let selectedEligibleCount = $derived(selectedEligibleIds.length);
-
-  let hasMixedGenderSelection = $derived.by(() => {
-    const genders = new Set(
-      selectedEligibleCandidates
-        .map((c) => detectCandidateGender(c.nama_bagan))
-        .filter((g) => g !== "campuran")
+  let inDiscipline = $derived(candidates.filter((c) => disciplineOf(c) === discipline));
+  let shown = $derived.by(() => {
+    const q = search.trim().toLowerCase();
+    return inDiscipline.filter(
+      (c) =>
+        (gender === "all" || detectCandidateGender(c.nama_bagan) === gender) &&
+        (!q || [c.nama_bagan, c.juara_1_nama, c.juara_1_kontingen].some((t) => t?.toLowerCase().includes(q))),
     );
-    return genders.has("putra") && genders.has("putri");
   });
+  let ready = $derived(shown.filter((c) => c.is_completed));
+  let waiting = $derived(shown.filter((c) => !c.is_completed));
+  let readyChosen = $derived(ready.filter((c) => chosen.includes(c.bagan_id)).length);
+  let picked = $derived(inDiscipline.filter((c) => c.is_completed && chosen.includes(c.bagan_id)));
+  /** Somebody who won two categories takes part once. */
+  let champions = $derived(new Set(picked.map((c) => c.juara_1_id ?? `bagan-${c.bagan_id}`)).size);
+  let mixed = $derived(["putra", "putri"].every((g) => picked.some((c) => detectCandidateGender(c.nama_bagan) === g)));
+  /**
+   * The host puts the bracket in the category with this name, and empties that category first. Good
+   * for an earlier BOB; in a normal category it would throw away the athletes.
+   */
+  let sameName = $derived(categories.find((c) => (c.nama_nomor_tanding ?? "").trim().toUpperCase() === name.trim().toUpperCase()));
+  let nameTaken = $derived(!!sameName && !sameName.is_bob);
+  let tooMany = $derived(format === "elimination" && champions > MAX_CHAMPIONS);
 
-  function selectDiscipline(disc: "1" | "2") {
-    if (disc === tipeTanding) return;
-    tipeTanding = disc;
-    if (disc === "1") hasVr = false;
-    syncDefaultTitle(disc, genderFilter);
-    // Do NOT auto-select mixed Putra/Putri & age groups on switch
-    selectedBaganIds = [];
+  function setDiscipline(d: Discipline) {
+    if (d === discipline) return;
+    discipline = d;
+    if (d === "1") hasVr = false;
+    chosen = [];
+    suggestName();
+  }
+  function setGender(g: Gender) {
+    gender = g;
+    suggestName();
+  }
+  const toggle = (id: number) => (chosen = chosen.includes(id) ? chosen.filter((x) => x !== id) : [...chosen, id]);
+  function toggleShown() {
+    const ids = ready.map((c) => c.bagan_id);
+    chosen = readyChosen === ready.length ? chosen.filter((id) => !ids.includes(id)) : [...new Set([...chosen, ...ids])];
   }
 
-  function selectGender(g: "all" | "putra" | "putri") {
-    genderFilter = g;
-    syncDefaultTitle(tipeTanding, g);
-  }
-
-  async function loadCandidates() {
-    isLoading = true;
-    errorMessage = null;
+  async function load() {
+    loaded = false;
+    loadError = "";
     try {
-      const res = await apiCall<BobSourceCategory[]>("get_bob_candidates", {
-        eventId,
-        event_id: eventId,
-      });
-      candidates = res;
-      // Auto-pick discipline if only one has completed candidates
-      const hasKumite = res.some((c) => c.is_completed && candidateDiscipline(c) === "2");
-      const hasKata = res.some((c) => c.is_completed && candidateDiscipline(c) === "1");
-      if (!hasKumite && hasKata) {
-        tipeTanding = "1";
-        syncDefaultTitle("1", genderFilter);
-      }
-      // Start with empty selection so operator never accidentally mixes Putra/Putri or age groups
-      selectedBaganIds = [];
-    } catch (err: any) {
-      console.error("Gagal memuat kandidat BOB:", err);
-      errorMessage = err?.message || String(err);
-    } finally {
-      isLoading = false;
+      const [found, all] = await Promise.all([
+        apiCall<BobSourceCategory[]>("get_bob_candidates", { eventId, event_id: eventId }),
+        apiCall<EnrichedNomorTanding[]>("get_enriched_categories", { eventId }),
+      ]);
+      candidates = found;
+      categories = all;
+      const done = (d: Discipline) => found.some((c) => c.is_completed && disciplineOf(c) === d);
+      if (!done("2") && done("1")) setDiscipline("1");
+    } catch (err) {
+      loadError = reason(err);
     }
+    loaded = true;
   }
+  onMount(load);
 
-  function toggleBagan(id: number, isCompleted: boolean) {
-    if (!isCompleted) return;
-    if (selectedBaganIds.includes(id)) {
-      selectedBaganIds = selectedBaganIds.filter((x) => x !== id);
-    } else {
-      selectedBaganIds = [...selectedBaganIds, id];
-    }
-  }
-
-  function selectAllCompleted() {
-    // Strictly scoped to currently visible/filtered candidates
-    const visibleCompletedIds = filteredCandidates.filter((c) => c.is_completed).map((c) => c.bagan_id);
-    const merged = new Set([...selectedBaganIds, ...visibleCompletedIds]);
-    selectedBaganIds = [...merged];
-  }
-
-  function clearSelection() {
-    selectedBaganIds = [];
-  }
-
-  function handleWindowKeydown(e: KeyboardEvent) {
-    if (e.key === "Escape" && isOpen && !isSubmitting) {
-      onClose();
-    }
-  }
-
-  async function handleSubmit() {
-    if (!namaBob.trim()) {
-      errorMessage = "Nama bagan BOB tidak boleh kosong.";
-      return;
-    }
-    if (selectedEligibleIds.length < 2) {
-      errorMessage = "Pilih minimal 2 kategori dengan Juara 1 yang telah selesai.";
-      return;
-    }
-
-    isSubmitting = true;
-    errorMessage = null;
-
+  async function create() {
+    busy = true;
+    error = "";
     try {
       const payload: CreateBobBaganPayload = {
         event_id: eventId,
-        nama_bob: namaBob.trim(),
-        source_bagan_ids: selectedEligibleIds,
-        shuffle_type: shuffleType,
-        format_type: formatType,
-        tipe_tanding: tipeTanding,
-        has_vr: tipeTanding === "2" ? hasVr : false,
+        nama_bob: name.trim().toUpperCase(),
+        source_bagan_ids: picked.map((c) => c.bagan_id),
+        shuffle_type: apart,
+        format_type: format,
+        tipe_tanding: discipline,
+        has_vr: discipline === "2" && hasVr,
       };
-
-      const result = await apiCall<BobBaganResult>("create_bob_bagan", {
-        input: payload,
-        ...payload,
-      });
-
-      onSuccess(result);
-      onClose();
-    } catch (err: any) {
-      console.error("Gagal membuat bagan BOB:", err);
-      errorMessage = err?.message || String(err);
+      onSuccess(await apiCall<BobBaganResult>("create_bob_bagan", { input: payload, ...payload }));
+    } catch (err) {
+      error = reason(err);
     } finally {
-      isSubmitting = false;
+      busy = false;
     }
   }
 
-  $effect(() => {
-    if (isOpen) {
-      loadCandidates();
-    }
-  });
+  let nowSet = $derived([
+    format === "elimination" ? "Sistem gugur" : "Round robin",
+    ...(format === "elimination" ? [`Dipisah menurut ${apart}`] : []),
+    ...(discipline === "2" ? [hasVr ? "Video review" : "Tanpa video review"] : []),
+  ]);
 </script>
 
-<svelte:window onkeydown={handleWindowKeydown} />
-
-{#if isOpen}
-  <!-- Backdrop -->
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div
-    class="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 overflow-y-auto"
-    onmousedown={(e) => {
-      if (e.target === e.currentTarget && !isSubmitting) onClose();
-    }}
-  >
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="bob-modal-title"
-      class="bg-[#14161b] border border-amber-500/40 rounded-2xl w-full max-w-2xl overflow-hidden shadow-2xl flex flex-col max-h-[90vh] text-zinc-200"
-    >
-      <!-- Modal Header -->
-      <div class="px-5 py-4 border-b border-white/[0.08] bg-[#181a20] flex items-center justify-between shrink-0">
-        <div class="flex items-center space-x-3">
-          <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-amber-500 to-amber-600 text-slate-950 flex items-center justify-center text-lg font-black shadow-md">
-            🏆
-          </div>
-          <div>
-            <h3 id="bob-modal-title" class="text-sm font-black text-white uppercase tracking-tight">
-              Drawing Bagan Best of the Best (BOB)
-            </h3>
-            <p class="text-[11px] text-zinc-400 font-medium">
-              Himpun seluruh Juara 1 (Peraih Emas) ke dalam bagan kejuaraan bergengsi
-            </p>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onclick={onClose}
-          disabled={isSubmitting}
-          aria-label="Tutup"
-          class="w-7 h-7 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-400 hover:text-white flex items-center justify-center transition cursor-pointer disabled:opacity-40"
-        >
-          <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
-          </svg>
-        </button>
+<Dialog
+  title="Best of the best (BOB)"
+  width="max-w-3xl"
+  outside={false}
+  submit={champions > 0 ? `Buat bagan ${champions} juara` : "Buat bagan"}
+  submitting="Membuat bagan…"
+  {busy}
+  {error}
+  disabled={champions < 2 || tooMany || nameTaken || !name.trim()}
+  onclose={onClose}
+  onsubmit={create}
+>
+  <div role="presentation" onkeydown={(e) => e.key === "Enter" && e.target instanceof HTMLInputElement && e.preventDefault()}>
+    <div class="flex flex-wrap items-center gap-2.5 pb-3">
+      <Segmented label="Jenis" value={discipline} onpick={setDiscipline} options={[{ value: "2", label: "Kumite" }, { value: "1", label: "Kata" }]} />
+      <Segmented label="Putra atau putri" value={gender} onpick={setGender} options={[{ value: "all", label: "Semua" }, { value: "putra", label: "Putra" }, { value: "putri", label: "Putri" }]} />
+      <div class="relative flex-1 min-w-48">
+        <svg class="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z" /></svg>
+        <input data-first type="text" bind:value={search} placeholder="Cari juara atau nomor" aria-label="Cari juara atau nomor" class="{FIELD} pl-10" />
       </div>
+    </div>
 
-      <!-- Modal Body -->
-      <div class="p-5 overflow-y-auto space-y-4 flex-1 scrollbar-thin">
-        {#if errorMessage}
-          <div class="p-3 rounded-lg bg-red-950/60 border border-red-500/50 text-red-300 text-xs flex items-center space-x-2">
-            <span>⚠️</span>
-            <span>{errorMessage}</span>
+    <div class="relative h-[min(38vh,330px)] flex flex-col min-h-0">
+      {#if !loaded}
+        <div out:bonesOut class="bones absolute inset-0 space-y-2 z-10" aria-hidden="true">
+          {#each Array.from({ length: 5 }) as _, i (i)}<div class="bone h-14" style="opacity: {1 - i * 0.14}"></div>{/each}
+        </div>
+        <p class="sr-only" role="status">Memuat juara</p>
+      {:else if loadError}
+        <div class="m-auto text-center space-y-4">
+          <p class="text-sm text-rose-200 max-w-md select-text" role="alert">{loadError}</p>
+          <button type="button" onclick={load} class="{PRIMARY} mx-auto">Coba lagi</button>
+        </div>
+      {:else if shown.length === 0}
+        <div class="m-auto text-center space-y-4">
+          <p class="text-base font-semibold text-zinc-200">{search.trim() ? `Tidak ada "${search.trim()}" di sini` : `Belum ada bagan ${discipline === "1" ? "kata" : "kumite"} di sini`}</p>
+          {#if search || gender !== "all"}<button type="button" onclick={() => ((search = ""), setGender("all"))} class="{SECONDARY} mx-auto">Tampilkan semua</button>{/if}
+        </div>
+      {:else}
+        {#if ready.length > 0}
+          <div class="flex items-center justify-between gap-3 pb-2 shrink-0">
+            <button type="button" role="checkbox" aria-checked={readyChosen === ready.length ? true : readyChosen > 0 ? "mixed" : false} onclick={toggleShown} class="h-10 px-3.5 rounded-xl flex items-center gap-3 text-sm font-semibold text-zinc-200 hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60">
+              <Tick on={readyChosen === ready.length} some={readyChosen > 0} />
+              Pilih semua yang tampil
+            </button>
+            {#if chosen.length > 0}
+              <button type="button" in:pop onclick={() => (chosen = [])} class="h-10 px-3 rounded-xl text-sm font-semibold text-zinc-400 hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60">Kosongkan pilihan ({chosen.length})</button>
+            {/if}
           </div>
         {/if}
-
-        <!-- Judul Bagan BOB -->
-        <div>
-          <label for="bob-title-input" class="block text-xs font-bold text-zinc-300 mb-1.5 uppercase tracking-wide">
-            Judul / Nama Bagan BOB
-          </label>
-          <input
-            id="bob-title-input"
-            type="text"
-            bind:value={namaBob}
-            placeholder="Contoh: BEST OF THE BEST KUMITE SENIOR PUTRA"
-            class="w-full bg-[#181a20] text-white text-xs font-semibold px-3 py-2 rounded-xl border border-white/[0.1] focus:outline-none focus:border-amber-500 transition"
-          />
-        </div>
-
-        <!-- Disiplin & VR Options -->
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-          <div>
-            <span class="block text-[11px] font-bold text-zinc-400 mb-1 uppercase tracking-wide">
-              Disiplin Pertandingan
-            </span>
-            <div class="grid grid-cols-2 gap-1.5 bg-[#181a20] p-1 rounded-xl border border-white/[0.1]">
-              <button
-                type="button"
-                onclick={() => selectDiscipline("2")}
-                class="py-1.5 rounded-lg text-xs font-bold transition {tipeTanding === '2' ? 'bg-amber-500 text-black' : 'text-zinc-400 hover:text-white'}"
-              >
-                Kumite
+        <div class="flex-1 min-h-0 overflow-y-auto -mr-3 pr-3">
+          <div class="space-y-1.5" use:dealChildren={`${discipline}-${gender}`}>
+            {#each ready as c (c.bagan_id)}
+              {@const on = chosen.includes(c.bagan_id)}
+              <button type="button" role="checkbox" aria-checked={on} onclick={() => toggle(c.bagan_id)} class="w-full px-3.5 py-2.5 rounded-xl border flex items-center gap-3 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 {on ? 'bg-white/[0.07] border-white/40' : 'bg-[#111215] border-white/[0.07]'}">
+                <Tick {on} />
+                <span class="flex-1 min-w-0">
+                  <span class="block text-sm font-bold text-white truncate">{c.juara_1_nama || "Juara 1"}</span>
+                  <span class="block text-[13px] text-zinc-400 truncate">{c.juara_1_kontingen || "-"}{c.juara_1_perguruan ? `, ${c.juara_1_perguruan}` : ""}</span>
+                </span>
+                <span class="max-w-[50%] text-[13px] text-zinc-300 text-right">{c.nama_bagan}</span>
               </button>
-              <button
-                type="button"
-                onclick={() => selectDiscipline("1")}
-                class="py-1.5 rounded-lg text-xs font-bold transition {tipeTanding === '1' ? 'bg-sky-500 text-black' : 'text-zinc-400 hover:text-white'}"
-              >
-                Kata
-              </button>
-            </div>
-          </div>
-
-          {#if tipeTanding === "2"}
-            <label class="flex items-center justify-between px-3 py-2 rounded-xl bg-[#181a20] border border-white/[0.1] cursor-pointer text-xs">
-              <span class="font-semibold text-zinc-200">Aktifkan Video Review (VR)</span>
-              <input type="checkbox" bind:checked={hasVr} class="rounded accent-amber-500" />
-            </label>
-          {/if}
-        </div>
-
-        <!-- Format & Shuffle Options -->
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label for="format-select" class="block text-[11px] font-bold text-zinc-400 mb-1 uppercase tracking-wide">
-              Format Pertandingan
-            </label>
-            <select
-              id="format-select"
-              bind:value={formatType}
-              class="w-full bg-[#181a20] text-white text-xs font-medium px-3 py-2 rounded-xl border border-white/[0.1] focus:outline-none focus:border-amber-500"
-            >
-              <option value="elimination">Sistem Gugur (Single Elimination WKF)</option>
-              <option value="round_robin">Setengah Kompetisi (Round-Robin Berger)</option>
-            </select>
-          </div>
-
-          <div>
-            <label for="shuffle-select" class="block text-[11px] font-bold text-zinc-400 mb-1 uppercase tracking-wide">
-              Pemisahan Lawan (Shuffle)
-            </label>
-            <select
-              id="shuffle-select"
-              bind:value={shuffleType}
-              class="w-full bg-[#181a20] text-white text-xs font-medium px-3 py-2 rounded-xl border border-white/[0.1] focus:outline-none focus:border-amber-500"
-            >
-              <option value="kontingen">Berdasarkan Kontingen / Utusan</option>
-              <option value="perguruan">Berdasarkan Perguruan / Aliran</option>
-            </select>
-          </div>
-        </div>
-
-        <!-- Source Category Picker -->
-        <div>
-          <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
-            <div>
-              <span class="text-xs font-bold text-zinc-300 uppercase tracking-wide">Pilih Bagan Sumber</span>
-              <span class="text-[11px] text-zinc-400 ml-1">
-                ({selectedEligibleCount} dipilih · {eligibleCount} juara tampil)
-              </span>
-            </div>
-
-            <div class="flex flex-wrap items-center gap-1.5 text-[10px]">
-              <button
-                type="button"
-                onclick={() => (completedOnly = !completedOnly)}
-                class="px-2 py-0.5 rounded border transition font-semibold cursor-pointer {completedOnly ? 'bg-amber-500/20 border-amber-500/50 text-amber-300' : 'bg-white/[0.06] border-transparent text-zinc-400 hover:text-white'}"
-              >
-                {completedOnly ? "Hanya Selesai ✓" : "Semua Status"}
-              </button>
-              <button
-                type="button"
-                onclick={selectAllCompleted}
-                class="px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.1] text-amber-300 font-semibold transition cursor-pointer"
-                title="Pilih semua Juara 1 pada daftar yang sedang tampil"
-              >
-                Pilih Tampil ({eligibleCount})
-              </button>
-              <button
-                type="button"
-                onclick={clearSelection}
-                class="px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.1] text-zinc-400 font-semibold transition cursor-pointer"
-              >
-                Reset
-              </button>
-            </div>
-          </div>
-
-          <!-- Gender Filter Chips & Search -->
-          <div class="flex flex-col sm:flex-row gap-2 mb-2">
-            <div class="inline-flex items-center rounded-lg bg-[#181a20] border border-white/[0.08] p-0.5 shrink-0">
-              {#each [["all", "Semua"], ["putra", "Putra"], ["putri", "Putri"]] as [val, label]}
-                <button
-                  type="button"
-                  onclick={() => selectGender(val as "all" | "putra" | "putri")}
-                  class="px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer {genderFilter === val
-                    ? 'bg-white text-black shadow-xs'
-                    : 'text-zinc-400 hover:text-white'}"
-                >
-                  {label}
-                </button>
-              {/each}
-            </div>
-
-            <div class="relative flex-1">
-              <input
-                type="text"
-                bind:value={searchQuery}
-                placeholder="Cari kelas tanding atau nama peraih emas..."
-                class="w-full bg-[#181a20] text-white text-xs px-3 py-1.5 pl-8 rounded-lg border border-white/[0.08] focus:outline-none focus:border-amber-500 placeholder-zinc-500 select-text"
-              />
-              <svg class="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m0 0A7.5 7.5 0 104.5 4.5a7.5 7.5 0 0012.15 12.15z" />
-              </svg>
-            </div>
-          </div>
-
-          {#if hasMixedGenderSelection}
-            <div class="mb-2 px-3 py-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200">
-              Perhatian: Pilihan Anda mencampur kelas <strong>Putra</strong> dan <strong>Putri</strong> dalam satu bagan BOB.
-            </div>
-          {/if}
-
-          <!-- Candidates List -->
-          <div class="border border-white/[0.08] rounded-xl overflow-hidden bg-[#101216] max-h-56 overflow-y-auto divide-y divide-white/[0.04] scrollbar-thin">
-            {#if isLoading}
-              <div class="p-6 text-center text-xs text-zinc-500">
-                Memuat kategori dan hasil final...
-              </div>
-            {:else if filteredCandidates.length === 0}
-              <div class="p-6 text-center text-xs text-zinc-500">
-                Tidak ada bagan yang cocok dengan pencarian.
-              </div>
-            {:else}
-              {#each filteredCandidates as cat (cat.bagan_id)}
-                {@const isSelected = selectedBaganIds.includes(cat.bagan_id)}
-                {@const isCompleted = cat.is_completed}
-                <div
-                  role="button"
-                  tabindex="0"
-                  onclick={() => toggleBagan(cat.bagan_id, isCompleted)}
-                  onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleBagan(cat.bagan_id, isCompleted); } }}
-                  class="p-2.5 flex items-center justify-between gap-3 text-xs cursor-pointer select-none transition {isSelected && isCompleted ? 'bg-amber-500/10' : (!isCompleted ? 'opacity-40 cursor-not-allowed bg-black/20' : 'hover:bg-white/[0.02]')}"
-                >
-                  <div class="flex items-center space-x-2.5 min-w-0">
-                    <input
-                      type="checkbox"
-                      checked={isSelected && isCompleted}
-                      disabled={!isCompleted}
-                      class="rounded border-zinc-700 text-amber-500 focus:ring-amber-500/30 pointer-events-none"
-                    />
-
-                    <span class="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-300 shrink-0">
-                      {cat.kode_bagan}
-                    </span>
-
-                    <div class="min-w-0">
-                      <div class="font-bold text-white truncate text-xs">
-                        {cat.nama_bagan}
-                      </div>
-                      {#if isCompleted}
-                        <div class="text-[11px] text-amber-300 font-semibold truncate flex items-center space-x-1.5 mt-0.5">
-                          <span>🥇 {cat.juara_1_nama}</span>
-                          <span class="text-zinc-500">•</span>
-                          <span class="text-zinc-400 font-normal">{cat.juara_1_kontingen || cat.juara_1_perguruan || '-'}</span>
-                        </div>
-                      {:else}
-                        <div class="text-[10px] text-zinc-500 italic mt-0.5">
-                          Pertandingan final belum selesai / belum ada Juara 1
-                        </div>
-                      {/if}
-                    </div>
-                  </div>
-
-                  <div class="shrink-0">
-                    {#if isCompleted}
-                      <span class="px-2 py-0.5 rounded text-[9.5px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">
-                        Emas Ada
-                      </span>
-                    {:else}
-                      <span class="px-2 py-0.5 rounded text-[9.5px] font-medium bg-zinc-800 text-zinc-500">
-                        Pending
-                      </span>
-                    {/if}
-                  </div>
+            {/each}
+            {#if waiting.length > 0}
+              <h4 class="text-[13px] font-semibold text-zinc-400 {ready.length > 0 ? 'pt-3' : ''} pb-0.5">Belum ada juaranya ({waiting.length})</h4>
+              {#each waiting as c (c.bagan_id)}
+                <div class="px-3.5 min-h-10 py-2 rounded-xl border border-white/[0.05] flex items-center gap-3 text-[13px] text-zinc-400">
+                  <svg class="w-5 h-5 text-zinc-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 018 0v3" /></svg>
+                  {c.nama_bagan}
                 </div>
               {/each}
             {/if}
           </div>
         </div>
-      </div>
+      {/if}
+    </div>
 
-      <!-- Modal Footer -->
-      <div class="px-5 py-3 border-t border-white/[0.08] bg-[#181a20] flex items-center justify-between shrink-0">
-        <div class="text-xs text-zinc-400">
-          <span class="font-bold text-white">{selectedEligibleCount}</span> atlet juara terpilih
-        </div>
+    {#each [
+      tooMany && `Sistem gugur paling banyak ${MAX_CHAMPIONS} juara, sekarang ${champions}. Kurangi atau pakai round robin.`,
+      mixed && "Juara putra dan putri tercampur",
+      picked.length > champions && `${picked.length - champions} juara menang di lebih dari satu nomor, tetap ikut sekali`,
+    ].filter((t) => typeof t === "string") as text (text)}
+      <p transition:slide={{ duration: isCalm() ? 0 : 180 }} class="pt-3 text-sm font-semibold text-amber-300" role="status">{text}</p>
+    {/each}
 
-        <div class="flex items-center space-x-2">
-          <button
-            type="button"
-            onclick={onClose}
-            disabled={isSubmitting}
-            class="px-3 py-1.5 text-xs font-semibold rounded-lg text-zinc-300 hover:text-white hover:bg-white/[0.05] transition"
-          >
-            Batal
-          </button>
+    <div class="pt-4">
+      <label class={LABEL} for="bob-name">Nama bagan</label>
+      <input id="bob-name" type="text" bind:value={name} class="{FIELD} uppercase" />
+      {#if sameName}
+        <p transition:slide={{ duration: isCalm() ? 0 : 180 }} class="pt-2 text-sm font-semibold {nameTaken ? 'text-rose-300' : 'text-amber-300'}" role="status">{nameTaken ? "Nama ini dipakai nomor tanding biasa, pilih nama lain" : "Bagan BOB dengan nama ini diganti"}</p>
+      {/if}
+    </div>
 
-          <button
-            type="button"
-            onclick={handleSubmit}
-            disabled={isSubmitting || selectedEligibleCount < 2 || !namaBob.trim()}
-            class="px-4 py-1.5 text-xs font-bold rounded-lg bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 shadow-md active:scale-95 disabled:opacity-40 transition flex items-center space-x-1.5"
-          >
-            <span>🏆</span>
-            <span>{isSubmitting ? 'Membuat Bagan...' : 'Buat Bagan BOB'}</span>
-          </button>
-        </div>
-      </div>
+    <div class="pt-3">
+      <Fold title="Pengaturan" now={nowSet}>
+        <Segmented label="Sistem" value={format} onpick={(v) => (format = v)} options={[{ value: "elimination", label: "Sistem gugur" }, { value: "round_robin", label: "Round robin, semua saling bertemu" }]} />
+        {#if format === "elimination"}
+          <div class="space-y-2" transition:slide={{ duration: isCalm() ? 0 : 180 }}>
+            <h4 class="text-sm font-semibold text-zinc-300">Juara dipisah menurut</h4>
+            <Segmented label="Juara dipisah menurut" value={apart} onpick={(v) => (apart = v)} options={[{ value: "kontingen", label: "Kontingen" }, { value: "perguruan", label: "Perguruan" }]} />
+          </div>
+        {/if}
+        {#if discipline === "2"}
+          <button type="button" role="checkbox" aria-checked={hasVr} onclick={() => (hasVr = !hasVr)} class="{SECONDARY} !gap-2.5"><Tick on={hasVr} />Video review</button>
+        {/if}
+      </Fold>
     </div>
   </div>
-{/if}
+</Dialog>

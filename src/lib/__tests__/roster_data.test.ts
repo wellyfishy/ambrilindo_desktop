@@ -31,7 +31,7 @@ describe("festival roster after a save of Jadwal", () => {
   it("moves the class to the tatami of Jadwal and keeps every pair, the bye last", async () => {
     expect(await syncFestivalTatamis(9, day([[2, 10], [2, 11]]))).toBe(true);
     expect(saves()).toEqual([
-      ["save_festival_roster_state", { eventId: 9, rosterState: { tatami_assignments: { "1": [], "2": [10, 11] }, athlete_pairings: { "10": [5, 3, 4], "11": [8, 7] } } }],
+      ["save_festival_roster_state", { eventId: 9, rosterState: { tatami_assignments: { "1": [], "2": [10, 11] }, athlete_pairings: { "10": [5, 3, 4], "11": [8, 7] }, manual_order: true } }],
     ]);
   });
 
@@ -39,6 +39,14 @@ describe("festival roster after a save of Jadwal", () => {
     expect(await syncFestivalTatamis(9, day([[1, 10], [2, 11]]))).toBe(false);
     expect(await syncFestivalTatamis(9, day([]))).toBe(false);
     expect(saves()).toEqual([]);
+  });
+
+  it("takes over the order of Jadwal; what is not scheduled comes last", async () => {
+    expect(await syncFestivalTatamis(9, day([[2, 11], [2, 10]]))).toBe(true);
+    expect(saves()[0][1].rosterState.tatami_assignments).toEqual({ "1": [], "2": [11, 10] });
+    invoke.mockClear();
+    expect(await syncFestivalTatamis(9, day([[1, 11]]))).toBe(true);
+    expect(saves()[0][1].rosterState.tatami_assignments).toEqual({ "1": [11, 10], "2": [] });
   });
 
   it("an event with festival brackets never reads the festival roster", async () => {

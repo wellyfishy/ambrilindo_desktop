@@ -1,221 +1,189 @@
 <script lang="ts">
-  // Wasit & Juri channel: the referee database of the event (add, edit, import, photos).
-  // Assigning referees to a tatami / bout happens only in the Tatami Manager.
+  // The referees of the event (add, edit, import, photos). Who sits at which tatami is chosen in
+  // the Tatami channel.
   import { onMount } from "svelte";
   import { apiCall } from "$lib/api_client";
+  import { eventData, onePerRow, reason } from "$lib/eventData.svelte";
   import { subscribeRefereeUpdates } from "$lib/liveSync";
-  import { photoToWebp } from "$lib/refereeSeats";
-  import FuzzySelect, { type SelectOption } from "./FuzzySelect.svelte";
-  import RefereeAvatar from "./RefereeAvatar.svelte";
-  import WasitImportModal from "./WasitImportModal.svelte";
-  import WasitPhotoBulkModal from "./WasitPhotoBulkModal.svelte";
+  import { pop } from "$lib/motion";
+  import { matchPhoto, photoToWebp } from "$lib/refereeSeats";
   import type { WasitItem, SaveWasitPayload, PerguruanItem } from "$lib/types";
+  import BulkPictureModal from "./BulkPictureModal.svelte";
+  import DeleteDialog from "./DeleteDialog.svelte";
+  import Dialog, { FIELD, LABEL } from "./Dialog.svelte";
+  import FuzzySelect, { type SelectOption } from "./FuzzySelect.svelte";
+  import ListPage, { PRIMARY, SECONDARY, type ListTab } from "./ListPage.svelte";
+  import RefereeAvatar from "./RefereeAvatar.svelte";
+  import RowActions from "./RowActions.svelte";
+  import WasitImportModal from "./WasitImportModal.svelte";
 
   interface Props {
     eventId: number;
-    onShowToast?: (msg: string) => void;
+    onShowToast: (msg: string) => void;
   }
   let { eventId, onShowToast }: Props = $props();
 
-  let wasits = $state<WasitItem[]>([]);
-  let perguruans = $state<PerguruanItem[]>([]);
-  let isLoading = $state(true);
+  type Data = { wasits: WasitItem[]; perguruans: PerguruanItem[]; approval: boolean };
+  const data = eventData<Data>(
+    () => eventId,
+    { wasits: [], perguruans: [], approval: false },
+    async (id) => {
+      const [wasits, perguruans, settings] = await Promise.all([
+        apiCall<WasitItem[]>("get_wasits", { eventId: id, event_id: id }),
+        apiCall<PerguruanItem[]>("get_perguruans", { eventId: id, event_id: id }),
+        apiCall<{ require_chief_approval: boolean }>("get_event_referee_settings", { eventId: id }),
+      ]);
+      // One row per tatami assignment comes in, one per referee is shown.
+      const once = [...new Map((wasits ?? []).map((w) => [w.id, w])).values()];
+      return { wasits: once.sort((a, b) => a.nama_wasit.localeCompare(b.nama_wasit)), perguruans: perguruans ?? [], approval: !!settings?.require_chief_approval };
+    },
+    (msg) => onShowToast(msg),
+  );
+  let wasits = $derived(data.value.wasits);
+  const perRow = onePerRow();
+  onMount(() => subscribeRefereeUpdates(data.reload));
 
-  // Toolbar
-  let statusFilter = $state<"all" | "aktif" | "nonaktif" | "tanpa_foto">("all");
-  let perguruanFilter = $state<string>("all");
-  let searchKeyword = $state("");
+  // What is shown
+  type Tab = "all" | "active" | "inactive" | "no_photo";
+  let tab = $state<Tab>("all");
+  let search = $state("");
+  let perguruan = $state("all");
+  let page = $state<{ reveal: (id: number) => void } | null>(null);
 
-  // Add / edit modal
-  let isFormOpen = $state(false);
-  let editing = $state<WasitItem | null>(null);
-  let form = $state({ nama: "", perguruanId: null as number | null, kabKota: "", lisensi: "", noLisensi: "", keterangan: "", isActive: true });
-  let pendingPhotoDataUrl = $state<string | null>(null);
+  const inTab: Record<Tab, (w: WasitItem) => boolean> = { all: () => true, active: (w) => w.is_active, inactive: (w) => !w.is_active, no_photo: (w) => !w.foto };
+  const count = (key: Tab) => wasits.filter(inTab[key]).length;
+  let tabs = $derived<ListTab<Tab>[]>([
+    { key: "all", label: "Semua", count: wasits.length },
+    { key: "active", label: "Aktif", count: count("active") },
+    { key: "inactive", label: "Tidak aktif", count: count("inactive") },
+    { key: "no_photo", label: "Belum ada foto", count: count("no_photo"), warn: count("no_photo") > 0 },
+  ]);
+  let rows = $derived.by(() => {
+    const q = search.trim().toLowerCase();
+    return wasits.filter(
+      (w) =>
+        inTab[tab](w) &&
+        (perguruan === "all" || String(w.perguruan_id) === perguruan) &&
+        (!q || [w.nama_wasit, w.nama_perguruan, w.kab_kota, w.lisensi, w.no_lisensi, w.keterangan].join(" ").toLowerCase().includes(q)),
+    );
+  });
+  let perguruanOptions = $derived<SelectOption[]>(data.value.perguruans.map((p) => ({ value: String(p.id), label: p.nama_perguruan || `Perguruan #${p.id}` })));
+  let usedPerguruans = $derived.by(() => {
+    const used = new Set(wasits.map((w) => String(w.perguruan_id)));
+    return perguruanOptions.filter((p) => used.has(p.value));
+  });
+
+  // Bouts wait for the chief referee before they start
+  let isSavingApproval = $state(false);
+  async function toggleApproval() {
+    if (isSavingApproval) return;
+    const next = !data.value.approval;
+    const set = (approval: boolean) => (data.value = { ...data.value, approval });
+    isSavingApproval = true;
+    set(next);
+    try {
+      await apiCall("set_event_referee_settings", { eventId, requireChiefApproval: next });
+      onShowToast(next ? "Partai baru bisa mulai setelah wasitnya disetujui chief referee." : "Partai bisa mulai tanpa persetujuan Chief Referee.");
+    } catch (err) {
+      set(!next);
+      onShowToast(`Belum tersimpan: ${reason(err)}`);
+    } finally {
+      isSavingApproval = false;
+    }
+  }
+
+  // Add and edit
+  const LICENSES = ["Wasit WKF / AKF", "Wasit Nasional A", "Wasit Nasional B", "Juri Nasional A", "Juri Nasional B", "Wasit Daerah", "Juri Daerah"];
+  type Form = { id: number | null; name: string; perguruan: string | null; city: string; license: string; licenseNo: string; note: string; active: boolean; photo: string | null; newPhoto: string | null };
+  let form = $state<Form | null>(null);
   let formError = $state("");
   let isSaving = $state(false);
-  let isPhotoSaving = $state(false);
-  let togglingActiveId = $state<number | null>(null);
+  let isReadingPhoto = $state(false);
+  let nameField = $state<HTMLInputElement | null>(null);
 
-  // Delete confirmation
-  let toDelete = $state<WasitItem | null>(null);
-  let isDeleting = $state(false);
-
-  // Import & bulk photos
-  let isImportOpen = $state(false);
-  let isBulkPhotoOpen = $state(false);
-
-  const LICENSE_OPTIONS = ["Wasit WKF / AKF", "Wasit Nasional A", "Wasit Nasional B", "Juri Nasional A", "Juri Nasional B", "Wasit Daerah", "Juri Daerah"];
-
-  // Event setting: bouts need the chief referee's approval before they start
-  let requireApproval = $state(false);
-  let approvalSaving = $state(false);
-  async function loadSettings() {
-    try {
-      const s = await apiCall<{ require_chief_approval: boolean }>("get_event_referee_settings", { eventId });
-      requireApproval = !!s.require_chief_approval;
-    } catch (e) {
-      console.warn("loadSettings err:", e);
-    }
-  }
-  async function toggleApproval() {
-    approvalSaving = true;
-    try {
-      await apiCall("set_event_referee_settings", { eventId, requireChiefApproval: !requireApproval });
-      requireApproval = !requireApproval;
-      onShowToast?.(requireApproval ? "Partai wajib disetujui Chief Referee sebelum dimulai." : "Persetujuan Chief Referee dimatikan.");
-    } catch (e: any) {
-      onShowToast?.("Gagal menyimpan pengaturan: " + (e?.message || e));
-    } finally {
-      approvalSaving = false;
-    }
-  }
-
-  let lastLoadedEventId = $state<number | null>(null);
-
-  onMount(() => {
-    lastLoadedEventId = eventId;
-    Promise.all([loadWasits(), loadPerguruans(), loadSettings()]).finally(() => (isLoading = false));
-    // another laptop / tablet changed referees: reload
-    return subscribeRefereeUpdates(() => {
-      loadWasits();
-      loadSettings();
-    });
-  });
-
-  $effect(() => {
-    const id = eventId;
-    if (lastLoadedEventId !== null && id !== lastLoadedEventId) {
-      lastLoadedEventId = id;
-      isLoading = true;
-      Promise.all([loadWasits(), loadPerguruans(), loadSettings()]).finally(() => (isLoading = false));
-    }
-  });
-
-  async function loadWasits() {
-    try {
-      wasits = await apiCall<WasitItem[]>("get_wasits", { eventId, event_id: eventId });
-    } catch (e: any) {
-      onShowToast?.("Gagal memuat wasit: " + (e?.message || e));
-    }
-  }
-
-  async function loadPerguruans() {
-    try {
-      perguruans = await apiCall<PerguruanItem[]>("get_perguruans", { eventId, event_id: eventId });
-    } catch (e) {
-      console.warn("loadPerguruans err:", e);
-    }
-  }
-
-  // get_wasits returns one row per tatami assignment: one row per referee here
-  let uniqueWasits = $derived([...new Map(wasits.map((w) => [w.id, w])).values()]);
-
-  let activeCount = $derived(uniqueWasits.filter((w) => w.is_active).length);
-  let inactiveCount = $derived(uniqueWasits.length - activeCount);
-  let photoCount = $derived(uniqueWasits.filter((w) => w.foto).length);
-  let noPhotoCount = $derived(uniqueWasits.length - photoCount);
-
-  let perguruanFilterOptions = $derived<SelectOption[]>([
-    { value: "all", label: "Semua perguruan" },
-    ...[...new Map(uniqueWasits.filter((w) => w.perguruan_id).map((w) => [w.perguruan_id, w.nama_perguruan || `#${w.perguruan_id}`])).entries()]
-      .sort((a, b) => String(a[1]).localeCompare(String(b[1])))
-      .map(([id, nama]) => ({ value: String(id), label: String(nama) })),
-  ]);
-
-  let modalPerguruanOptions = $derived<SelectOption[]>([
-    { value: null, label: "-- Tanpa Perguruan --" },
-    ...perguruans.map((p) => ({ value: p.id, label: p.nama_perguruan || `[#${p.id}] Tanpa Nama` })),
-  ]);
-
-  let filtered = $derived(
-    uniqueWasits
-      .filter((w) => {
-        if (statusFilter === "aktif" && !w.is_active) return false;
-        if (statusFilter === "nonaktif" && w.is_active) return false;
-        if (statusFilter === "tanpa_foto" && w.foto) return false;
-        if (perguruanFilter !== "all" && String(w.perguruan_id) !== perguruanFilter) return false;
-        const q = searchKeyword.trim().toLowerCase();
-        if (q) {
-          const hay = [w.nama_wasit, w.nama_perguruan, w.kab_kota, w.lisensi, w.no_lisensi, w.keterangan].join(" ").toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      })
-      .sort((a, b) => a.nama_wasit.localeCompare(b.nama_wasit))
-  );
-
-  function resetFilters() {
-    statusFilter = "all";
-    perguruanFilter = "all";
-    searchKeyword = "";
-  }
-
-  function openCreate() {
-    editing = null;
-    form = { nama: "", perguruanId: null, kabKota: "", lisensi: "", noLisensi: "", keterangan: "", isActive: true };
-    pendingPhotoDataUrl = null;
+  function openForm(w?: WasitItem) {
     formError = "";
-    isFormOpen = true;
-  }
-
-  function openEdit(w: WasitItem) {
-    editing = w;
     form = {
-      nama: w.nama_wasit,
-      perguruanId: w.perguruan_id,
-      kabKota: w.kab_kota || "",
-      lisensi: w.lisensi || "",
-      noLisensi: w.no_lisensi || "",
-      keterangan: w.keterangan || "",
-      isActive: w.is_active,
+      id: w?.id ?? null,
+      name: w?.nama_wasit ?? "",
+      perguruan: w?.perguruan_id ? String(w.perguruan_id) : null,
+      city: w?.kab_kota ?? "",
+      license: w?.lisensi ?? "",
+      licenseNo: w?.no_lisensi ?? "",
+      note: w?.keterangan ?? "",
+      active: w?.is_active ?? true,
+      photo: w?.foto ?? null,
+      newPhoto: null,
     };
-    pendingPhotoDataUrl = null;
-    formError = "";
-    isFormOpen = true;
   }
 
-  async function handleSave() {
-    if (!form.nama.trim()) {
-      formError = "Nama wasit wajib diisi.";
+  async function choosePhoto(e: Event & { currentTarget: HTMLInputElement }) {
+    const file = e.currentTarget.files?.[0];
+    e.currentTarget.value = "";
+    if (!file || !form) return;
+    isReadingPhoto = true;
+    formError = "";
+    try {
+      const { dataUrl } = await photoToWebp(file);
+      if (form) form.newPhoto = dataUrl;
+    } catch {
+      formError = "Gambar itu tidak bisa dibaca. Coba foto lain.";
+    } finally {
+      isReadingPhoto = false;
+    }
+  }
+
+  async function save() {
+    if (!form || isSaving) return;
+    const { id, newPhoto } = form;
+    const name = form.name.trim().toUpperCase();
+    if (!name) {
+      formError = "Isi nama wasitnya dulu.";
+      nameField?.focus();
       return;
     }
-    const payload: SaveWasitPayload = {
-      id: editing ? editing.id : null,
+    const input: SaveWasitPayload = {
+      id,
       event_id: eventId,
-      nama_wasit: form.nama.trim().toUpperCase(),
-      perguruan_id: form.perguruanId,
-      kab_kota: form.kabKota.trim() ? form.kabKota.trim().toUpperCase() : null,
-      lisensi: form.lisensi.trim() || null,
-      no_lisensi: form.noLisensi.trim() || null,
-      is_active: form.isActive,
-      keterangan: form.keterangan.trim() ? form.keterangan.trim().toUpperCase() : null,
+      nama_wasit: name,
+      perguruan_id: form.perguruan ? Number(form.perguruan) : null,
+      kab_kota: form.city.trim().toUpperCase() || null,
+      lisensi: form.license.trim() || null,
+      no_lisensi: form.licenseNo.trim() || null,
+      is_active: form.active,
+      keterangan: form.note.trim().toUpperCase() || null,
     };
     isSaving = true;
     formError = "";
     try {
-      const savedId = await apiCall<number>("save_wasit", { input: payload });
-      if (!editing && pendingPhotoDataUrl && savedId > 0) {
+      const saved = (await apiCall<number>("save_wasit", { input })) || id || 0;
+      // The referee exists from here on: trying again must not add a second one.
+      if (form) form.id = saved;
+      if (newPhoto) {
         try {
-          await apiCall<string>("save_wasit_photo", { wasitId: savedId, base64Data: pendingPhotoDataUrl });
-        } catch (photoErr: any) {
-          onShowToast?.("Wasit tersimpan, namun foto gagal diunggah: " + (photoErr?.message || photoErr));
+          await apiCall<string>("save_wasit_photo", { wasitId: saved, base64Data: newPhoto });
+        } catch (err) {
+          await data.reload();
+          formError = `${name} sudah tersimpan, tapi fotonya belum: ${reason(err)}`;
+          return;
         }
       }
-      isFormOpen = false;
-      pendingPhotoDataUrl = null;
-      onShowToast?.(editing ? "Data wasit diperbarui." : "Wasit baru ditambahkan.");
-      await loadWasits();
-    } catch (e: any) {
-      formError = "Gagal menyimpan: " + (e?.message || e);
+      await data.reload();
+      onShowToast(id ? `${name} disimpan.` : `${name} ditambahkan.`);
+      form = null;
+      page?.reveal(saved);
+    } catch (err) {
+      formError = reason(err);
     } finally {
       isSaving = false;
     }
   }
 
-  async function toggleWasitActive(w: WasitItem) {
-    if (togglingActiveId !== null) return;
-    togglingActiveId = w.id;
-    const nextActive = !w.is_active;
+  /** The switch answers at once; it goes back when saving fails. */
+  async function toggleActive(w: WasitItem) {
+    const next = !w.is_active;
+    const set = (value: boolean) => (data.value = { ...data.value, wasits: wasits.map((x) => (x.id === w.id ? { ...x, is_active: value } : x)) });
+    set(next);
     try {
       await apiCall("save_wasit", {
         input: {
@@ -226,528 +194,212 @@
           kab_kota: w.kab_kota || null,
           lisensi: w.lisensi || null,
           no_lisensi: w.no_lisensi || null,
-          is_active: nextActive,
+          is_active: next,
           keterangan: w.keterangan || null,
         } satisfies SaveWasitPayload,
       });
-      wasits = wasits.map((item) => (item.id === w.id ? { ...item, is_active: nextActive } : item));
-      onShowToast?.(`${w.nama_wasit}: ${nextActive ? "Aktif" : "Non-aktif"}`);
-    } catch (e: any) {
-      onShowToast?.("Gagal mengubah status wasit: " + (e?.message || e));
-    } finally {
-      togglingActiveId = null;
+    } catch (err) {
+      set(!next);
+      onShowToast(`Status ${w.nama_wasit} belum tersimpan: ${reason(err)}`);
     }
   }
 
-  async function handlePhotoPick(file: File | undefined) {
-    if (!file) return;
-    isPhotoSaving = true;
-    formError = "";
-    try {
-      const { dataUrl } = await photoToWebp(file);
-      if (editing) {
-        const path = await apiCall<string>("save_wasit_photo", { wasitId: editing.id, base64Data: dataUrl });
-        editing = { ...editing, foto: path };
-        onShowToast?.("Foto wasit tersimpan.");
-        await loadWasits();
-      } else {
-        pendingPhotoDataUrl = dataUrl;
-      }
-    } catch (e: any) {
-      formError = "Gagal memproses foto: " + (e?.message || e);
-    } finally {
-      isPhotoSaving = false;
-    }
-  }
+  // Delete
+  let toDelete = $state<WasitItem | null>(null);
+  let deleteError = $state("");
+  let isDeleting = $state(false);
 
   async function confirmDelete() {
     if (!toDelete) return;
+    const { id, nama_wasit } = toDelete;
     isDeleting = true;
+    deleteError = "";
     try {
-      await apiCall("delete_wasit", { wasitId: toDelete.id, wasit_id: toDelete.id, id: toDelete.id });
-      onShowToast?.(`Wasit "${toDelete.nama_wasit}" dihapus.`);
+      await apiCall("delete_wasit", { wasitId: id, wasit_id: id, id });
       toDelete = null;
-      await loadWasits();
-    } catch (e: any) {
-      onShowToast?.("Gagal menghapus wasit: " + (e?.message || e));
+      onShowToast(`${nama_wasit} dihapus.`);
+      await data.reload();
+    } catch (err) {
+      deleteError = reason(err);
     } finally {
       isDeleting = false;
     }
   }
 
-  const inputCls = "w-full bg-[#111215] text-xs text-zinc-200 px-3 py-2 rounded-xl border border-white/[0.1] focus:border-white outline-none transition-colors placeholder-zinc-500 select-text";
-
-  // Stat cards double as the filter (replaces the separate metric cards + pills).
-  let statusTabs = $derived<{ key: typeof statusFilter; label: string; count: number; warn?: boolean }[]>([
-    { key: "all", label: "Semua", count: uniqueWasits.length },
-    { key: "aktif", label: "Aktif", count: activeCount },
-    { key: "nonaktif", label: "Non-aktif", count: inactiveCount },
-    { key: "tanpa_foto", label: "Tanpa foto", count: noPhotoCount, warn: noPhotoCount > 0 },
-  ]);
+  let isImportOpen = $state(false);
+  let isBulkOpen = $state(false);
 </script>
 
-<svelte:window
-  onkeydown={(e) => {
-    if (e.key !== "Escape") return;
-    if (toDelete && !isDeleting) toDelete = null;
-    else if (isFormOpen && !isSaving) isFormOpen = false;
-  }}
-/>
+<ListPage
+  bind:this={page}
+  noun="wasit"
+  total={wasits.length}
+  {rows}
+  loaded={data.loaded}
+  error={data.error}
+  onretry={data.start}
+  {tabs}
+  bind:tab
+  bind:search
+  searchHint="Cari nama, kota, atau lisensi"
+  view={perguruan}
+  filtered={perguruan !== "all"}
+  onreset={() => (perguruan = "all")}
+  columns={[
+    { label: "Nama", width: "w-[28%] xl:w-[32%]", picture: true, second: true },
+    { label: "Asal", second: true },
+    { label: "Lisensi", second: true },
+    { label: "Status", width: "w-28 xl:w-36", button: true, center: true },
+    { label: "Tombol", width: "w-28", silent: true },
+  ]}
+  icon="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"
+>
+  {#snippet actions()}
+    <button type="button" onclick={() => (isImportOpen = true)} class={SECONDARY}>
+      <svg class="w-4 h-4 text-emerald-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 5h16v14H4zM4 10h16M4 15h16M10 5v14" /></svg>
+      Ambil dari Excel
+    </button>
+    <button type="button" onclick={() => (isBulkOpen = true)} disabled={wasits.length === 0} class={SECONDARY}>
+      <svg class="w-4 h-4 text-sky-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16l4.6-4.6a2 2 0 012.8 0L16 16m-2-2l1.6-1.6a2 2 0 012.8 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
+      Isi banyak foto
+    </button>
+    <button type="button" onclick={() => openForm()} class={PRIMARY}>
+      <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14" /></svg>
+      Tambah wasit
+    </button>
+  {/snippet}
 
-<div class="h-full flex flex-col p-6 select-none bg-[#14161b] text-zinc-200 overflow-hidden font-sans relative">
-  <!-- Header -->
-  <div class="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-white/[0.08] gap-4 shrink-0">
-    <div>
-      <div class="flex items-center space-x-2.5">
-        <h2 class="text-xl font-black text-white tracking-tight uppercase">Wasit dan juri</h2>
-        <span class="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-white/[0.06] text-zinc-300 border border-white/[0.1] tabular-nums">
-          {uniqueWasits.length}
-        </span>
+  {#snippet filters()}
+    <FuzzySelect items={usedPerguruans} bind:value={perguruan} placeholder="Perguruan" allowClear clearLabel="Semua perguruan" clearValue="all" class="w-44" />
+    <button
+      type="button"
+      role="switch"
+      aria-checked={data.value.approval}
+      disabled={!data.loaded || !!data.error}
+      onclick={toggleApproval}
+      title="Partai baru bisa mulai setelah wasitnya disetujui chief referee"
+      class="h-10 px-3.5 font-semibold text-sm rounded-xl border transition-colors flex items-center gap-2.5 whitespace-nowrap cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300/60 {data.value.approval
+        ? 'bg-violet-500/20 text-violet-100 border-violet-400/60'
+        : 'bg-[#181a20] text-zinc-300 border-white/[0.1] hover:text-white'}"
+    >
+      <span class="w-8 h-[18px] rounded-full p-0.5 transition-colors {data.value.approval ? 'bg-violet-400' : 'bg-zinc-600'}" aria-hidden="true">
+        <span class="block w-3.5 h-3.5 rounded-full bg-white transition-transform {data.value.approval ? 'translate-x-3.5' : ''}"></span>
+      </span>
+      Wajib persetujuan chief referee
+    </button>
+  {/snippet}
+
+  {#snippet row(w)}
+    <td class="px-4 py-2">
+      <div class="flex items-center gap-3 min-w-0">
+        <RefereeAvatar foto={w.foto} nama={w.nama_wasit} size={40} />
+        <div class="min-w-0">
+          <p class="font-semibold leading-snug break-words {w.is_active ? 'text-white' : 'text-zinc-400'}">{w.nama_wasit}</p>
+          {#if w.keterangan}<p class="text-[13px] text-zinc-400 break-words">{w.keterangan}</p>{/if}
+        </div>
       </div>
-      <p class="text-xs text-zinc-400 mt-1">Penugasan ke tatami dan partai dilakukan di Tatami Manager.</p>
-    </div>
-
-    <div class="flex items-center space-x-2 shrink-0 self-start sm:self-auto">
+    </td>
+    <td class="px-4 py-2">
+      <p class={w.kab_kota ? "text-zinc-100" : "text-zinc-400"}>{w.kab_kota || "Kota belum diisi"}</p>
+      <p class="text-[13px] text-zinc-400 truncate" title={w.nama_perguruan}>{w.nama_perguruan || "Tanpa perguruan"}</p>
+    </td>
+    <td class="px-4 py-2">
+      <p class={w.lisensi ? "text-zinc-100" : "text-zinc-400"}>{w.lisensi || "Belum diisi"}</p>
+      {#if w.no_lisensi}<p class="text-[13px] text-zinc-400 tabular-nums break-all">{w.no_lisensi}</p>{/if}
+    </td>
+    <td class="px-4 py-2 text-center">
       <button
         type="button"
         role="switch"
-        aria-checked={requireApproval}
-        disabled={approvalSaving}
-        onclick={toggleApproval}
-        title="Partai baru bisa dimulai di control panel setelah wasit & juri disetujui Chief Referee"
-        class="h-9 px-3.5 font-semibold text-xs rounded-xl border transition-colors flex items-center gap-2 cursor-pointer disabled:opacity-50 {requireApproval
-          ? 'bg-violet-500/15 text-violet-100 border-violet-400/50'
-          : 'bg-white/[0.04] text-zinc-300 border-white/[0.1] hover:bg-white/[0.08]'}"
+        aria-checked={w.is_active}
+        aria-label="{w.nama_wasit} aktif"
+        onclick={() => perRow(w.id, () => toggleActive(w))}
+        class="h-9 min-w-[96px] px-3 rounded-lg text-[13px] font-semibold border transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300/60 {w.is_active
+          ? 'text-emerald-200 bg-emerald-500/10 border-emerald-400/35 hover:bg-emerald-500/20'
+          : 'text-zinc-400 border-white/[0.1] hover:text-white hover:bg-white/[0.06]'}"
       >
-        <span class="relative inline-block w-7 h-4 rounded-full transition {requireApproval ? 'bg-violet-400' : 'bg-zinc-600'}">
-          <span class="absolute top-0.5 w-3 h-3 rounded-full bg-white transition-all {requireApproval ? 'left-3.5' : 'left-0.5'}"></span>
-        </span>
-        <span>Persetujuan Chief Referee</span>
+        {#key w.is_active}<span in:pop class="inline-block">{w.is_active ? "Aktif" : "Tidak aktif"}</span>{/key}
       </button>
-      <button
-        type="button"
-        onclick={() => (isImportOpen = true)}
-        class="h-9 px-3.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 hover:text-white font-semibold text-xs rounded-xl border border-white/[0.1] transition-colors flex items-center space-x-1.5 active:scale-95 cursor-pointer"
-      >
-        <svg class="w-3.5 h-3.5 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
-        </svg>
-        <span>Import Excel</span>
-      </button>
-      <button
-        type="button"
-        onclick={() => (isBulkPhotoOpen = true)}
-        disabled={uniqueWasits.length === 0}
-        class="h-9 px-3.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 hover:text-white font-semibold text-xs rounded-xl border border-white/[0.1] transition-colors flex items-center space-x-1.5 active:scale-95 disabled:opacity-40 cursor-pointer"
-      >
-        <svg class="w-3.5 h-3.5 text-sky-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
-        </svg>
-        <span>Foto massal</span>
-      </button>
-      <button
-        type="button"
-        onclick={openCreate}
-        class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl transition-colors flex items-center space-x-1.5 active:scale-95 shadow-md cursor-pointer"
-      >
-        <svg class="w-3.5 h-3.5 text-black" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 4v16m8-8H4" />
-        </svg>
-        <span>Tambah wasit</span>
-      </button>
-    </div>
-  </div>
+    </td>
+    <td class="px-4 py-2"><RowActions name={w.nama_wasit} onedit={() => openForm(w)} ondelete={() => ((deleteError = ""), (toDelete = w))} /></td>
+  {/snippet}
 
-  <!-- Status: stat cards that are also the filter -->
-  <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 my-4 shrink-0" role="radiogroup" aria-label="Filter wasit">
-    {#each statusTabs as tab (tab.key)}
-      {@const selected = statusFilter === tab.key}
-      <button
-        type="button"
-        role="radio"
-        aria-checked={selected}
-        onclick={() => (statusFilter = tab.key)}
-        class="text-left rounded-xl px-3 py-2.5 border transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 {selected
-          ? 'bg-white/[0.08] border-white/50'
-          : tab.warn
-            ? 'bg-[#181a20] border-amber-500/30 hover:border-amber-500/50'
-            : 'bg-[#181a20] border-white/[0.08] hover:border-white/20'}"
-      >
-        <span class="flex items-center gap-1.5 text-xs font-semibold {tab.warn ? 'text-amber-300' : 'text-zinc-400'}">
-          {#if tab.warn}
-            <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z" /></svg>
-          {/if}
-          {tab.label}
-        </span>
-        <span class="block mt-1 text-2xl font-black font-mono tabular-nums {tab.warn ? 'text-amber-300' : 'text-white'}">{tab.count}</span>
-      </button>
-    {/each}
-  </div>
+  {#snippet empty()}
+    <button type="button" onclick={() => (isImportOpen = true)} class={PRIMARY}>Ambil dari Excel</button>
+    <button type="button" onclick={() => openForm()} class={SECONDARY}>Tulis sendiri</button>
+  {/snippet}
+</ListPage>
 
-  <!-- Toolbar: search first, then perguruan -->
-  <div class="flex flex-wrap items-center gap-2 mb-3 shrink-0">
-    <div class="relative flex-1 min-w-[220px]">
-      <svg class="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
-      <input
-        type="text"
-        bind:value={searchKeyword}
-        placeholder="Cari nama, perguruan, kota, atau lisensi"
-        aria-label="Cari wasit"
-        class="w-full h-9 bg-[#181a20] text-sm text-white pl-9 pr-9 rounded-xl border border-white/[0.1] focus:border-white outline-none transition-colors placeholder-zinc-500 select-text"
-      />
-      {#if searchKeyword}
-        <button
-          type="button"
-          onclick={() => (searchKeyword = "")}
-          aria-label="Hapus pencarian"
-          class="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-md text-zinc-500 hover:text-white hover:bg-white/[0.08] flex items-center justify-center cursor-pointer"
-        >
-          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
-        </button>
-      {/if}
-    </div>
-
-    <FuzzySelect
-      items={perguruanFilterOptions}
-      bind:value={perguruanFilter}
-      placeholder="Perguruan"
-      allowClear={true}
-      clearLabel="Semua perguruan"
-      clearValue="all"
-      compact={true}
-      class="w-48"
-    />
-
-    {#if statusFilter !== "all" || perguruanFilter !== "all" || searchKeyword}
-      <button
-        type="button"
-        onclick={resetFilters}
-        class="h-9 px-3 rounded-xl text-xs font-semibold text-zinc-300 hover:text-white hover:bg-white/[0.06] transition cursor-pointer"
-      >
-        Reset filter
-      </button>
-    {/if}
-  </div>
-
-  <!-- Referee table -->
-  <div class="flex-1 bg-[#181a20] border border-white/[0.08] rounded-2xl overflow-hidden flex flex-col shadow-lg min-h-0">
-    {#if isLoading && uniqueWasits.length === 0}
-      <div class="flex-1 flex flex-col items-center justify-center p-8 gap-3" role="status">
-        <svg class="w-8 h-8 animate-spin text-zinc-500" fill="none" viewBox="0 0 24 24" aria-hidden="true"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" /><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" /></svg>
-        <p class="text-sm text-zinc-400">Memuat data wasit…</p>
-      </div>
-    {:else if filtered.length === 0}
-      <div class="flex-1 flex flex-col items-center justify-center p-8 gap-3 text-center">
-        <div class="w-12 h-12 rounded-2xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-zinc-500" aria-hidden="true">
-          <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" /></svg>
-        </div>
-        {#if uniqueWasits.length === 0}
-          <p class="text-sm font-bold text-white">Belum ada wasit</p>
-          <div class="flex items-center gap-2">
-            <button type="button" onclick={() => (isImportOpen = true)} class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl shadow-md cursor-pointer">
-              Import Excel
-            </button>
-            <button type="button" onclick={openCreate} class="h-9 px-3.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-xs font-semibold text-zinc-200 hover:text-white border border-white/[0.1] transition-colors cursor-pointer">
-              Tambah manual
-            </button>
-          </div>
-        {:else}
-          <p class="text-sm font-bold text-white">Tidak ada wasit yang cocok</p>
-          <button type="button" onclick={resetFilters} class="h-9 px-3.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-xs font-semibold text-zinc-200 hover:text-white border border-white/[0.1] transition-colors cursor-pointer">
-            Reset filter
-          </button>
-        {/if}
-      </div>
-    {:else}
-      <div class="flex-1 overflow-y-auto min-h-0">
-        <table class="w-full text-left border-collapse text-[13px] select-text">
-          <thead class="bg-[#111215] sticky top-0 z-10 border-b border-white/[0.08] text-zinc-400 text-xs select-none">
-            <tr>
-              <th scope="col" class="px-4 py-2.5 font-semibold">Wasit / juri</th>
-              <th scope="col" class="px-4 py-2.5 font-semibold">Asal</th>
-              <th scope="col" class="px-4 py-2.5 font-semibold">Lisensi</th>
-              <th scope="col" class="w-28 px-4 py-2.5 font-semibold">Status</th>
-              <th scope="col" class="w-24 px-4 py-2.5"><span class="sr-only">Aksi</span></th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-white/[0.05]">
-            {#each filtered as w (w.id)}
-              <tr class="hover:bg-white/[0.025] transition-colors">
-                <!-- Wasit -->
-                <td class="px-4 py-2">
-                  <div class="flex items-center gap-3 min-w-0">
-                    <RefereeAvatar foto={w.foto} nama={w.nama_wasit} size={36} />
-                    <div class="min-w-0">
-                      <p class="flex items-center gap-2 min-w-0">
-                        <span class="font-semibold truncate {w.is_active ? 'text-white' : 'text-zinc-400'}">{w.nama_wasit}</span>
-                        {#if w.keterangan}
-                          <span class="px-1.5 rounded text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">{w.keterangan}</span>
-                        {/if}
-                      </p>
-                      <p class="mt-0.5 text-xs flex items-center gap-2">
-                        {#if !w.foto}
-                          <span class="text-amber-300/90">Belum berfoto</span>
-                        {/if}
-                      </p>
-                    </div>
-                  </div>
-                </td>
-
-                <!-- Asal: kota + perguruan -->
-                <td class="px-4 py-2">
-                  <p class="text-zinc-100">{w.kab_kota || "—"}</p>
-                  <p class="mt-0.5 text-xs text-zinc-500 truncate max-w-[220px]" title={w.nama_perguruan || ""}>{w.nama_perguruan || "Tanpa perguruan"}</p>
-                </td>
-
-                <!-- Lisensi -->
-                <td class="px-4 py-2">
-                  <p class="text-zinc-100">{w.lisensi || "—"}</p>
-                  {#if w.no_lisensi}
-                    <p class="mt-0.5 text-xs font-mono text-zinc-500">{w.no_lisensi}</p>
-                  {/if}
-                </td>
-
-                <!-- Status (1-click toggle Aktif / Non-aktif) -->
-                <td class="px-4 py-2">
-                  <button
-                    type="button"
-                    onclick={() => toggleWasitActive(w)}
-                    disabled={togglingActiveId === w.id}
-                    aria-pressed={w.is_active}
-                    title={w.is_active ? "Klik untuk menonaktifkan wasit ini" : "Klik untuk mengaktifkan wasit ini"}
-                    class="h-8 px-2.5 -ml-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 {w.is_active
-                      ? 'text-zinc-200 hover:bg-white/[0.07]'
-                      : 'text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.06]'}"
-                  >
-                    {#if w.is_active}
-                      <svg class="w-4 h-4 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
-                      <span>Aktif</span>
-                    {:else}
-                      <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="8" /><path stroke-linecap="round" d="M8 12h8" /></svg>
-                      <span>Non-aktif</span>
-                    {/if}
-                  </button>
-                </td>
-
-                <!-- Actions -->
-                <td class="px-4 py-2">
-                  <div class="flex items-center justify-end gap-1">
-                    <button
-                      type="button"
-                      onclick={() => openEdit(w)}
-                      class="w-9 h-9 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] flex items-center justify-center transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-                      title={`Ubah ${w.nama_wasit}`}
-                      aria-label={`Ubah ${w.nama_wasit}`}
-                    >
-                      <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M16.9 4.5l1.6-1.7a1.9 1.9 0 112.7 2.7L10.6 16.1a4.5 4.5 0 01-1.9 1.1L6 18l.8-2.7a4.5 4.5 0 011.1-1.9l9-8.9z" /></svg>
-                    </button>
-                    <button
-                      type="button"
-                      onclick={() => (toDelete = w)}
-                      class="w-9 h-9 rounded-lg text-zinc-400 hover:text-rose-300 hover:bg-rose-500/10 flex items-center justify-center transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400/50"
-                      title={`Hapus ${w.nama_wasit}`}
-                      aria-label={`Hapus ${w.nama_wasit}`}
-                    >
-                      <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 7h16M10 11v6M14 11v6M5 7l1 12a2 2 0 002 2h8a2 2 0 002-2l1-12M9 7V4a1 1 0 011-1h4a1 1 0 011 1v3" /></svg>
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
-
-      <div class="bg-[#111215] border-t border-white/[0.08] px-4 py-2.5 flex items-center justify-between text-xs text-zinc-400 shrink-0 tabular-nums">
-        <span>{filtered.length} dari {uniqueWasits.length} wasit</span>
-      </div>
-    {/if}
-  </div>
-</div>
-
-<!-- Modal: Tambah / Edit Wasit -->
-{#if isFormOpen}
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 select-none"
-    role="presentation"
-    onclick={(e) => {
-      if (e.target === e.currentTarget && !isSaving) isFormOpen = false;
-    }}
-  >
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={editing ? "Edit Data Wasit" : "Tambah Wasit Baru"}
-      class="bg-[#181a20] border border-white/10 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden flex flex-col animate-in zoom-in-95 duration-150"
-    >
-      <div class="px-6 py-4 bg-[#111215] border-b border-white/[0.08] flex items-center justify-between">
-        <h3 class="text-sm font-bold text-white tracking-tight">{editing ? "Edit Data Wasit" : "Tambah Wasit Baru"}</h3>
-        <button type="button" onclick={() => (isFormOpen = false)} class="text-zinc-500 hover:text-white transition-colors cursor-pointer" aria-label="Tutup">✕</button>
-      </div>
-
-      <div class="p-6 space-y-4 overflow-y-auto max-h-[70vh]">
-        {#if formError}
-          <div class="bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs px-3 py-2 rounded-xl">{formError}</div>
-        {/if}
-
-        <div class="flex items-center gap-3">
-          {#if editing}
-            <RefereeAvatar foto={editing.foto} nama={editing.nama_wasit} size={72} rounded="rounded-xl" />
-          {:else if pendingPhotoDataUrl}
-            <img src={pendingPhotoDataUrl} alt="Preview foto wasit" class="w-[72px] h-[72px] rounded-xl object-cover border border-white/10 shrink-0" />
-          {:else}
-            <RefereeAvatar foto={null} nama={form.nama || "W"} size={72} rounded="rounded-xl" />
-          {/if}
-          <div class="flex flex-wrap items-center gap-2">
-            <label class="h-9 px-3.5 inline-flex items-center bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl cursor-pointer transition-colors">
-              {isPhotoSaving ? "Memproses…" : editing?.foto || pendingPhotoDataUrl ? "Ganti Foto" : "Unggah Foto"}
-              <input
-                type="file"
-                accept="image/*"
-                class="hidden"
-                disabled={isPhotoSaving}
-                onchange={(e) => {
-                  const f = e.currentTarget.files?.[0];
-                  e.currentTarget.value = "";
-                  handlePhotoPick(f);
-                }}
-              />
-            </label>
-            {#if !editing && pendingPhotoDataUrl}
-              <button
-                type="button"
-                onclick={() => (pendingPhotoDataUrl = null)}
-                class="h-9 px-3 text-xs font-semibold text-rose-400 hover:text-rose-300 cursor-pointer"
-              >
-                Hapus
-              </button>
-            {/if}
-          </div>
-        </div>
-
-        <div>
-          <label for="wasit-nama" class="block text-xs font-semibold text-zinc-300 mb-1.5">Nama Lengkap <span class="text-rose-400">*</span></label>
-          <input id="wasit-nama" type="text" bind:value={form.nama} placeholder="Contoh: SURYA DHARMA" class="{inputCls} font-semibold uppercase text-white" />
-        </div>
-
-        <div class="grid grid-cols-2 gap-3">
-          <div>
-            <label for="wasit-perguruan" class="block text-xs font-semibold text-zinc-300 mb-1.5">Perguruan</label>
-            <FuzzySelect
-              id="wasit-perguruan"
-              items={modalPerguruanOptions}
-              bind:value={form.perguruanId}
-              placeholder="Pilih Perguruan..."
-              allowClear={true}
-              clearLabel="-- Tanpa Perguruan --"
-              clearValue={null}
-              class="w-full"
-            />
-          </div>
-          <div>
-            <label for="wasit-kabkota" class="block text-xs font-semibold text-zinc-300 mb-1.5">Kab / Kota</label>
-            <input id="wasit-kabkota" type="text" bind:value={form.kabKota} placeholder="Contoh: SAMARINDA" class="{inputCls} uppercase" />
-          </div>
-        </div>
-
-        <div class="grid grid-cols-2 gap-3">
-          <div>
-            <label for="wasit-lisensi" class="block text-xs font-semibold text-zinc-300 mb-1.5">Lisensi</label>
-            <select id="wasit-lisensi" bind:value={form.lisensi} class="{inputCls} cursor-pointer">
-              <option value="">— Belum diisi —</option>
-              {#each LICENSE_OPTIONS as lic (lic)}
-                <option value={lic}>{lic}</option>
-              {/each}
-              {#if form.lisensi && !LICENSE_OPTIONS.includes(form.lisensi)}
-                <option value={form.lisensi}>{form.lisensi}</option>
+{#if form}
+  <Dialog title={form.id ? "Ubah wasit" : "Tambah wasit"} submit="Simpan" busy={isSaving} disabled={isReadingPhoto} error={formError} width="max-w-xl" onclose={() => (form = null)} onsubmit={save}>
+    <div class="space-y-4">
+      <div class="flex items-end gap-4">
+        <div class="shrink-0">
+          {#key form.newPhoto}
+            <div in:pop>
+              {#if form.newPhoto}
+                <img src={form.newPhoto} alt="Foto baru" class="w-20 h-20 rounded-xl object-cover object-top" />
+              {:else}
+                <RefereeAvatar foto={form.photo} nama={form.name || "?"} size={80} rounded="rounded-xl" />
               {/if}
-            </select>
-          </div>
-          <div>
-            <label for="wasit-nolisensi" class="block text-xs font-semibold text-zinc-300 mb-1.5">No. Lisensi</label>
-            <input id="wasit-nolisensi" type="text" bind:value={form.noLisensi} class="{inputCls} font-mono" />
+            </div>
+          {/key}
+        </div>
+        <div class="flex-1 min-w-0">
+          <label for="wasit-name" class={LABEL}>Nama lengkap</label>
+          <div class="flex gap-2">
+            <input data-first bind:this={nameField} id="wasit-name" type="text" bind:value={form.name} oninput={() => (formError = "")} placeholder="Contoh: SURYA DHARMA" autocomplete="off" class="{FIELD} font-semibold uppercase placeholder:normal-case placeholder:font-normal" />
+            <label class="{SECONDARY} !h-11 focus-within:ring-2 focus-within:ring-white/40 {isReadingPhoto ? 'working' : ''}">
+              <span class="relative">{form.newPhoto || form.photo ? "Ganti foto" : "Pilih foto"}</span>
+              <input type="file" accept="image/*" disabled={isReadingPhoto || isSaving} onchange={choosePhoto} class="sr-only" />
+            </label>
           </div>
         </div>
-
+      </div>
+      <div class="grid grid-cols-2 gap-x-3 gap-y-4">
         <div>
-          <label for="wasit-keterangan" class="block text-xs font-semibold text-zinc-300 mb-1.5">Keterangan</label>
-          <input id="wasit-keterangan" type="text" bind:value={form.keterangan} placeholder="Contoh: CHIEF REFEREE" class="{inputCls} uppercase" />
+          <label for="wasit-perguruan" class={LABEL}>Perguruan</label>
+          <FuzzySelect id="wasit-perguruan" items={perguruanOptions} bind:value={form.perguruan} placeholder="Tanpa perguruan" allowClear clearLabel="Tanpa perguruan" clearValue={null} class="w-full" />
         </div>
-
-        <label class="flex items-center space-x-2.5 cursor-pointer pt-1">
-          <input type="checkbox" bind:checked={form.isActive} class="rounded border-white/20 bg-black/40 text-white focus:ring-0 cursor-pointer w-4 h-4" />
-          <span class="text-xs font-semibold text-zinc-200">Aktif (bisa dipilih di Tatami Manager)</span>
-        </label>
+        <div>
+          <label for="wasit-city" class={LABEL}>Kabupaten / kota</label>
+          <input id="wasit-city" type="text" bind:value={form.city} placeholder="Contoh: SAMARINDA" autocomplete="off" class="{FIELD} !h-10 uppercase placeholder:normal-case" />
+        </div>
+        <div>
+          <label for="wasit-license" class={LABEL}>Lisensi</label>
+          <select id="wasit-license" bind:value={form.license} class="{FIELD} cursor-pointer">
+            <option value="">Belum diisi</option>
+            {#each LICENSES as license (license)}<option value={license}>{license}</option>{/each}
+            {#if form.license && !LICENSES.includes(form.license)}<option value={form.license}>{form.license}</option>{/if}
+          </select>
+        </div>
+        <div>
+          <label for="wasit-license-no" class={LABEL}>Nomor lisensi</label>
+          <input id="wasit-license-no" type="text" bind:value={form.licenseNo} placeholder="Boleh kosong" autocomplete="off" class={FIELD} />
+        </div>
       </div>
-
-      <div class="px-6 py-3.5 bg-[#111215] border-t border-white/[0.08] flex items-center justify-end space-x-2">
-        <button
-          type="button"
-          onclick={() => (isFormOpen = false)}
-          disabled={isSaving}
-          class="h-9 px-3.5 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl hover:bg-white/[0.08] hover:text-white transition-colors cursor-pointer"
-        >
-          Batal
-        </button>
-        <button
-          type="button"
-          onclick={handleSave}
-          disabled={isSaving}
-          class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl transition-colors shadow-md active:scale-95 disabled:opacity-50 cursor-pointer"
-        >
-          {isSaving ? "Menyimpan..." : editing ? "Simpan Perubahan" : "Simpan Wasit"}
-        </button>
+      <div>
+        <label for="wasit-note" class={LABEL}>Keterangan</label>
+        <input id="wasit-note" type="text" bind:value={form.note} placeholder="Contoh: CHIEF REFEREE" autocomplete="off" class="{FIELD} uppercase placeholder:normal-case" />
       </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={form.active}
+        onclick={() => form && (form.active = !form.active)}
+        class="w-full h-12 px-3.5 rounded-xl border flex items-center gap-3 text-sm text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 {form.active ? 'bg-emerald-500/10 border-emerald-400/45 text-emerald-100' : 'bg-[#111215] border-white/[0.1] text-zinc-300 hover:border-white/30'}"
+      >
+        <span class="w-8 h-[18px] rounded-full p-0.5 transition-colors {form.active ? 'bg-emerald-500' : 'bg-zinc-600'}" aria-hidden="true">
+          <span class="block w-3.5 h-3.5 rounded-full bg-white transition-transform {form.active ? 'translate-x-3.5' : ''}"></span>
+        </span>
+        <span><b class="font-semibold">{form.active ? "Aktif" : "Tidak aktif"}</b>, {form.active ? "bisa dipilih di Tatami" : "tidak muncul di pilihan Tatami"}</span>
+      </button>
     </div>
-  </div>
+  </Dialog>
 {/if}
 
-<!-- Modal: Konfirmasi Hapus -->
 {#if toDelete}
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 select-none"
-    role="presentation"
-    onclick={(e) => {
-      if (e.target === e.currentTarget && !isDeleting) toDelete = null;
-    }}
-  >
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Hapus Data Wasit"
-      class="bg-[#181a20] border border-white/10 rounded-2xl w-full max-w-sm shadow-2xl p-6 animate-in zoom-in-95 duration-150"
-    >
-      <div class="flex items-center space-x-3">
-        <div class="w-9 h-9 rounded-xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center text-rose-400 shrink-0">
-          <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
-          </svg>
-        </div>
-        <h3 class="text-sm font-bold text-white tracking-tight">Hapus Data Wasit</h3>
-      </div>
-      <p class="text-xs text-zinc-300 mt-3 leading-relaxed">
-        Hapus <strong class="text-white uppercase">{toDelete.nama_wasit}</strong> dari database? Penugasannya di tatami juga dicabut. Tindakan ini permanen.
-      </p>
-      <div class="mt-5 flex items-center justify-end space-x-2 pt-2 border-t border-white/[0.08]">
-        <button
-          type="button"
-          onclick={() => (toDelete = null)}
-          disabled={isDeleting}
-          class="h-9 px-3.5 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl hover:bg-white/[0.08] hover:text-white transition-colors cursor-pointer"
-        >
-          Batal
-        </button>
-        <button
-          type="button"
-          onclick={confirmDelete}
-          disabled={isDeleting}
-          class="h-9 px-4 bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs rounded-xl transition-colors shadow-md active:scale-95 disabled:opacity-50 cursor-pointer"
-        >
-          {isDeleting ? "Menghapus..." : "Hapus Wasit"}
-        </button>
-      </div>
-    </div>
-  </div>
+  <DeleteDialog name={toDelete.nama_wasit} lost={["Tugasnya di tatami dan di partai"]} busy={isDeleting} error={deleteError} onclose={() => (toDelete = null)} onconfirm={confirmDelete} />
 {/if}
 
 {#if isImportOpen}
@@ -756,24 +408,32 @@
     onClose={() => (isImportOpen = false)}
     onDone={(sum) => {
       isImportOpen = false;
-      onShowToast?.(`Import selesai: ${sum.created} baru, ${sum.updated} diperbarui, ${sum.unchanged} sudah ada.`);
-      loadWasits();
-      loadPerguruans();
+      onShowToast(`${sum.created} wasit baru, ${sum.updated} diperbarui.`);
+      void data.reload();
     }}
   />
 {/if}
 
-{#if isBulkPhotoOpen}
-  <WasitPhotoBulkModal
-    {wasits}
+{#if isBulkOpen}
+  <BulkPictureModal
+    title="Isi banyak foto wasit"
+    picture="foto"
+    owner="wasit"
+    example="surya dharma.jpg"
+    owners={wasits.map((w) => ({ id: w.id, name: w.nama_wasit, hasPicture: !!w.foto }))}
+    match={(fileName) => matchPhoto(fileName, wasits)}
+    save={async (person, file) => {
+      const { dataUrl } = await photoToWebp(file);
+      await apiCall("save_wasit_photo", { wasitId: person.id, base64Data: dataUrl });
+    }}
     onClose={() => {
-      isBulkPhotoOpen = false;
-      loadWasits();
+      isBulkOpen = false;
+      void data.reload();
     }}
     onDone={(n) => {
-      isBulkPhotoOpen = false;
-      onShowToast?.(`${n} foto wasit tersimpan.`);
-      loadWasits();
+      isBulkOpen = false;
+      onShowToast(`${n} foto wasit tersimpan.`);
+      void data.reload();
     }}
   />
 {/if}

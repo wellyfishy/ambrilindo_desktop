@@ -5,6 +5,7 @@
   import { formatTanggalIndonesia, loadCoverSettings } from "$lib/cover_settings";
   import { initLiveSync, subscribeBracketUpdates, subscribeLiveSync } from "$lib/liveSync";
 
+  import { knockoutBouts } from "$lib/bagan_helpers";
   import type {
     ActiveChannel,
     AppMode,
@@ -15,7 +16,6 @@
     DrawingSummary,
     DatabaseSummary,
     EventItem,
-    MonitorOption,
     NetworkInfo,
     IpAvailabilityInfo,
     TatamiItem,
@@ -38,9 +38,8 @@
   import ContingentManagerView from "$lib/components/ContingentManagerView.svelte";
   import PerguruanManagerView from "$lib/components/PerguruanManagerView.svelte";
   import PrintCenterView from "$lib/components/PrintCenterView.svelte";
-  import MonitorPickerModal from "$lib/components/MonitorPickerModal.svelte";
   import PortConflictModal from "$lib/components/PortConflictModal.svelte";
-  import QrCodeModal from "$lib/components/QrCodeModal.svelte";
+  import DevicesDialog from "$lib/components/DevicesDialog.svelte";
   import AddEventModal from "$lib/components/AddEventModal.svelte";
   import DrawingBaganModal from "$lib/components/DrawingBaganModal.svelte";
   import ManualDrawingModal from "$lib/components/ManualDrawingModal.svelte";
@@ -50,8 +49,10 @@
   import LicensePanel from "$lib/components/LicensePanel.svelte";
   import { morphPage, switchPages } from "$lib/motion";
   import { startPunch } from "$lib/punch";
-  import { lastHostEvent, readHostIp, readLastSession, saveLastSession } from "$lib/lastSession";
+  import { lastHostEvent, readLastSession, saveLastSession } from "$lib/lastSession";
+  import { startHost } from "$lib/startHost";
   import { hasModule, loadLicense, watchLicense, lockedMessage, openLicensePanel } from "$lib/license.svelte";
+  import Dialog from "$lib/components/Dialog.svelte";
   import { guardedNavigate, leaveRequest, cancelLeave, saveAndLeave, discardAndLeave } from "$lib/unsavedGuard.svelte";
 
   // Application Flow State
@@ -116,13 +117,23 @@
     name: "Tatami",
   };
 
-  /** A bracket channel from another event must not stay open after switching. */
-  function validateActiveChannel() {
+  /**
+   * A bracket that is gone (deleted, another event) must not stay open: the main bracket of its
+   * category takes its place, otherwise Tatami. `before` is the list from before this one.
+   */
+  function validateActiveChannel(before: BaganItem[]) {
     if (activeChannel.type !== "bagan") return;
     const id = activeChannel.id;
-    if (typeof id === "number" && id !== 0 && !bagans.some((b) => b.id === id)) {
-      activeChannel = { ...DEFAULT_CHANNEL };
+    if (typeof id !== "number" || id === 0) return;
+    const open = bagans.find((b) => b.id === id);
+    if (!open) {
+      const category = before.find((b) => b.id === id)?.nomor_tanding_id;
+      const main = category ? bagans.find((b) => b.nomor_tanding_id === category) : undefined;
+      if (main) openBaganById(main.id);
+      else activeChannel = { ...DEFAULT_CHANNEL };
     }
+    // Renamed: the title follows.
+    else if (open.nama_bagan && open.nama_bagan !== activeChannel.name) activeChannel = { ...activeChannel, name: open.nama_bagan };
   }
   let activeChannel = $state<ActiveChannel>({
     type: "tatami",
@@ -145,16 +156,15 @@
   let portErrorModal = $state(false);
   let portErrorMessage = $state("");
   let portUsedByAmbrilindo = $state(false);
-  let monitorPickerModal = $state(false);
   let qrModal = $state(false);
-  let availableMonitors = $state<MonitorOption[]>([]);
-  let selectedMonitorId = $state<number>(0);
-  let selectedTatamiForProjection = $state<number>(1);
-  let isProjecting = $state(false);
   let addEventModal = $state(false);
   let isCreatingEvent = $state(false);
   let drawingModal = $state(false);
+  /** The category whose "Drawing" button was pressed: only that one is chosen in the dialog. */
+  let drawingCategoryId = $state<number | undefined>();
   let manualDrawingModal = $state(false);
+  /** Counts the openings: a dialog opened while its last one is still closing starts afresh. */
+  let drawingOpened = $state(0);
   let drawingFestivalModal = $state(false);
   let bobDrawingModal = $state(false);
 
@@ -193,51 +203,55 @@
     guardedNavigate(() => openBaganById(target.id, target.nama_bagan || categoryName));
   }
 
-  async function handleDrawingFestivalComplete(opts?: { focusCategoryId?: number }) {
-    drawingFestivalModal = false;
-    if (selectedEventId) {
-      await selectEvent(selectedEventId);
+  /** Other devices were let in, or sent away, from "Sambungkan perangkat". */
+  function handleServerChange(running: boolean, info: NetworkInfo | null) {
+    isServerRunning = running;
+    if (running && info) {
+      networkInfo = info;
+      hostUrl = info.server_url;
+      appMode = "host";
+      setConnectionConfig("host", info.server_url);
+      return;
     }
-    focusDrawnBagan(opts);
-    showToast("Drawing bagan festival berhasil disimpan!");
-  }
-
-  function handleServerStopped() {
-    isServerRunning = false;
     appMode = "solo";
     setConnectionConfig("solo");
-    showToast("Server Host LAN dinonaktifkan. Beralih ke Mode Offline.");
+    showToast("Semua perangkat diputus. Event tetap bisa dipakai di laptop ini.");
   }
 
   // Toast State
   let toastMessage = $state<string | null>(null);
+  let toastAction = $state.raw<{ label: string; run: () => void } | null>(null);
+  let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
-  function showToast(msg: string) {
+  /** `action`: a button in the message, e.g. "Batalkan"; it then stays long enough to be read and pressed. */
+  function showToast(msg: string, action?: { label: string; run: () => void }) {
+    clearTimeout(toastTimer);
     toastMessage = msg;
-    setTimeout(() => {
-      if (toastMessage === msg) toastMessage = null;
-    }, 3000);
+    toastAction = action ?? null;
+    toastTimer = setTimeout(() => (toastMessage = null), toastAction ? 9000 : 3000);
   }
 
   /** Drawing is a licensed module: open the license panel instead when it is locked. */
-  async function openDrawing(kind: "bagan" | "festival" | "bob") {
+  async function openDrawing(kind: "bagan" | "festival" | "bob", categoryId?: number) {
+    drawingCategoryId = categoryId;
     if (!hasModule("drawing")) await loadLicense();
     if (!hasModule("drawing")) {
       showToast(lockedMessage("drawing"));
       openLicensePanel();
       return;
     }
+    drawingOpened++;
     if (kind === "bagan") drawingModal = true;
     else if (kind === "festival") drawingFestivalModal = true;
     else bobDrawingModal = true;
   }
 
   /** Manual drawing saved: reload the event and open the new bagan. */
-  async function handleManualDrawingSaved(summary: DrawingSummary, category: DrawingCategoryInfo) {
+  async function handleManualDrawingSaved(_summary: DrawingSummary, category: DrawingCategoryInfo) {
     manualDrawingModal = false;
     if (selectedEventId) await selectEvent(selectedEventId);
     focusDrawnBagan({ focusCategoryId: category.id });
-    showToast(`Bagan ${category.nama_nomor_tanding} disimpan (${summary.total_matches} partai).`);
+    showToast(`Bagan ${category.nama_nomor_tanding} disimpan (${knockoutBouts([category])} partai).`);
   }
 
   async function handleDrawingComplete(opts?: { focusCategoryId?: number; focusBaganId?: number; silentToast?: boolean }) {
@@ -246,7 +260,7 @@
     }
     focusDrawnBagan(opts);
     if (!opts?.silentToast) {
-      showToast("Drawing bagan turnamen berhasil disimpan!");
+      showToast("Bagan tersimpan");
     }
   }
 
@@ -291,11 +305,7 @@
   async function startHostServer(): Promise<boolean> {
     isStartingServer = true;
     try {
-      // The address chosen in Pengaturan, unless that network is gone today.
-      const chosen = readHostIp();
-      const addresses = chosen ? await invoke<{ ip: string }[]>("get_available_ips") : [];
-      const selectedIp = addresses.some((a) => a.ip === chosen) ? chosen : null;
-      const info = await invoke<NetworkInfo>("start_arena_server", { selectedIp });
+      const info = await startHost();
       networkInfo = info;
       isServerRunning = true;
       portErrorModal = false;
@@ -335,7 +345,7 @@
    * operator when it did not work.
    */
   async function joinHost(url: string, last?: { eventId?: number; eventName?: string }): Promise<string | null> {
-    const unreachable = "Laptop utama tidak menjawab. Pastikan turnamennya sudah dibuka dan Wi-Fi kedua laptop sama.";
+    const unreachable = "Laptop utama tidak menjawab. Pastikan event-nya sudah dibuka dan Wi-Fi kedua laptop sama.";
     let health: { status?: string; event_id?: number | null; pin_required?: boolean };
     try {
       const res = await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(4000), cache: "no-store" });
@@ -345,7 +355,7 @@
       return unreachable;
     }
     if (health.pin_required) {
-      return "Laptop utama memakai PIN. Matikan dulu PIN Venue di laptop utama, lalu coba lagi.";
+      return "Laptop utama memakai PIN. Di laptop utama, buka Sambungkan perangkat dan matikan PIN, lalu coba lagi.";
     }
 
     let events: EventItem[];
@@ -355,7 +365,7 @@
     } catch (err) {
       console.error("Gagal memuat data dari laptop utama:", err);
       setConnectionConfig("solo", LOCAL_HOST_URL);
-      return "Data turnamen dari laptop utama belum bisa dibuka. Coba lagi.";
+      return "Data event dari laptop utama belum bisa dibuka. Coba lagi.";
     }
 
     hostUrl = url;
@@ -446,11 +456,11 @@
       if (summary) {
         databaseSummary = summary;
         await selectInitialEvent(summary);
-        showToast("File data turnamen dibuka");
+        showToast("File data event dibuka");
       }
     } catch (err: any) {
       console.error("Gagal memuat database:", err);
-      showToast("File itu tidak bisa dibuka. Pilih file data turnamen Ambrilindo.");
+      showToast("File itu tidak bisa dibuka. Pilih file data event Ambrilindo.");
     }
   }
 
@@ -487,6 +497,7 @@
 
   async function selectEvent(eventId: number) {
     const seq = ++eventLoadSeq;
+    const before = bagans;
     const eventChanged = selectedEventId !== eventId;
     selectedEventId = eventId;
     if (eventChanged) isEventLoading = true;
@@ -508,7 +519,7 @@
     }
     isEventLoading = false;
     applyRoleForEvent(eventId, eventChanged);
-    validateActiveChannel();
+    validateActiveChannel(before);
   }
 
   /** After an event was deleted in Data Master: drop it from the rail and move on. */
@@ -585,7 +596,7 @@
         });
         newEv = res.event;
         const baganPart = res.bagans > 0 ? `, ${res.bagans} bagan` : "";
-        toastMessage = `Event demo "${newEv.nama_event}" dibuat: ${res.people ?? res.athletes} atlet, ${res.categories} kategori${baganPart}.`;
+        toastMessage = `Event demo "${newEv.nama_event}" dibuat: ${res.people ?? res.athletes} atlet, ${res.categories} nomor tanding${baganPart}.`;
       } else {
         newEv = await invoke<EventItem>("create_event", {
           namaEvent: nama,
@@ -674,36 +685,14 @@
     activeChannel = channel;
   }
 
-  // --- Projections & Modals ---
-
-  async function openMonitorPicker(tatamiNum?: number) {
-    selectedTatamiForProjection = tatamiNum ?? 1;
-    try {
-      const monitors = await invoke<MonitorOption[]>("get_available_monitors");
-      availableMonitors = monitors;
-      const secondary = monitors.find((m) => !m.is_primary);
-      selectedMonitorId = secondary ? secondary.id : (monitors[0]?.id ?? 0);
-      monitorPickerModal = true;
-    } catch (err) {
-      showToast("Gagal mendeteksi monitor: " + err);
-    }
-  }
-
-  async function projectScoreboard() {
-    isProjecting = true;
-    try {
-      await invoke("project_scoreboard", {
-        monitorId: selectedMonitorId,
-        tatamiNumber: selectedTatamiForProjection,
-      });
-      monitorPickerModal = false;
-      showToast(`Scoreboard Tatami ${selectedTatamiForProjection} diproyeksikan!`);
-    } catch (err: any) {
-      showToast("Gagal membuka proyeksi scoreboard: " + err);
-    } finally {
-      isProjecting = false;
-    }
-  }
+  // A button in a message belongs to the page it came from.
+  $effect(() => {
+    void selectedEventId;
+    void activeChannel.type;
+    return () => {
+      toastAction = null;
+    };
+  });
 
   let activeEvent = $derived(
     databaseSummary?.events.find((e) => e.id === selectedEventId) ?? null
@@ -916,7 +905,10 @@
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         timer = null;
-        if (selectedEventId) selectEvent(selectedEventId);
+        // The change can also be that this very event was deleted.
+        void syncEventList().catch(() => {}).then(() => {
+          if (selectedEventId) selectEvent(selectedEventId);
+        });
       }, 600);
     });
     return () => {
@@ -1012,7 +1004,7 @@
       {activeRole}
       onSelectRole={(role) => {
         setRole(role);
-        showToast(`Role aktif: ${roleLabel(role)}`);
+        showToast(`Peran: ${roleLabel(role)}`);
       }}
       onSelectChannel={(channel) => {
         const same = channel.type === activeChannel.type && channel.id === activeChannel.id;
@@ -1021,7 +1013,10 @@
       }}
       onOpenQrModal={() => (qrModal = true)}
       onOpenDrawingModal={() => openDrawing("bagan")}
-      onOpenManualDrawing={() => (manualDrawingModal = true)}
+      onOpenManualDrawing={() => {
+        drawingOpened++;
+        manualDrawingModal = true;
+      }}
       onOpenBobModal={() => openDrawing("bob")}
       onOpenDrawingFestivalModal={() => openDrawing("festival")}
       onFestivalFormatChanged={async (format) => {
@@ -1040,8 +1035,7 @@
       <!-- Top Navbar (Channel Header) -->
       <TopNavbar
         {activeChannel}
-        eventName={activeEvent?.nama_event || ""}
-        onServerStopped={handleServerStopped}
+        onServerChange={handleServerChange}
         onShowToast={showToast}
       />
 
@@ -1073,8 +1067,8 @@
                 {tatamis}
                 {activeRole}
                 onBaganUpdated={() => selectedEventId && selectEvent(selectedEventId)}
-                onSelectBagan={(id, name) => openBaganById(id, name)}
-                onShowToast={showToast}
+                onSelectBagan={(id, name) => guardedNavigate(() => openBaganById(id, name))}
+                onShowToast={(message) => showToast(message)}
               />
             {:else if activeChannel.type === "sync"}
               <!-- Web Sync Monitor View -->
@@ -1087,8 +1081,6 @@
               <!-- Contingents & Utusan Management View -->
               <ContingentManagerView
                 eventId={selectedEventId || 1}
-                eventName={activeEvent?.nama_event || ""}
-                hostAddress={hostUrl}
                 onNavigate={(channel) => handleSelectChannel(channel)}
                 onShowToast={showToast}
               />
@@ -1096,30 +1088,24 @@
               <!-- Perguruan Karate Management View -->
               <PerguruanManagerView
                 eventId={selectedEventId || 1}
-                eventName={activeEvent?.nama_event || ""}
-                hostAddress={hostUrl}
                 onNavigate={(channel) => handleSelectChannel(channel)}
                 onShowToast={showToast}
               />
             {:else if activeChannel.type === "roster"}
               <!-- Athletes Roster View -->
               <RosterView
-                viewType="roster"
                 eventId={selectedEventId || 1}
-                hostAddress={hostUrl}
                 onShowToast={showToast}
-                initialUtusanId={activeChannel.filter?.utusanId}
-                initialPerguruanId={activeChannel.filter?.perguruanId}
-                initialCategoryId={activeChannel.filter?.categoryId}
+                filter={activeChannel.filter}
               />
             {:else if activeChannel.type === "master"}
               <!-- Tournament Data Master & Reset Control View -->
               <DataMasterView
                 eventId={selectedEventId || 1}
                 eventName={activeEvent?.nama_event || ""}
+                live={!!activeEvent?.is_live_sync_enabled}
                 onRefreshEvent={() => selectedEventId && selectEvent(selectedEventId)}
                 onEventDeleted={handleEventDeleted}
-                onNavigate={(channel) => handleSelectChannel(channel)}
                 onShowToast={showToast}
               />
             {:else if activeChannel.type === "summary_juara"}
@@ -1128,6 +1114,7 @@
                 eventId={selectedEventId || 1}
                 eventName={activeEvent?.nama_event || ""}
                 hostAddress={hostUrl}
+                onOpenWinners={() => handleSelectChannel({ type: "summary_bagan", id: "summary-bagan", name: "Juara per bagan" })}
               />
             {:else if activeChannel.type === "summary_bagan"}
               <!-- Summary Bagan (Daftar Juara Seluruh Bagan) -->
@@ -1136,16 +1123,16 @@
                 eventName={activeEvent?.nama_event || ""}
                 hostAddress={hostUrl}
                 onOpenBobModal={() => openDrawing("bob")}
+                onOpenBagan={openBaganById}
+                onOpenCategories={() => handleSelectChannel({ type: "nomor_tanding", id: "categories", name: "Nomor tanding" })}
               />
             {:else if activeChannel.type === "nomor_tanding"}
               <!-- Nomor Tanding (Competition Categories & Division Management) -->
               <NomorTandingView
                 eventId={selectedEventId || 1}
-                eventName={activeEvent?.nama_event || ""}
-                hostAddress={hostUrl}
                 onNavigate={(channel) => handleSelectChannel(channel)}
-                onOpenDrawingModal={() => openDrawing("bagan")}
-                onOpenDrawingFestivalModal={() => openDrawing("festival")}
+                onDraw={openDrawing}
+                onBagansChanged={() => selectedEventId && selectEvent(selectedEventId)}
                 onShowToast={showToast}
               />
             {:else if activeChannel.type === "timetable"}
@@ -1157,12 +1144,15 @@
                 hostAddress={hostUrl}
                 onShowToast={showToast}
                 onOpenCategoryBagan={openCategoryBagan}
+                onOpenCategories={() => handleSelectChannel({ type: "nomor_tanding", id: "categories", name: "Nomor tanding" })}
               />
             {:else if activeChannel.type === "festival"}
               <!-- Festival Roster Maker View -->
               <FestivalRosterView
                 eventId={selectedEventId || 1}
                 onShowToast={showToast}
+                onOpenCategories={() => handleSelectChannel({ type: "nomor_tanding", id: "categories", name: "Nomor tanding" })}
+                onOpenSchedule={() => guardedNavigate(() => handleSelectChannel({ type: "timetable", id: "timetable-editor", name: "Jadwal" }))}
               />
             {:else if activeChannel.type === "wasit"}
               <!-- Referee database (assignment happens in the Tatami Manager) -->
@@ -1173,6 +1163,7 @@
                 eventName={activeEvent?.nama_event || ""}
                 hostAddress={hostUrl}
                 onShowToast={showToast}
+                onOpenSchedule={() => guardedNavigate(() => handleSelectChannel({ type: "timetable", id: "timetable-editor", name: "Jadwal" }))}
               />
             {/if}
           </div>
@@ -1182,18 +1173,6 @@
   {/if}
 
   <!-- Modals -->
-  {#if monitorPickerModal}
-    <MonitorPickerModal
-      tatamiNumber={selectedTatamiForProjection}
-      {availableMonitors}
-      {selectedMonitorId}
-      {isProjecting}
-      onSelectMonitor={(id) => (selectedMonitorId = id)}
-      onConfirmProject={projectScoreboard}
-      onClose={() => (monitorPickerModal = false)}
-    />
-  {/if}
-
   {#if portErrorModal}
     <PortConflictModal
       alreadyOpen={portUsedByAmbrilindo}
@@ -1206,11 +1185,7 @@
   {/if}
 
   {#if qrModal}
-    <QrCodeModal
-      {networkInfo}
-      onClose={() => (qrModal = false)}
-      onShowToast={showToast}
-    />
+    <DevicesDialog onclose={() => (qrModal = false)} onchange={handleServerChange} />
   {/if}
 
   {#if addEventModal}
@@ -1222,44 +1197,52 @@
   {/if}
 
   {#if manualDrawingModal && selectedEventId}
-    <ManualDrawingModal
-      eventId={selectedEventId}
-      onClose={() => (manualDrawingModal = false)}
-      onSuccess={handleManualDrawingSaved}
-    />
+    {#key drawingOpened}
+      <ManualDrawingModal
+        eventId={selectedEventId}
+        onClose={() => (manualDrawingModal = false)}
+        onSuccess={handleManualDrawingSaved}
+      />
+    {/key}
   {/if}
 
   {#if drawingModal && selectedEventId}
-    <DrawingBaganModal
-      eventId={selectedEventId}
-      eventName={activeEvent?.nama_event || 'Event'}
-      onClose={() => (drawingModal = false)}
-      onComplete={handleDrawingComplete}
-      onShowToast={showToast}
-    />
+    {#key drawingOpened}
+      <DrawingBaganModal
+        eventId={selectedEventId}
+        eventName={activeEvent?.nama_event || 'Event'}
+        liveSync={!!activeEvent?.is_live_sync_enabled}
+        initialCategoryId={drawingCategoryId}
+        onClose={() => (drawingModal = false)}
+        onComplete={handleDrawingComplete}
+        onShowToast={showToast}
+      />
+    {/key}
   {/if}
 
   {#if drawingFestivalModal && selectedEventId}
-    <DrawingFestivalModal
-      eventId={selectedEventId}
-      eventName={activeEvent?.nama_event || 'Event'}
-      onClose={() => (drawingFestivalModal = false)}
-      onComplete={handleDrawingFestivalComplete}
-      onShowToast={showToast}
-    />
+    {#key drawingOpened}
+      <DrawingFestivalModal
+        eventId={selectedEventId}
+        initialCategoryId={drawingCategoryId}
+        onClose={() => (drawingFestivalModal = false)}
+        onComplete={handleDrawingComplete}
+      />
+    {/key}
   {/if}
 
-  {#if selectedEventId}
-    <BobDrawingModal
-      eventId={selectedEventId}
-      isOpen={bobDrawingModal}
-      onClose={() => (bobDrawingModal = false)}
-      onSuccess={async (result) => {
-        bobDrawingModal = false;
-        await handleDrawingComplete({ focusBaganId: result.bagan_id, silentToast: true });
-        showToast(`Bagan BOB "${result.nama_bob}" berhasil dibuat (${result.athlete_count} juara)!`);
-      }}
-    />
+  {#if bobDrawingModal && selectedEventId}
+    {#key drawingOpened}
+      <BobDrawingModal
+        eventId={selectedEventId}
+        onClose={() => (bobDrawingModal = false)}
+        onSuccess={async (result) => {
+          bobDrawingModal = false;
+          await handleDrawingComplete({ focusBaganId: result.bagan_id, silentToast: true });
+          showToast(`Bagan ${result.nama_bob} dibuat (${result.athlete_count} juara).`);
+        }}
+      />
+    {/key}
   {/if}
 
   {#if !isBrowserClient}
@@ -1268,59 +1251,44 @@
 
   <!-- Unsaved changes: ask before leaving an editor (e.g. the timetable) -->
   {#if leaveRequest.guard}
-    <div
-      class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs"
-      role="presentation"
-      onclick={(e) => e.target === e.currentTarget && !leaveRequest.saving && cancelLeave()}
-      onkeydown={(e) => e.key === "Escape" && !leaveRequest.saving && cancelLeave()}
+    <Dialog
+      title="Simpan perubahan {leaveRequest.guard.label.toLowerCase()}?"
+      submit="Simpan dan lanjut"
+      cancelLabel="Tetap di sini"
+      width="max-w-lg"
+      busy={leaveRequest.saving}
+      onclose={cancelLeave}
+      onsubmit={saveAndLeave}
     >
-      <div class="w-full max-w-md bg-[#181a20] border border-white/10 rounded-2xl p-6 shadow-2xl" role="alertdialog" aria-modal="true" aria-labelledby="leave-title" aria-describedby="leave-desc">
-        <h2 id="leave-title" class="text-base font-black text-white tracking-tight">Perubahan belum disimpan</h2>
-        <p id="leave-desc" class="mt-2 text-sm text-zinc-300">
-          {leaveRequest.guard.label} punya perubahan yang belum disimpan. Simpan dulu sebelum pindah?
-        </p>
-        <div class="flex flex-wrap items-center justify-end gap-2 mt-6">
-          <button
-            type="button"
-            onclick={cancelLeave}
-            disabled={leaveRequest.saving}
-            class="h-9 px-3.5 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl hover:bg-white/[0.08] disabled:opacity-50 mr-auto"
-          >
-            Tetap di sini
-          </button>
-          <button
-            type="button"
-            onclick={discardAndLeave}
-            disabled={leaveRequest.saving}
-            class="h-9 px-3.5 text-rose-300 border border-rose-500/30 hover:bg-rose-500/10 font-semibold text-xs rounded-xl disabled:opacity-50"
-          >
-            Buang perubahan
-          </button>
-          <button
-            type="button"
-            onclick={saveAndLeave}
-            disabled={leaveRequest.saving}
-            class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl shadow-md disabled:opacity-50"
-          >
-            {leaveRequest.saving ? "Menyimpan…" : "Simpan dan lanjut"}
-          </button>
-        </div>
-      </div>
-    </div>
+      <p class="text-sm text-zinc-200">Kalau tidak disimpan, perubahannya hilang.</p>
+      {#snippet extra()}
+        <button
+          type="button"
+          onclick={discardAndLeave}
+          disabled={leaveRequest.saving}
+          class="h-10 px-4 text-rose-300 border border-rose-500/30 hover:bg-rose-500/10 font-semibold text-sm rounded-xl transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300/60"
+        >
+          Buang perubahan
+        </button>
+      {/snippet}
+    </Dialog>
   {/if}
 
   {#if hostOfflineWaiting}
     <div class="fixed top-3 left-1/2 -translate-x-1/2 z-50 bg-[#181a20] border border-amber-500/50 text-amber-200 text-xs font-semibold px-4 py-2.5 rounded-xl shadow-2xl flex items-center gap-2">
       <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse"></span>
-      <span>Laptop utama terputus. Selesaikan dulu pertandingan ini. Setelah Control Panel ditutup, laptop ini kembali ke layar awal.</span>
+      <span>Laptop utama terputus. Selesaikan dulu pertandingan ini. Setelah panel skor ditutup, laptop ini kembali ke layar awal.</span>
     </div>
   {/if}
 
   <!-- Toast Notification Overlay -->
   {#if toastMessage}
-    <div class="fixed {activeChannel?.type === 'timetable' ? 'bottom-24' : 'bottom-6'} right-6 z-50 bg-[#181a20] border border-white/[0.12] text-white font-medium text-xs px-4 py-3 rounded-xl shadow-2xl flex items-center space-x-2 animate-in slide-in-from-bottom duration-200">
+    <div class="print:hidden fixed {activeChannel?.type === 'timetable' ? 'bottom-24' : 'bottom-6'} right-6 z-50 bg-[#181a20] border border-white/[0.12] text-white font-medium text-xs px-4 py-3 rounded-xl shadow-2xl flex items-center space-x-2 animate-in slide-in-from-bottom duration-200">
       <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-      <span>{toastMessage}</span>
+      <span class="max-w-md">{toastMessage}</span>
+      {#if toastAction}
+        <button type="button" onclick={() => { const run = toastAction?.run; toastMessage = null; run?.(); }} class="h-8 !ml-4 -my-1 -mr-1.5 px-3 rounded-lg bg-white text-black font-bold hover:bg-zinc-200 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60">{toastAction.label}</button>
+      {/if}
     </div>
   {/if}
 </div>

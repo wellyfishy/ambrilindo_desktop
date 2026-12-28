@@ -84,17 +84,17 @@
     onclick={() => (open = !open)}
     aria-expanded={open}
     aria-haspopup="dialog"
-    class="px-2.5 py-1.5 rounded-lg text-xs font-mono font-bold transition flex items-center gap-1.5 border shadow-xs active:scale-95 cursor-pointer {open
+    class="px-2.5 h-9 rounded-lg text-[13px] leading-4 font-bold transition flex items-center gap-1.5 border shadow-xs active:scale-95 cursor-pointer {open
       ? 'bg-white/12 border-white/25 text-white'
       : 'bg-[#1e2029] hover:bg-[#2b2d31] border-white/10 text-zinc-200 hover:text-white'}"
-    title="Buka riwayat input skor admin dan sinyal mouse stick juri"
+    title="Lihat semua skor yang dimasukkan"
   >
     <svg class="w-3.5 h-3.5 text-zinc-300 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
       <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
     </svg>
     <span>Riwayat</span>
     <span
-      class="px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-black tabular-nums leading-none {totalCount > 0 ? 'text-white' : 'text-zinc-400'}"
+      class="px-1.5 py-0.5 rounded bg-white/10 text-[13px] font-black tabular-nums leading-none {totalCount > 0 ? 'text-white' : 'text-zinc-400'}"
     >
       {totalCount}
     </span>
@@ -120,10 +120,10 @@
     ></button>
 
     <div
-      class="fixed z-[100] flex flex-col rounded-xl bg-[#14161b] border border-white/15 shadow-2xl shadow-black/70 overflow-hidden font-mono"
+      class="fixed z-[100] flex flex-col rounded-xl bg-[#14161b] border border-white/15 shadow-2xl shadow-black/70 overflow-hidden"
       style={panelStyle}
       role="dialog"
-      aria-label="Riwayat Scoring"
+      aria-label="Riwayat skor"
     >
       <!-- Header -->
       <div class="flex items-center justify-between px-3.5 py-2.5 bg-[#181a20] border-b border-white/10 shrink-0">
@@ -131,12 +131,12 @@
           <svg class="w-4 h-4 text-zinc-300 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
           </svg>
-          <span class="text-xs font-black uppercase tracking-wider text-white">Riwayat Scoring</span>
+          <span class="text-[13px] leading-4 font-black text-white">Riwayat skor</span>
         </div>
         <button
           type="button"
           onclick={() => (open = false)}
-          class="w-6 h-6 rounded-md bg-white/[0.06] hover:bg-white/15 text-zinc-400 hover:text-white flex items-center justify-center transition cursor-pointer"
+          class="w-9 h-9 rounded-md bg-white/[0.06] hover:bg-white/15 text-zinc-400 hover:text-white flex items-center justify-center transition cursor-pointer"
           aria-label="Tutup riwayat"
         >
           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -151,13 +151,13 @@
           <button
             type="button"
             onclick={() => (activeTab = "admin")}
-            class="h-8 px-2.5 rounded-md text-[11px] font-bold transition flex items-center justify-center gap-1.5 cursor-pointer {activeTab === 'admin'
+            class="h-9 px-2.5 rounded-md text-[13px] leading-4 font-bold transition flex items-center justify-center gap-1.5 cursor-pointer {activeTab === 'admin'
               ? 'bg-[#22252e] text-white border border-white/15 shadow-xs'
               : 'text-zinc-400 hover:text-zinc-200 border border-transparent'}"
           >
-            <span>Input Admin</span>
+            <span>Dari panel</span>
             <span
-              class="px-1.5 py-0.5 rounded text-[10px] font-black tabular-nums leading-none {activeTab === 'admin'
+              class="px-1.5 py-0.5 rounded text-[13px] font-black tabular-nums leading-none {activeTab === 'admin'
                 ? 'bg-white/15 text-white'
                 : 'bg-white/[0.06] text-zinc-400'}"
             >
@@ -167,13 +167,13 @@
           <button
             type="button"
             onclick={() => (activeTab = "stick")}
-            class="h-8 px-2.5 rounded-md text-[11px] font-bold transition flex items-center justify-center gap-1.5 cursor-pointer {activeTab === 'stick'
+            class="h-9 px-2.5 rounded-md text-[13px] leading-4 font-bold transition flex items-center justify-center gap-1.5 cursor-pointer {activeTab === 'stick'
               ? 'bg-[#22252e] text-white border border-white/15 shadow-xs'
               : 'text-zinc-400 hover:text-zinc-200 border border-transparent'}"
           >
-            <span>Mouse Stick</span>
+            <span>Dari stick juri</span>
             <span
-              class="px-1.5 py-0.5 rounded text-[10px] font-black tabular-nums leading-none {activeTab === 'stick'
+              class="px-1.5 py-0.5 rounded text-[13px] font-black tabular-nums leading-none {activeTab === 'stick'
                 ? 'bg-white/15 text-white'
                 : 'bg-white/[0.06] text-zinc-400'}"
             >
@@ -185,14 +185,14 @@
 
       <!-- Tab Content -->
       {#if activeTab === "admin"}
-        <div class="flex items-center justify-between px-3.5 py-2 bg-[#14161b] border-b border-white/[0.07] text-[10px] text-zinc-400 shrink-0">
-          <span>{adminHistory.length} catatan input admin partai ini</span>
+        <div class="flex items-center justify-between px-3.5 py-2 bg-[#14161b] border-b border-white/[0.07] text-[13px] leading-4 text-zinc-400 shrink-0">
+          <span>{adminHistory.length} catatan di partai ini</span>
           {#if onClearAdminHistory}
             <button
               type="button"
               onclick={onClearAdminHistory}
               disabled={adminHistory.length === 0}
-              class="px-2 py-0.5 rounded border text-[10px] font-bold transition {adminHistory.length > 0
+              class="px-2 h-9 rounded border text-[13px] leading-4 font-bold transition {adminHistory.length > 0
                 ? 'bg-[#1e2029] hover:bg-rose-600/20 border-white/10 hover:border-rose-500/40 text-zinc-300 hover:text-rose-200 cursor-pointer'
                 : 'bg-transparent border-white/5 text-zinc-600 cursor-not-allowed'}"
             >
@@ -204,14 +204,14 @@
         <div class="flex-1 min-h-0 max-h-[360px] overflow-y-auto">
           {#if adminHistory.length === 0}
             <div class="px-4 py-10 text-center">
-              <div class="text-xs font-bold text-zinc-400">Belum ada input skor admin</div>
-              <div class="text-[11px] text-zinc-500 mt-1">
-                Setiap poin, penalti, senshu, VR, nilai juri, atau keputusan pemenang akan tercatat otomatis di sini.
+              <div class="text-[13px] leading-4 font-bold text-zinc-400">Belum ada catatan</div>
+              <div class="text-[13px] leading-5 text-zinc-400 mt-1">
+                Setiap poin, pelanggaran, dan keputusan tercatat di sini.
               </div>
             </div>
           {:else}
-            <table class="w-full text-[11px] border-collapse">
-              <thead class="sticky top-0 bg-[#181a20] text-[10px] uppercase tracking-wider text-zinc-500 z-10 border-b border-white/10">
+            <table class="w-full text-[13px] leading-4 border-collapse">
+              <thead class="sticky top-0 bg-[#181a20] text-[13px] leading-4 text-zinc-400 z-10 border-b border-white/10">
                 <tr>
                   <th class="py-1.5 px-3 text-left font-bold">Waktu</th>
                   <th class="py-1.5 px-2 text-left font-bold">Sudut</th>
@@ -225,10 +225,10 @@
                   <tr class="hover:bg-white/[0.03] transition-colors">
                     <td class="py-2 px-3 whitespace-nowrap align-middle">
                       <div class="text-zinc-200 font-bold tabular-nums leading-tight">{row.matchClock}</div>
-                      <div class="text-[9px] text-zinc-500 tabular-nums leading-tight mt-0.5">{row.wallTime}</div>
+                      <div class="text-[13px] text-zinc-400 tabular-nums leading-tight mt-0.5">{row.wallTime}</div>
                     </td>
                     <td class="py-2 px-2 whitespace-nowrap align-middle">
-                      <span class="inline-block px-1.5 py-0.5 rounded border text-[9px] font-black leading-none {badge.cls}">
+                      <span class="inline-block px-1.5 py-0.5 rounded border text-[13px] font-black leading-none {badge.cls}">
                         {badge.label}
                       </span>
                     </td>
@@ -245,19 +245,19 @@
           {/if}
         </div>
       {:else}
-        <div class="flex items-center justify-between px-3.5 py-2 bg-[#14161b] border-b border-white/[0.07] text-[10px] text-zinc-400 shrink-0">
-          <span>{stickHistory.length} sinyal stick juri tersimpan</span>
+        <div class="flex items-center justify-between px-3.5 py-2 bg-[#14161b] border-b border-white/[0.07] text-[13px] leading-4 text-zinc-400 shrink-0">
+          <span>{stickHistory.length} sinyal stick juri</span>
           {#if isKata}
             <span class="px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/10 text-zinc-400 font-bold">
-              Khusus Kumite
+              Khusus kumite
             </span>
           {:else if mouseMode}
             <span class="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-bold">
-              Mode Mouse Aktif
+              Stick juri menyala
             </span>
           {:else}
             <span class="px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/10 text-zinc-400 font-bold">
-              Mode Mouse Nonaktif
+              Stick juri mati
             </span>
           {/if}
         </div>
@@ -265,20 +265,20 @@
         <div class="flex-1 min-h-0 max-h-[360px] overflow-y-auto">
           {#if stickHistory.length === 0}
             <div class="px-4 py-10 text-center">
-              <div class="text-xs font-bold text-zinc-400">Belum ada sinyal mouse stick</div>
-              <div class="text-[11px] text-zinc-500 mt-1">
+              <div class="text-[13px] leading-4 font-bold text-zinc-400">Belum ada sinyal stick juri</div>
+              <div class="text-[13px] leading-5 text-zinc-400 mt-1">
                 {#if isKata}
-                  Sinyal stick juri hanya digunakan pada pertandingan Kumite.
+                  Stick juri hanya dipakai di kumite.
                 {:else if !mouseMode}
-                  Aktifkan Mode Mouse Juri lewat tombol ⚙️ di bawah timer untuk merekam input stick juri.
+                  Nyalakan stick juri lewat tombol pengaturan di bawah waktu.
                 {:else}
-                  Semua sinyal stick juri (termasuk 1 juri, YAME, HANTEI, dan Uji Stick) akan tampil di sini.
+                  Semua tekanan stick juri tercatat di sini.
                 {/if}
               </div>
             </div>
           {:else}
-            <table class="w-full text-[11px] border-collapse">
-              <thead class="sticky top-0 bg-[#181a20] text-[10px] uppercase tracking-wider text-zinc-500 z-10 border-b border-white/10">
+            <table class="w-full text-[13px] leading-4 border-collapse">
+              <thead class="sticky top-0 bg-[#181a20] text-[13px] leading-4 text-zinc-400 z-10 border-b border-white/10">
                 <tr>
                   <th class="py-1.5 px-2.5 text-left font-bold">Waktu</th>
                   <th class="py-1.5 px-1.5 text-center font-bold">J1</th>
@@ -296,10 +296,10 @@
                       <div class="font-bold tabular-nums leading-tight">{row.time}</div>
                       <div class="flex items-center gap-1 mt-0.5">
                         {#if row.wallTime}
-                          <span class="text-[9px] text-zinc-500 tabular-nums leading-none">{row.wallTime}</span>
+                          <span class="text-[13px] text-zinc-400 tabular-nums leading-none">{row.wallTime}</span>
                         {/if}
                         {#if badge}
-                          <span class="inline-block px-1 py-0 rounded border text-[8px] font-black leading-tight {badge.cls}">{badge.text}</span>
+                          <span class="inline-block px-1 py-0 rounded border text-[13px] font-black leading-tight {badge.cls}">{badge.text}</span>
                         {/if}
                       </div>
                     </td>

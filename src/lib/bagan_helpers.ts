@@ -39,6 +39,32 @@ export function computeDefaultDrawingSelection(categories: DrawableCategoryLike[
 }
 
 /**
+ * What is chosen when a drawing dialog opens: only the category whose "Drawing" button was pressed,
+ * or the usual selection when there is none (or when that one cannot be drawn).
+ */
+export function initialDrawingSelection(categories: DrawableCategoryLike[], only?: number): number[] {
+  const pressed = categories.find((c) => c.id === only);
+  return pressed && pressed.athlete_count > 0 && (pressed.finished_matches ?? 0) === 0 ? [pressed.id] : computeDefaultDrawingSelection(categories);
+}
+
+/** 4 pools of 16, the most the drawing can hold (`MAX_DRAW_ENTRIES` in db.rs). */
+export const MAX_DRAW_ATHLETES = 64;
+
+/** Why a category cannot be drawn now, or null. Its results would be lost when it already played. */
+export function drawingBlocked(c: { athlete_count: number; finished_matches?: number }): string | null {
+  if ((c.finished_matches ?? 0) > 0) return "Sudah bertanding";
+  if (c.athlete_count <= 0) return "Belum ada atlet";
+  if (c.athlete_count > MAX_DRAW_ATHLETES) return `Lebih dari ${MAX_DRAW_ATHLETES} atlet`;
+  return null;
+}
+
+/** Bouts that are really fought in a knock-out: everybody but the winner loses once. The number the
+ *  drawing answers with also counts the empty places of the bracket. */
+export function knockoutBouts(cats: { athlete_count: number }[]): number {
+  return cats.reduce((n, c) => n + Math.max(0, c.athlete_count - 1), 0);
+}
+
+/**
  * Restricts VR category IDs to those that are both Kumite and currently selected for drawing.
  */
 export function filterActiveVrCategoryIds(

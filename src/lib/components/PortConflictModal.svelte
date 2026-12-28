@@ -24,7 +24,7 @@
 <div in:dim|global out:dim|global class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs select-none font-sans">
   <div in:growIn|global out:growOut|global class="grows w-full max-w-lg bg-[#181a20] border border-white/10 rounded-2xl p-6 shadow-2xl" role="alertdialog" aria-modal="true" aria-labelledby="port-title" aria-describedby="port-steps">
     <h2 id="port-title" class="text-lg font-black text-white tracking-tight">
-      {alreadyOpen ? "Ambrilindo sudah terbuka di laptop ini" : "Turnamen belum bisa dibuka"}
+      {alreadyOpen ? "Ambrilindo sudah terbuka di laptop ini" : "Event belum bisa dibuka"}
     </h2>
 
     <ol id="port-steps" class="mt-4 space-y-2 text-base text-zinc-200 list-decimal list-inside">

@@ -12,6 +12,7 @@
   import { FORKI_LOGO_DATA_URL, AMBRILINDO_LOGO_DATA_URL } from "$lib/assets_base64";
   import BracketTree from "$lib/components/BracketTree.svelte";
   import FestivalBracketSheet from "$lib/components/FestivalBracketSheet.svelte";
+  import { piece } from "$lib/print_design/fields";
   import { TREE_HEIGHT, TREE_WIDTH, type BracketMeta, type PodiumResult } from "$lib/bracket_layout";
 
   interface Props {
@@ -32,6 +33,8 @@
     /** Page box; defaults fit A4 landscape with 5 mm margins. */
     widthMm?: number;
     heightMm?: number;
+    /** Only the bracket, without the banner (the sheet has a design of its own). */
+    bare?: boolean;
   }
 
   let {
@@ -49,6 +52,7 @@
     festivalLayout = "quadrant",
     widthMm = 285,
     heightMm = 196,
+    bare = false,
   }: Props = $props();
 
   // Natural layout size in CSS px.
@@ -58,7 +62,7 @@
   const TREE_BOX_W = TREE_WIDTH + 8;
   const TREE_BOX_H = TREE_HEIGHT + 8;
   const NATURAL_W = TREE_BOX_W;
-  const NATURAL_H = BANNER_H + GAP + TREE_BOX_H;
+  let NATURAL_H = $derived(bare ? TREE_BOX_H : BANNER_H + GAP + TREE_BOX_H);
   const PX_PER_MM = 96 / 25.4;
 
   let scale = $derived(Math.min((widthMm * PX_PER_MM) / NATURAL_W, (heightMm * PX_PER_MM) / NATURAL_H));
@@ -71,27 +75,29 @@
   let subtitle = $derived([eventName, eventVenue, eventDate].filter((x) => x && x.trim()).join("  •  "));
 </script>
 
-<div class="paper-page" style="width: {widthMm}mm; height: {heightMm}mm;">
+<div class="paper-page" class:bare style="width: {widthMm}mm; height: {heightMm}mm;">
   <div
     class="paper-content"
     style="width: {NATURAL_W}px; height: {NATURAL_H}px; transform: translateX({offsetX}px) scale({scale});"
   >
     <!-- div, not <header>: app.css hides every <header> in print -->
-    <div class="paper-banner" style="height: {BANNER_H}px; margin-bottom: {GAP}px;">
+    {#if !bare}
+    <div class="paper-banner" style="height: {BANNER_H}px; margin-bottom: {GAP}px;" {...piece("garis-atas", "Garis atas")} data-line="bottom">
       <div class="paper-banner-logos">
-        <img src={FORKI_LOGO_DATA_URL} alt="FORKI" class="paper-logo-forki" />
-        <span class="paper-logo-divider"></span>
-        <img src={AMBRILINDO_LOGO_DATA_URL} alt="Ambrilindo" class="paper-logo-ambrilindo" />
+        <img src={FORKI_LOGO_DATA_URL} alt="FORKI" class="paper-logo-forki" {...piece("forki", "Logo FORKI")} data-src="img:forki" />
+        <span class="paper-logo-divider" {...piece("garis-logo", "Garis kecil")} data-shape></span>
+        <img src={AMBRILINDO_LOGO_DATA_URL} alt="Ambrilindo" class="paper-logo-ambrilindo" {...piece("ambrilindo", "Logo Ambrilindo")} data-src="img:ambrilindo" />
       </div>
       <div class="paper-banner-title">
-        <h1>{baganKode ? `(${baganKode}) ` : ""}{categoryName}</h1>
+        <h1 {...piece("judul", "Judul", "{judul_bagan}")}>{baganKode ? `(${baganKode}) ` : ""}{categoryName}</h1>
         {#if kind === "elim" && subtitle}
-          <p>{subtitle}</p>
+          <p {...piece("event", "Nama event", "{event_bagan}")}>{subtitle}</p>
         {/if}
       </div>
     </div>
+    {/if}
 
-    <div style="width: {TREE_BOX_W}px; height: {TREE_BOX_H}px; position: relative;">
+    <div style="width: {TREE_BOX_W}px; height: {TREE_BOX_H}px; position: relative;" {...bare ? {} : piece("isi", "Bagan")} data-block>
       {#if kind === "festival"}
         <FestivalBracketSheet
           {categoryName}
@@ -122,6 +128,11 @@
     box-sizing: border-box;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
+  }
+
+  /* On a sheet with its own colour */
+  .paper-page.bare {
+    background: transparent;
   }
 
   .paper-content {

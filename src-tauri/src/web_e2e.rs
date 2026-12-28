@@ -10,7 +10,7 @@
 //!
 //! Case ids (A = auth, B = bulk, C = live) match the test plan.
 
-use crate::qa_tests::{bagans, bout, category_bagans, details, ids, make_category, play, play_category, playable, pool_named, winner_loser};
+use crate::qa_tests::{draw_remaining, play_all, bagans, bout, category_bagans, details, ids, make_category, play, play_category, playable, pool_named, winner_loser};
 use crate::sync::{test_auth, SyncService};
 use crate::test_support::{server_on_real_copy, TestServer, WebServer, WEB_TEST_LEGACY_TOKEN};
 use serde_json::{json, Value};
@@ -1404,6 +1404,120 @@ print('J=' + json.dumps([q.filter(kode__startswith='F').count(), q.exclude(kode=
     assert_eq!(counts(&r), [0, 0, 1], "H7 every desktop bracket is gone, the web-made one stays");
 }
 
+/// H7b: deleting the categories themselves, or "Reset event", takes their brackets off the web
+/// as well; with live sync off, and when the event is deleted, the web keeps everything.
+#[tokio::test]
+#[ignore]
+async fn web_e2e_h_deleted_categories_and_reset_reach_the_web() {
+    let _g = E2E.lock().await;
+    let Some(r) = rig().await else { return };
+    let ev = r.event_a;
+    // [brackets of the desktop, brackets made on the web]
+    let counts = |r: &Rig| {
+        r.web_py(&format!(
+            "q = Bagan.objects.filter(event_id={ev})\nprint('J=' + json.dumps([q.exclude(kode=None).count(), q.filter(kode=None).count()]))"
+        ))
+    };
+    let kept = r.fresh_bagan(5, 8).await;
+    let gone = make_category(&r.desk, EVENT, "E2E KUMITE DIHAPUS", 5).await;
+    let draw = |cat: i64| json!({ "eventId": EVENT, "categoryIds": [cat], "shuffleType": "random" });
+    r.desk.ok("execute_drawing_bagan", draw(gone)).await;
+    r.drain().await;
+    r.web_py(&format!(
+        "nt = Bagan.objects.get(event_id={ev}, kode='{}').nomor_tanding\n\
+b = Bagan.objects.create(event_id={ev}, nomor_tanding=nt, nama_bagan='DIBUAT DI WEB')\nprint('J=' + json.dumps(b.pk))",
+        kept["kode"].as_str().unwrap()
+    ));
+    assert_eq!(counts(&r), json!([2, 1]), "H7b both brackets on the web");
+
+    r.desk.ok("delete_category", json!({ "categoryId": gone })).await;
+    let q = r.drain().await;
+    assert!(q.iter().all(|x| x.status == "synced"), "H7b sent: {:?}", statuses(&q));
+    assert_eq!(counts(&r), json!([1, 1]), "H7b only the deleted category's bracket is gone");
+
+    let db = r.desk.state.db_snapshot().await;
+    db.delete_all_categories_and_queue(EVENT).await.expect("H7b delete categories");
+    let q = r.drain().await;
+    assert!(q.iter().all(|x| x.status == "synced"), "H7b sent: {:?}", statuses(&q));
+    assert_eq!(counts(&r), json!([0, 1]), "H7b the web-made bracket stays");
+
+    let again = make_category(&r.desk, EVENT, "E2E KUMITE RESET", 5).await;
+    r.desk.ok("execute_drawing_bagan", draw(again)).await;
+    r.drain().await;
+    assert_eq!(counts(&r), json!([1, 1]));
+    db.reset_total_tournament_and_queue(EVENT).await.expect("H7b reset");
+    let q = r.drain().await;
+    assert!(!q.is_empty() && q.iter().all(|x| x.status == "synced"), "H7b sent: {:?}", statuses(&q));
+    assert_eq!(counts(&r), json!([0, 1]), "H7b reset empties the web");
+
+    // Live sync off: nothing is queued. Deleting the event never touches the web.
+    let last = make_category(&r.desk, EVENT, "E2E KUMITE TETAP", 5).await;
+    r.desk.ok("execute_drawing_bagan", draw(last)).await;
+    r.drain().await;
+    SyncService::toggle_live_sync(&r.pool, EVENT, false).await.unwrap();
+    let n = r.queue().await.len();
+    db.delete_all_categories_and_queue(EVENT).await.expect("H7b delete while off");
+    assert_eq!(r.queue().await.len(), n, "H7b nothing queued while live sync is off");
+    SyncService::toggle_live_sync(&r.pool, EVENT, true).await.unwrap();
+    db.delete_event(EVENT).await.expect("H7b delete event");
+    r.drain().await;
+    assert_eq!(counts(&r), json!([1, 1]), "H7b the web keeps the deleted event's bracket");
+}
+
+/// H7c: "Hapus event" with "hapus juga di web" takes brackets, results and jadwal off the web,
+/// also of a category renamed here while live sync was off. The web event, its athletes and
+/// categories, a bracket made on the web and every other event stay.
+#[tokio::test]
+#[ignore]
+async fn web_e2e_h_deleted_event_leaves_the_web_when_asked() {
+    let _g = E2E.lock().await;
+    let Some(r) = rig().await else { return };
+    let ev = r.event_a;
+    let counts = |r: &Rig| {
+        r.web_py(&format!(
+            "from backend.models import TimetableDay, Tatami, DetailAtlet\nq = Bagan.objects.filter(event_id={ev})\n\
+print('J=' + json.dumps([q.exclude(kode=None).count(), q.filter(kode=None).count(), TimetableDay.objects.filter(event_id={ev}).count(), Tatami.objects.filter(event_id={ev}, is_active=True).count()]))"
+        ))
+    };
+    let others = |r: &Rig| {
+        r.web_py(&format!(
+            "from backend.models import DetailAtlet, NomorTanding\n\
+print('J=' + json.dumps([Event.objects.count(), NomorTanding.objects.filter(event_id={ev}).count(), DetailAtlet.objects.filter(event_id={ev}).count(), Bagan.objects.exclude(event_id={ev}).count()]))"
+        ))
+    };
+    let kept = r.fresh_bagan(5, 8).await;
+    let renamed = make_category(&r.desk, EVENT, "E2E KUMITE NAMA LAMA", 5).await;
+    r.desk.ok("execute_drawing_bagan", json!({ "eventId": EVENT, "categoryIds": [renamed], "shuffleType": "random" })).await;
+    r.drain().await;
+    r.web_py(&format!(
+        "nt = Bagan.objects.get(event_id={ev}, kode='{}').nomor_tanding\n\
+b = Bagan.objects.create(event_id={ev}, nomor_tanding=nt, nama_bagan='DIBUAT DI WEB')\n\
+from backend.models import Tatami\nTatami.objects.update_or_create(event_id={ev}, tatami_number=1, defaults=dict(is_active=True, current_category='X'))\nprint('J=' + json.dumps(b.pk))",
+        kept["kode"].as_str().unwrap()
+    ));
+    SyncService::push_roster_to_hosted(&r.pool, Some(&r.db_path), EVENT).await.expect("H7c roster");
+    r.web_py(&format!("from backend.models import Tatami\nprint('J=' + json.dumps(Tatami.objects.filter(event_id={ev}, tatami_number=1).update(is_active=True)))"));
+    sqlx::query("INSERT INTO backend_syncqueue (event_id, endpoint, payload, status, retry_count, created_at, updated_at) VALUES (?, 'api/sync/tatami-status/', '{\"tatami_number\":1}', 'synced', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)")
+        .bind(EVENT)
+        .execute(&r.pool)
+        .await
+        .unwrap();
+    SyncService::toggle_live_sync(&r.pool, EVENT, false).await.unwrap();
+    sqlx::query("UPDATE backend_nomortanding SET nama_nomor_tanding = 'E2E KUMITE NAMA BARU' WHERE id = ?").bind(renamed).execute(&r.pool).await.unwrap();
+    let before = counts(&r);
+    assert_eq!((&before[0], &before[1], &before[3]), (&json!(2), &json!(1), &json!(1)), "H7c on the web: {before}");
+    assert!(before[2].as_i64().unwrap() > 0, "H7c jadwal on the web: {before}");
+    let rest = others(&r);
+
+    let db = r.desk.state.db_snapshot().await;
+    let done = SyncService::delete_event_and_web(&db, EVENT).await.expect("H7c delete");
+    assert_eq!(done.deleted_web_bagans, Some(2));
+    assert_eq!(counts(&r), json!([0, 1, 0, 0]), "H7c only the bracket made on the web stays");
+    assert_eq!(others(&r), rest, "H7c the web event, its registrations and other events stay");
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM backend_event WHERE id = ?").bind(EVENT).fetch_one(&r.pool).await.unwrap();
+    assert_eq!(left, 0);
+}
+
 /// H8: a deletion still waiting in the queue never removes brackets drawn later and sent by hand.
 #[tokio::test]
 #[ignore]
@@ -1603,4 +1717,59 @@ DetailAtlet.objects.create(event=ev, atlet=a, nomor_tanding=nt, utusan=u)
     assert_eq!(cats, vec!["E2E KATA HURUF".to_string()], "B10 one category, the desktop's spelling");
     let rows = pulled_rows(&r, "E2E KATA HURUF").await;
     assert_eq!(rows.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), vec!["FAJAR HURUF"], "B10 athlete pulled into it: {rows:?}");
+}
+
+// ---------------------------------------------------------------------------------------
+// Z. One event from its first day to its last
+// ---------------------------------------------------------------------------------------
+
+/// Z1: a new event, drawn as a whole, scheduled, played to the last bout and sent. The web shows
+/// the same brackets, finished bouts and champions as this laptop, and the jadwal.
+#[tokio::test]
+#[ignore]
+async fn web_e2e_z_whole_event() {
+    let _g = E2E.lock().await;
+    let Some(r) = rig().await else { return };
+    let ea = r.event_a;
+    let made = r.desk.ok("create_demo_event", json!({ "namaEvent": "UJI AKHIR", "kodeEvent": "UJIAKHIR", "preset": "ready" })).await;
+    let ev = made["event"]["id"].as_i64().expect("event");
+    SyncService::set_event_mapping(Some(&r.db_path), EVENT, 999_999, "Lain", "custom").unwrap();
+    SyncService::set_event_mapping(Some(&r.db_path), ev, ea, "E2E Event A", "custom").unwrap();
+
+    draw_remaining(&r.desk, ev).await;
+    let all = bagans(&r.desk, ev).await;
+    assert!(all.len() > 20, "Z1 drawn: {}", all.len());
+    let errors = play_all(&r.desk, ev).await;
+    assert!(errors.is_empty(), "Z1 every bout can be saved: {:#?}", &errors[..errors.len().min(5)]);
+
+    SyncService::force_sync_results_to_hosted(&r.pool, Some(&r.db_path), ev).await.expect("Z1 send everything");
+    SyncService::push_roster_to_hosted(&r.pool, Some(&r.db_path), ev).await.expect("Z1 send the jadwal");
+
+    let here: Vec<(String, i64, Option<String>, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT b.kode, (SELECT COUNT(*) FROM backend_detailbagan d WHERE d.bagan_id = b.id AND d.selesai = 1 AND d.pemenang <> ''),
+                (SELECT nama_atlet FROM backend_atlet WHERE id = b.juara_1_id), (SELECT nama_atlet FROM backend_atlet WHERE id = b.juara_2_id),
+                (SELECT nama_atlet FROM backend_atlet WHERE id = b.juara_3a_id), (SELECT nama_atlet FROM backend_atlet WHERE id = b.juara_3b_id)
+           FROM backend_bagan b WHERE b.event_id = ? ORDER BY b.kode",
+    )
+    .bind(ev)
+    .fetch_all(&r.pool)
+    .await
+    .unwrap();
+    let read_web = || r.web_py(&format!(
+        "n = lambda a: None if a is None else (a.atlet.nama_atlet if a.atlet else (a.beregu.nama_regu if a.beregu else '?'))\n\
+print('J=' + json.dumps([[b.kode, b.detailbagan_set.filter(selesai=True).exclude(pemenang='').exclude(pemenang=None).count(), n(b.juara_1), n(b.juara_2), n(b.juara_3a), n(b.juara_3b)] for b in Bagan.objects.filter(event_id={ea}).order_by('kode')]))"
+    ));
+    let here = json!(here);
+    let h = here.as_array().unwrap();
+    let compare = |web: Value| -> Vec<String> {
+        let w = web.as_array().unwrap();
+        assert_eq!(h.len(), w.len(), "Z1 as many brackets on the web");
+        h.iter().zip(w).filter(|(a, b)| a != b).map(|(a, b)| format!("{a} | {b}")).collect()
+    };
+    // Once is enough: `push_bagans` repeats by itself while the web misses a champion.
+    let differs = compare(read_web());
+    assert!(differs.is_empty(), "Z1 {} of {} brackets differ (here | web): {:#?}", differs.len(), h.len(), &differs[..differs.len().min(8)]);
+    println!("Z1 {} brackets, {} with a champion, identical", h.len(), h.iter().filter(|x| !x[2].is_null()).count());
+    let days = r.web_py(&format!("from backend.models import TimetableDay, TimetableCell\nprint('J=' + json.dumps([TimetableDay.objects.filter(event_id={ea}).count(), TimetableCell.objects.filter(row__day__event_id={ea}).count()]))"));
+    println!("Z1 jadwal on the web (days, cells): {days}");
 }

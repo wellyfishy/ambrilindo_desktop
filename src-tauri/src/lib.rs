@@ -6,6 +6,7 @@ pub mod excel_exporter;
 pub mod license;
 pub mod models;
 pub mod pdf_export;
+pub mod print_design;
 pub mod referee;
 pub mod round_robin;
 pub mod server;
@@ -99,6 +100,18 @@ fn notify_bout_status(state: &DesktopState, match_id: i64, status: &str, action:
     });
 }
 
+/// Contingents and perguruan were cleared: the lists on other laptops read them again.
+fn notify_master_data_changed(state: &DesktopState) {
+    for kind in ["contingent_updated", "perguruan_updated"] {
+        let _ = state.server_broadcast.send(ArenaMessage {
+            tatami_pk: 0,
+            channel: "master-data".into(),
+            payload: serde_json::json!({ "type": kind }),
+        });
+    }
+}
+
+/// Brackets, or the days and tatami they are scheduled on, changed: every laptop reads them again.
 fn notify_bracket_changed(state: &DesktopState) {
     let _ = state.server_broadcast.send(ArenaMessage {
         tatami_pk: 0,
@@ -671,7 +684,11 @@ async fn delete_all_athletes(
     state: tauri::State<'_, DesktopState>,
 ) -> Result<u64, String> {
     let db = state.db_snapshot().await;
-    db.delete_all_athletes(event_id).await
+    let res = db.delete_all_athletes(event_id).await;
+    if res.is_ok() {
+        notify_bracket_changed(&state);
+    }
+    res
 }
 
 #[tauri::command]
@@ -680,17 +697,31 @@ async fn reset_total_tournament(
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::ResetTournamentSummary, String> {
     let db = state.db_snapshot().await;
-    db.reset_total_tournament(event_id).await
+    let res = db.reset_total_tournament_and_queue(event_id).await;
+    if res.is_ok() {
+        notify_master_data_changed(&state);
+        notify_bracket_changed(&state);
+    }
+    res
 }
 
 /// Host-only on purpose: not exposed through the LAN dispatcher.
 #[tauri::command]
 async fn delete_event(
     event_id: i64,
+    also_web: Option<bool>,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::ResetTournamentSummary, String> {
     let db = state.db_snapshot().await;
-    db.delete_event(event_id).await
+    let res = if also_web.unwrap_or(false) {
+        sync::SyncService::delete_event_and_web(&db, event_id).await
+    } else {
+        db.delete_event(event_id).await
+    };
+    if res.is_ok() {
+        notify_bracket_changed(&state);
+    }
+    res
 }
 
 #[tauri::command]
@@ -699,7 +730,11 @@ async fn delete_all_categories(
     state: tauri::State<'_, DesktopState>,
 ) -> Result<u64, String> {
     let db = state.db_snapshot().await;
-    db.delete_all_categories(event_id).await
+    let res = db.delete_all_categories_and_queue(event_id).await;
+    if res.is_ok() {
+        notify_bracket_changed(&state);
+    }
+    res
 }
 
 #[tauri::command]
@@ -708,7 +743,12 @@ async fn delete_all_contingents(
     state: tauri::State<'_, DesktopState>,
 ) -> Result<u64, String> {
     let db = state.db_snapshot().await;
-    db.delete_all_contingents(event_id).await
+    let res = db.delete_all_contingents(event_id).await;
+    if res.is_ok() {
+        notify_master_data_changed(&state);
+        notify_bracket_changed(&state);
+    }
+    res
 }
 
 #[tauri::command]
@@ -717,7 +757,12 @@ async fn delete_all_perguruans(
     state: tauri::State<'_, DesktopState>,
 ) -> Result<u64, String> {
     let db = state.db_snapshot().await;
-    db.delete_all_perguruans(event_id).await
+    let res = db.delete_all_perguruans(event_id).await;
+    if res.is_ok() {
+        notify_master_data_changed(&state);
+        notify_bracket_changed(&state);
+    }
+    res
 }
 
 #[tauri::command]
@@ -1015,12 +1060,12 @@ async fn open_control_panel_window(
     let (url, title) = if match_id == 0 {
         (
             format!("/control-panel?matchId=0&baganId=0&isFestival=true&tatami={}{}", t_num, host_param),
-            format!("Ambrilindo - Control Panel Festival (Bagan 000) - Tatami {}", t_num),
+            format!("Ambrilindo - Panel skor festival Tatami {}", t_num),
         )
     } else {
         (
             format!("/control-panel?matchId={}&baganId={}&tatami={}{}", match_id, bagan_id, t_num, host_param),
-            format!("Ambrilindo - Control Panel Partai #{}", match_id),
+            format!("Ambrilindo - Panel skor Tatami {}", t_num),
         )
     };
 
@@ -1174,7 +1219,7 @@ async fn open_festival_control_panel(
 
     query.push_str(&host_query_param(host_url.as_deref()));
     let url = format!("/control-panel?{}", query);
-    let title = format!("Ambrilindo - Control Panel Festival (Bagan 000) - Tatami {}", t_num);
+    let title = format!("Ambrilindo - Panel skor festival Tatami {}", t_num);
 
     if let Some(win) = app.get_webview_window(&win_label) {
         let _ = win.set_title(&title);
@@ -1575,7 +1620,11 @@ async fn delete_tatami(
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
     let db = state.db_snapshot().await;
-    db.delete_tatami(tatami_id).await
+    let res = db.delete_tatami(tatami_id).await;
+    if res.is_ok() {
+        notify_bracket_changed(&state);
+    }
+    res
 }
 
 #[tauri::command]
@@ -1585,7 +1634,11 @@ async fn update_tatami_number(
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
     let db = state.db_snapshot().await;
-    db.update_tatami_number(tatami_id, new_number).await
+    let res = db.update_tatami_number(tatami_id, new_number).await;
+    if res.is_ok() {
+        notify_bracket_changed(&state);
+    }
+    res
 }
 
 #[tauri::command]
@@ -2075,7 +2128,11 @@ async fn delete_category(
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
     let db = state.db_snapshot().await;
-    db.delete_category(category_id).await
+    let res = db.delete_category_and_queue(category_id).await;
+    if res.is_ok() {
+        notify_bracket_changed(&state);
+    }
+    res
 }
 
 #[tauri::command]
@@ -2103,7 +2160,11 @@ async fn save_timetable_data(
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
     let db = state.db_snapshot().await;
-    db.save_timetable_data(event_id, payload).await
+    let res = db.save_timetable_data(event_id, payload).await;
+    if res.is_ok() {
+        notify_bracket_changed(&state);
+    }
+    res
 }
 
 #[tauri::command]
@@ -2112,7 +2173,11 @@ async fn add_timetable_day(
     state: tauri::State<'_, DesktopState>,
 ) -> Result<models::TimetableDay, String> {
     let db = state.db_snapshot().await;
-    db.add_timetable_day(event_id).await
+    let res = db.add_timetable_day(event_id).await;
+    if res.is_ok() {
+        notify_bracket_changed(&state);
+    }
+    res
 }
 
 #[tauri::command]
@@ -2121,7 +2186,11 @@ async fn delete_timetable_day(
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
     let db = state.db_snapshot().await;
-    db.delete_timetable_day(day_id).await
+    let res = db.delete_timetable_day(day_id).await;
+    if res.is_ok() {
+        notify_bracket_changed(&state);
+    }
+    res
 }
 
 #[tauri::command]
@@ -2130,7 +2199,11 @@ async fn reset_timetable(
     state: tauri::State<'_, DesktopState>,
 ) -> Result<(), String> {
     let db = state.db_snapshot().await;
-    db.reset_timetable_data(event_id).await
+    let res = db.reset_timetable_data(event_id).await;
+    if res.is_ok() {
+        notify_bracket_changed(&state);
+    }
+    res
 }
 
 #[tauri::command]
@@ -2153,6 +2226,36 @@ async fn save_kop_surat(
 ) -> Result<models::KopSurat, String> {
     let db = state.db_snapshot().await;
     db.save_kop_surat(event_id, nama_organisasi, alamat, kontak, logo).await
+}
+
+#[tauri::command]
+async fn get_print_design(event_id: i64, doc: String, state: tauri::State<'_, DesktopState>) -> Result<serde_json::Value, String> {
+    state.db_snapshot().await.get_print_design(event_id, &doc).await
+}
+
+#[tauri::command]
+async fn save_print_design(event_id: i64, doc: String, design: serde_json::Value, rev: i64, state: tauri::State<'_, DesktopState>) -> Result<i64, String> {
+    state.db_snapshot().await.save_print_design(event_id, &doc, design, rev).await
+}
+
+#[tauri::command]
+async fn save_print_picture(data: String, state: tauri::State<'_, DesktopState>) -> Result<String, String> {
+    state.db_snapshot().await.save_print_picture(&data).await
+}
+
+#[tauri::command]
+async fn get_print_templates(doc: String, state: tauri::State<'_, DesktopState>) -> Result<Vec<serde_json::Value>, String> {
+    state.db_snapshot().await.get_print_templates(&doc).await
+}
+
+#[tauri::command]
+async fn save_print_template(doc: String, name: String, design: serde_json::Value, state: tauri::State<'_, DesktopState>) -> Result<serde_json::Value, String> {
+    state.db_snapshot().await.save_print_template(&doc, &name, design).await
+}
+
+#[tauri::command]
+async fn delete_print_template(id: String, state: tauri::State<'_, DesktopState>) -> Result<(), String> {
+    state.db_snapshot().await.delete_print_template(&id).await
 }
 
 #[tauri::command]
@@ -2768,6 +2871,21 @@ async fn choose_pdf_save_path(app: tauri::AppHandle, suggested_filename: Option<
     }
 }
 
+/// Cetak, "Simpan sebagai file": asks where and writes the design there. None = cancelled.
+#[tauri::command]
+async fn save_design_file(app: tauri::AppHandle, suggested_filename: String, text: String) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog().file().add_filter("Desain cetak (*.json)", &["json"]).set_file_name(&suggested_filename).blocking_save_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(picked) = picked else { return Ok(None) };
+    let path = picked.into_path().map_err(|e| e.to_string())?;
+    std::fs::write(&path, text).map_err(|e| format!("File gagal disimpan: {}", e))?;
+    Ok(Some(path.to_string_lossy().to_string()))
+}
+
 /// "Simpan PDF", step 2: renders the page to `target_path` (asked first when missing) and opens it.
 #[tauri::command]
 async fn export_html_to_pdf(
@@ -3027,6 +3145,12 @@ pub fn run() {
             get_bracket_groups,
             get_kop_surat,
             save_kop_surat,
+            get_print_design,
+            save_print_design,
+            save_print_picture,
+            get_print_templates,
+            save_print_template,
+            delete_print_template,
             get_wasits,
             save_wasit,
             delete_wasit,
@@ -3065,7 +3189,8 @@ pub fn run() {
             get_round_robin_data,
             set_round_robin_tiebreak,
             export_html_to_pdf,
-            choose_pdf_save_path
+            choose_pdf_save_path,
+            save_design_file
         ])
         .on_window_event(|window, event| {
             match event {

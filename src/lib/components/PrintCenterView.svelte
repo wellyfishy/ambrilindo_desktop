@@ -4,17 +4,46 @@
   one Jadwal day and tatami. The kop surat (organisation, venue, contact) is set here too.
 -->
 <script lang="ts">
-  import ResultsBookletView from "$lib/components/ResultsBookletView.svelte";
+  import { onDestroy, tick, untrack } from "svelte";
+  import Dialog, { FIELD, LABEL } from "$lib/components/Dialog.svelte";
+  import { SECONDARY } from "$lib/components/ListPage.svelte";
   import PerguruanLogoPickerModal from "$lib/components/PerguruanLogoPickerModal.svelte";
-  import ConfirmModal from "$lib/components/ConfirmModal.svelte";
+  import PrintSection from "$lib/components/PrintSection.svelte";
+  import ResultsBookletView from "$lib/components/ResultsBookletView.svelte";
+  import Segmented from "$lib/components/Segmented.svelte";
+  import Tick from "$lib/components/Tick.svelte";
   import { invoke } from "$lib/api_client";
-  import type { BaganDaysResult, KopSurat, TatamiItem } from "$lib/types";
+  import BlockPanel from "$lib/components/print_design/BlockPanel.svelte";
+  import ContextBar from "$lib/components/print_design/ContextBar.svelte";
+  import DesignStage from "$lib/components/print_design/DesignStage.svelte";
+  import Icon, { type IconName } from "$lib/components/print_design/Icon.svelte";
+  import ImagePanel from "$lib/components/print_design/ImagePanel.svelte";
+  import LayersPanel from "$lib/components/print_design/LayersPanel.svelte";
+  import PagesPanel from "$lib/components/print_design/PagesPanel.svelte";
+  import ShapePanel from "$lib/components/print_design/ShapePanel.svelte";
+  import TemplatePanel from "$lib/components/print_design/TemplatePanel.svelte";
+  import TextPanel from "$lib/components/print_design/TextPanel.svelte";
+  import { colorsOf } from "$lib/print_design/colors";
+  import { image, inkFor, put, words } from "$lib/print_design/make";
+  import { ratioOf, readPicture } from "$lib/print_design/pictures";
+  import { DesignStore } from "$lib/print_design/store.svelte";
+  import type { PageKind } from "$lib/print_design/types";
+  import { FORKI_LOGO_DATA_URL } from "$lib/assets_base64";
+  import type { BookletPart } from "$lib/bookletPreview";
+  import { reason } from "$lib/eventData.svelte";
+  import { subscribeBracketUpdates } from "$lib/liveSync";
+  import { resolveMediaLogos } from "$lib/media_helper";
+  import { bonesOut, pop, popOut } from "$lib/motion";
+  import { dayName } from "$lib/timetable_helpers";
+  import { venueFromAlamat } from "$lib/venue";
+  import { registerUnsavedGuard } from "$lib/unsavedGuard.svelte";
+  import type { BaganDaysResult, BracketGroup, KopSurat, TatamiItem } from "$lib/types";
   import {
     clearCoverSettings,
     defaultCoverSettings,
     loadCoverSettings,
-    resolveCoverText,
     saveCoverSettings,
+    signatureOf,
     type CoverSettings,
   } from "$lib/cover_settings";
 
@@ -23,49 +52,98 @@
     eventName?: string;
     hostAddress?: string;
     onShowToast?: (msg: string) => void;
+    onOpenSchedule?: () => void;
   }
 
-  let { eventId, eventName = "", hostAddress = "", onShowToast }: Props = $props();
+  let { eventId, eventName = "", hostAddress = "", onShowToast, onOpenSchedule }: Props = $props();
 
-  type DocumentKind = "booklet_hasil" | "roster_bagan";
-  let documentKind = $state<DocumentKind>("booklet_hasil");
-  const DOCUMENTS: { value: DocumentKind; label: string }[] = [
-    { value: "booklet_hasil", label: "Buku hasil turnamen" },
-    { value: "roster_bagan", label: "Roster Bagan" },
-  ];
+  type DocumentKind = "hasil" | "roster_bagan";
+  let documentKind = $state<DocumentKind>("hasil");
+  /** The document on the right. Follows a moment later: a big book takes a while to draw. */
+  let shownKind = $state<DocumentKind>("hasil");
+  let switching = $state(false);
+  let part = $state<BookletPart>("all");
+  let shownPart = $state<BookletPart>("all");
+  let booklet = $state<ReturnType<typeof ResultsBookletView>>();
 
-  // Roster Bagan: one Jadwal day and one tatami
+  async function show(kind: DocumentKind, which: BookletPart) {
+    documentKind = kind;
+    part = which;
+    switching = true;
+    await tick();
+    await new Promise((done) => setTimeout(done, 60));
+    shownKind = documentKind;
+    shownPart = part;
+    await tick();
+    booklet?.goTo(shownPart === "landscape" ? "page-roster" : "page-cover");
+    switching = false;
+    store.active = null;
+  }
+
+  // Jadwal: which days there are, and which tatami has a bagan on which day
+  let baganDays = $state<BaganDaysResult | null>(null);
+  let groups = $state<BracketGroup[]>([]);
   let tatamiList = $state<TatamiItem[]>([]);
   let rosterDayId = $state<number | null>(null);
   let rosterTatamiId = $state<number | null>(null);
-  $effect(() => {
+  let jadwalAsked = 0;
+  async function loadJadwal() {
+    const mine = ++jadwalAsked;
     const id = eventId;
-    tatamiList = [];
-    rosterTatamiId = null;
-    invoke<TatamiItem[]>("get_tatamis", { eventId: id })
-      .then((list) => {
-        if (id !== eventId) return;
-        tatamiList = list;
-        rosterTatamiId = list[0]?.id ?? null;
-      })
-      .catch(() => {});
-  });
+    try {
+      const [days, found, tatamis] = await Promise.all([
+        invoke<BaganDaysResult>("get_bagan_days", { eventId: id }),
+        invoke<BracketGroup[]>("get_bracket_groups", { eventId: id }),
+        invoke<TatamiItem[]>("get_tatamis", { eventId: id }),
+      ]);
+      if (mine !== jadwalAsked) return;
+      baganDays = days;
+      groups = found.filter((g) => g.bagan_ids.length > 0);
+      tatamiList = tatamis;
+      // The chosen day and tatami stay for as long as they have a bagan.
+      if (rosterTatamiId === null || !hasBagan(rosterDayId, rosterTatamiId)) pickDay(groups[0]?.day_id ?? days.days[0]?.id ?? null);
+    } catch (err) {
+      console.error("Jadwal untuk halaman cetak gagal dimuat:", err);
+    }
+  }
   $effect(() => {
-    const days = baganDays?.days ?? [];
-    if (!days.some((d) => d.id === rosterDayId)) rosterDayId = days[0]?.id ?? null;
+    void eventId;
+    baganDays = null;
+    groups = [];
+    tatamiList = [];
+    rosterDayId = null;
+    rosterTatamiId = null;
+    untrack(loadJadwal);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stop = subscribeBracketUpdates(() => {
+      clearTimeout(timer);
+      timer = setTimeout(loadJadwal, 600);
+    });
+    return () => {
+      stop();
+      clearTimeout(timer);
+    };
   });
+  const hasBagan = (day: number | null, tatami: number) => groups.some((g) => g.day_id === day && g.tatami_id === tatami);
+
+  /** Stays on the same tatami when it has a bagan that day too. */
+  function pickDay(day: number | null) {
+    rosterDayId = day;
+    if (rosterTatamiId === null || !hasBagan(day, rosterTatamiId)) {
+      rosterTatamiId = groups.find((g) => g.day_id === day)?.tatami_id ?? tatamiList[0]?.id ?? null;
+    }
+  }
+  const shortDay = (label: string) => dayName(label).split(",")[0];
 
   let settings = $state<CoverSettings>(defaultCoverSettings());
   let loadedFor = $state<number | null>(null);
+  let loadedDoc = $state<DocumentKind>("hasil");
   let storageWarning = $state(false);
-  let eventDefaults = $state({ namaEvent: "", tempat: "", tanggalRaw: "", hasEventLogo: false });
 
   // Each document keeps its own cover (same options): load the saved one.
-  let coverDoc = $derived<"hasil" | "roster_bagan">(documentKind === "roster_bagan" ? "roster_bagan" : "hasil");
-  let loadedDoc = $state<"hasil" | "roster_bagan">("hasil");
   $effect(() => {
     const id = eventId;
-    const doc = coverDoc;
+    const doc = shownKind;
     settings = loadCoverSettings(id, doc);
     storageWarning = false;
     loadedFor = id;
@@ -75,107 +153,265 @@
   // Remember edits for this event and document.
   $effect(() => {
     const snapshot = $state.snapshot(settings);
-    if (loadedFor !== eventId || loadedDoc !== coverDoc) return;
-    storageWarning = !saveCoverSettings(eventId, snapshot as CoverSettings, coverDoc);
+    if (loadedFor !== eventId || loadedDoc !== shownKind) return;
+    storageWarning = !saveCoverSettings(eventId, snapshot as CoverSettings, shownKind);
   });
 
-  let placeholders = $derived(resolveCoverText(defaultCoverSettings(), eventDefaults));
+  // Kop surat (organiser, venue, contact): shared by every printout of the event, including the
+  // bracket pages (first line of the address = venue name). Shown while typing, saved by itself.
+  interface Kop { nama: string; gedung: string; alamat: string; kontak: string; logo: string | null }
+  const NO_KOP: Kop = { nama: "", gedung: "", alamat: "", kontak: "", logo: null };
+  let kop = $state<Kop>({ ...NO_KOP });
+  let kopState = $state<"loading" | "ready" | "failed">("loading");
+  let kopLogoUrl = $state<string | null>(null);
+  /** Why the last change is not saved yet. */
+  let kopError = $state("");
+  let kopSaved = $state(false);
+  const alamatOf = (k: Kop) => [k.gedung.trim(), k.alamat.trim()].filter(Boolean).join("\n");
+  let kopShown = $derived(kopState === "ready" ? { nama: kop.nama.trim(), alamat: alamatOf(kop), kontak: kop.kontak.trim(), logoUrl: kopLogoUrl } : null);
 
-  // Kop surat (organisation, venue, contact): shared by every printout of the event,
-  // including the bracket pages ("Alamat venue", first line = venue name).
-  let kopNama = $state("");
-  let kopAlamat = $state("");
-  let kopKontak = $state("");
-  let kopLogo = $state<string | null>(null);
-  let kopLogoPickerOpen = $state(false);
-  let kopSaved = $state({ nama: "", alamat: "", kontak: "", logo: null as string | null });
-  let isSavingKop = $state(false);
-  let kopDirty = $derived(
-    kopNama !== kopSaved.nama ||
-    kopAlamat !== kopSaved.alamat ||
-    kopKontak !== kopSaved.kontak ||
-    kopLogo !== kopSaved.logo
+  let kopLine2 = $derived([kopShown?.alamat.replace(/\s*\n\s*/g, ", "), kopShown?.kontak].filter(Boolean).join(" • "));
+
+  async function loadKop() {
+    const id = eventId;
+    kopState = "loading";
+    try {
+      const found = await invoke<KopSurat | null>("get_kop_surat", { eventId: id });
+      if (id !== eventId) return;
+      const alamat = (found?.alamat ?? "").trim();
+      const gedung = venueFromAlamat(alamat);
+      kop = { nama: found?.nama_organisasi ?? "", gedung, alamat: alamat.slice(gedung.length).replace(/^[\s,]+/, ""), kontak: found?.kontak ?? "", logo: found?.logo || null };
+      kopState = "ready";
+    } catch {
+      // Without knowing what is there, nothing may be written over it.
+      if (id === eventId) kopState = "failed";
+    }
+  }
+  $effect(() => {
+    void eventId;
+    untrack(() => {
+      kop = { ...NO_KOP };
+      kopError = "";
+      kopSaved = false;
+      void loadKop();
+    });
+    // Not saved and left on purpose: then it is not tried again.
+    return () => {
+      if (!untrack(() => kopError)) void flushKop();
+    };
+  });
+  $effect(() => {
+    const logo = kop.logo;
+    if (!logo) kopLogoUrl = null;
+    else void resolveMediaLogos([logo], hostAddress).then((urls) => logo === kop.logo && (kopLogoUrl = urls[logo] ?? null));
+  });
+
+  /** The last change that still has to be saved, with the event it belongs to. */
+  let kopWaiting: { id: number; kop: Kop } | null = null;
+  let kopTimer: ReturnType<typeof setTimeout> | undefined;
+  let kopLine: Promise<unknown> = Promise.resolve();
+  function kopChanged() {
+    if (kopState !== "ready") return;
+    kopWaiting = { id: eventId, kop: $state.snapshot(kop) };
+    kopSaved = false;
+    clearTimeout(kopTimer);
+    kopTimer = setTimeout(flushKop, 700);
+  }
+  /** One after the other, so an older text never lands on top of a newer one. */
+  function flushKop(): Promise<boolean> {
+    clearTimeout(kopTimer);
+    const run = async () => {
+      const job = kopWaiting;
+      if (!job) return true;
+      kopWaiting = null;
+      const { nama, kontak, logo } = job.kop;
+      try {
+        // "" takes the logo away
+        await invoke<KopSurat>("save_kop_surat", { eventId: job.id, namaOrganisasi: nama.trim(), alamat: alamatOf(job.kop), kontak: kontak.trim(), logo: logo ?? "" });
+        if (job.id === eventId) {
+          kopError = "";
+          kopSaved = !kopWaiting;
+        }
+        return true;
+      } catch (err) {
+        kopWaiting ??= job;
+        if (job.id === eventId) kopError = reason(err);
+        return false;
+      }
+    };
+    const mine = kopLine.then(run);
+    kopLine = mine;
+    return mine;
+  }
+
+  // ---- the design ----
+  const hiddenIn = (id: number, doc: DocumentKind): PageKind[] => {
+    const old = loadCoverSettings(id, doc);
+    return [...(old.enabled ? [] : ["cover" as const]), ...(old.penutupEnabled ? [] : ["back" as const])];
+  };
+  /** Both documents of this event; each keeps its own steps back. */
+  const storesFor = (id: number) => ({ hasil: new DesignStore(id, "hasil", hiddenIn(id, "hasil")), roster_bagan: new DesignStore(id, "roster_bagan", hiddenIn(id, "roster_bagan")) });
+  // Not a $derived: that may be worked out again, and then the steps back are gone
+  let stores = $state.raw(untrack(() => storesFor(eventId)));
+  $effect.pre(() => {
+    const id = eventId;
+    untrack(() => {
+      if (stores.hasil.eventId !== id) stores = storesFor(id);
+    });
+  });
+  let store = $derived(stores[shownKind]);
+  const unsaved = (s: DesignStore) => s.saving === "failed" || s.saving === "conflict";
+  $effect(() => {
+    const mine = stores;
+    return () => Object.values(mine).forEach((s) => (unsaved(s) ? s.abandon() : void s.flush()));
+  });
+  /** Loaded once, when the document is first shown */
+  const asked = new WeakSet<DesignStore>();
+  $effect(() => {
+    const mine = store;
+    if (asked.has(mine)) return;
+    asked.add(mine);
+    untrack(() => void mine.load());
+  });
+  onDestroy(
+    registerUnsavedGuard({
+      label: "Halaman cetak",
+      isDirty: () => !!kopError || Object.values(stores).some(unsaved),
+      save: async () => {
+        const kopOk = !kopError || (await flushKop());
+        const all = await Promise.all(Object.values(stores).filter(unsaved).map((s) => (s.saving === "conflict" ? s.settle(true).then(() => !unsaved(s)) : s.flush())));
+        return kopOk && all.every(Boolean);
+      },
+    }),
   );
-  let kopExpanded = $state(true);
-  let showResetCoverConfirm = $state(false);
-  let bookletKey = $state(0);
+  // Closing the window right after a change
+  const onpagehide = () => Object.values(stores).forEach((s) => !unsaved(s) && void s.flush());
 
-  // In Roster Bagan mode, collapse Kop Surat by default so Hari/Tatami & Sampul sit immediately above the fold.
+  let sample = $derived(booklet?.sampleFields() ?? { text: {}, image: {} });
+  let logoColors = $state.raw<string[]>([]);
   $effect(() => {
-    kopExpanded = documentKind === "booklet_hasil";
+    const url = kopLogoUrl;
+    if (!url) logoColors = [];
+    else void colorsOf(url).then((c) => url === kopLogoUrl && (logoColors = c));
   });
 
+  // Panels
+  type Panel = "isi" | "templat" | "teks" | "gambar" | "bentuk" | "halaman" | "lapisan" | "tabel";
+  let panel = $state<Panel | null>("isi");
+  const RAIL: { id: Panel; label: string; icon: IconName }[] = [
+    { id: "isi", label: "Isi", icon: "settings" },
+    { id: "templat", label: "Templat", icon: "template" },
+    { id: "teks", label: "Teks", icon: "text" },
+    { id: "gambar", label: "Gambar", icon: "image" },
+    { id: "bentuk", label: "Bentuk", icon: "shapes" },
+    { id: "halaman", label: "Halaman", icon: "pages" },
+    { id: "lapisan", label: "Lapisan", icon: "layers" },
+  ];
+  // The look of a table belongs to that table
   $effect(() => {
-    const id = eventId;
-    invoke<KopSurat | null>("get_kop_surat", { eventId: id })
-      .then((kop) => {
-        if (id !== eventId) return;
-        kopNama = kop?.nama_organisasi ?? "";
-        kopAlamat = kop?.alamat ?? "";
-        kopKontak = kop?.kontak ?? "";
-        kopLogo = kop?.logo ?? null;
-        kopSaved = { nama: kopNama, alamat: kopAlamat, kontak: kopKontak, logo: kopLogo };
-      })
-      .catch(() => {});
+    if (panel === "tabel" && !store.here.some((e) => e.type === "data")) panel = "isi";
   });
 
-  async function handleKopLogoFile(e: Event) {
+  // Pictures
+  let taking = $state(false);
+  let replaceInput = $state<HTMLInputElement>();
+  let replacing: string | null = null;
+  let logoFor = $state<"kop" | "sheet" | null>(null);
+  async function addPictures(files: File[], at?: { x: number; y: number }) {
+    if (!files.length) return onShowToast?.("Itu bukan gambar. Pakai file PNG atau JPG.");
+    taking = true;
+    const mine = store;
+    try {
+      for (const [i, file] of files.slice(0, 12).entries()) {
+        const { url, ratio } = await readPicture(file);
+        const path = await mine.storePicture(url);
+        const h = Math.min(70, 100 / ratio);
+        put(mine, [image(path, { w: h * ratio, h })], at && { x: at.x + i * 6, y: at.y + i * 6 });
+      }
+    } catch (err) {
+      onShowToast?.(err instanceof Error ? err.message : reason(err));
+    } finally {
+      taking = false;
+    }
+  }
+  async function replacePicture(e: Event) {
     const input = e.currentTarget as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file) return;
+    const file = input.files?.[0], id = replacing;
+    input.value = "";
+    if (!file || !id) return;
     try {
-      kopLogo = await readImage(file, 900, "image/png");
-    } catch (err: any) {
-      onShowToast?.(`Gagal memuat logo kop surat: ${err?.message || err}`);
-    } finally {
-      input.value = "";
+      const { url } = await readPicture(file);
+      const path = await store.storePicture(url);
+      store.update((x) => (x.type === "image" ? { ...x, src: path, crop: undefined, flip: undefined, fit: x.crop || x.fit === "cover" ? "cover" : "contain", name: x.locked ? x.name : undefined } : x), "", [id]);
+    } catch (err) {
+      onShowToast?.(err instanceof Error ? err.message : reason(err));
     }
   }
-
-  async function saveKop() {
-    if (isSavingKop) return;
-    isSavingKop = true;
-    try {
-      await invoke<KopSurat>("save_kop_surat", {
-        eventId,
-        namaOrganisasi: kopNama.trim(),
-        alamat: kopAlamat.trim(),
-        kontak: kopKontak.trim(),
-        logo: kopLogo,
-      });
-      kopNama = kopNama.trim();
-      kopAlamat = kopAlamat.trim();
-      kopKontak = kopKontak.trim();
-      kopSaved = { nama: kopNama, alamat: kopAlamat, kontak: kopKontak, logo: kopLogo };
-      bookletKey++; // reload the preview with the new kop surat
-      onShowToast?.("Kop surat disimpan.");
-    } catch (err: any) {
-      onShowToast?.(`Gagal menyimpan kop surat: ${err?.message || err}`);
-    } finally {
-      isSavingKop = false;
-    }
+  function askPicture(id: string) {
+    replacing = id;
+    replaceInput?.click();
+  }
+  async function addLogo(path: string) {
+    const url = (await resolveMediaLogos([path], hostAddress))[path];
+    if (!url) return onShowToast?.("Logo ini tidak bisa dibuka.");
+    const ratio = await ratioOf(url), h = Math.min(45, 80 / ratio);
+    store.pictures = { ...store.pictures, [path]: url };
+    put(store, [image(path, { w: h * ratio, h })]);
   }
 
-  // Jadwal days, for picking which days' brackets go into "Lampiran resmi"
-  let baganDays = $state<BaganDaysResult | null>(null);
-  $effect(() => {
-    const id = eventId;
-    baganDays = null;
-    invoke<BaganDaysResult>("get_bagan_days", { eventId: id })
-      .then((r) => {
-        if (id === eventId) baganDays = r;
-      })
-      .catch(() => {});
-  });
+  const showPage = (id: string) => {
+    if (store.page(id)?.hidden) return;
+    if (!booklet?.showPage(id)) onShowToast?.("Halaman ini belum ada isinya di pilihan sekarang.");
+  };
+  let pageChanged = $derived(!!store.activePage && store.activePage.kind !== "custom" && (!!store.activePage.elements || !!store.activePage.fill));
+  let pristine = $derived(store.design.pages.every((p) => !p.elements && !p.fill && !p.hidden && p.kind !== "custom") && !looksChanged(settings));
+  /** Texts and pictures of the covers from before there was an editor */
+  function looksChanged(s: CoverSettings) {
+    const { lampiranDays: _a, ttdEnabled: _b, ttdJabatan: _c, ttdNama: _d, ttdTempatTanggal: _e, ttdImage: _f, ...look } = { ...defaultCoverSettings(), ...s };
+    const plain = defaultCoverSettings() as unknown as Record<string, unknown>;
+    return Object.entries(look).some(([k, v]) => v !== plain[k]);
+  }
+  function resetPage() {
+    const id = store.active?.page;
+    if (!id) return;
+    store.deselect();
+    store.setPage(id, { elements: null, fill: undefined });
+  }
 
+  function setKopLogo(logo: string | null) {
+    kop.logo = logo;
+    kopChanged();
+    void flushKop();
+  }
+
+  // Settings: one part open at a time, with its page beside it
+  type Section = "ttd" | "hari" | "kop";
+  let section = $state<Section | null>(null);
+  const PAGE: Partial<Record<Section, string>> = { ttd: "page-klasemen" };
+
+  function toggleSection(which: Section) {
+    section = section === which ? null : which;
+    // Kop surat: the head of the roster, or the cover when there is no roster in this document.
+    if (section === "kop") void (booklet?.goTo("page-roster") || booklet?.goTo("page-cover"));
+    const page = section && PAGE[section];
+    if (page) booklet?.goTo(page);
+  }
+
+  async function signature(on: boolean) {
+    settings.ttdEnabled = on;
+    // Nothing is printed yet without a name.
+    section = on ? "ttd" : section === "ttd" ? null : section;
+    if (!on) return;
+    await tick();
+    booklet?.goTo("page-klasemen");
+  }
+
+  // Days of the results and the brackets
   let dayOptions = $derived([
-    ...(baganDays?.days ?? []).map((d) => ({ value: String(d.id), label: d.label })),
+    ...(baganDays?.days ?? []).map((d) => ({ value: String(d.id), label: dayName(d.label) })),
     { value: "none", label: "Belum terjadwal" },
   ]);
-
-  function isDayChecked(value: string): boolean {
-    return !settings.lampiranDays || settings.lampiranDays.includes(value);
-  }
+  const isDayChecked = (value: string) => !settings.lampiranDays || settings.lampiranDays.includes(value);
 
   function toggleDay(value: string) {
     const all = dayOptions.map((d) => d.value);
@@ -184,20 +420,12 @@
     settings.lampiranDays = all.every((v) => next.includes(v)) ? null : next;
   }
 
-  type TextKey = "federasi" | "badge" | "judul" | "namaEvent" | "tempat" | "tanggal";
-  const TEXT_FIELDS: { key: TextKey; label: string }[] = [
-    { key: "federasi", label: "Teks atas" },
-    { key: "badge", label: "Label" },
-    { key: "judul", label: "Judul" },
-    { key: "namaEvent", label: "Nama event" },
-    { key: "tempat", label: "Tempat" },
-    { key: "tanggal", label: "Tanggal" },
-  ];
-
-  function setText(key: TextKey, value: string) {
-    // Empty means "use the default", shown as the placeholder.
-    settings[key] = value === "" ? null : value;
-  }
+  let daysNow = $derived.by(() => {
+    const days = settings.lampiranDays;
+    if (!days) return "Semua hari";
+    const chosen = dayOptions.filter((d) => days.includes(d.value));
+    return chosen.length === 0 ? "Pilih hari dulu" : chosen.map((d) => d.label.split(",")[0]).join(", ");
+  });
 
   /** Reads an image file and scales it down so it stays small enough to remember. */
   function readImage(file: File, maxWidth: number, type: "image/jpeg" | "image/png"): Promise<string> {
@@ -223,478 +451,330 @@
     });
   }
 
-  async function handleLogoFile(e: Event) {
-    const input = e.currentTarget as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file) return;
-    try {
-      settings.customLogo = await readImage(file, 900, "image/png");
-      settings.logoMode = "custom";
-    } catch (err: any) {
-      onShowToast?.(`Gagal memuat logo: ${err?.message || err}`);
-    } finally {
-      input.value = "";
-    }
+  /** File field: hands over the picture, or says why it could not be read. */
+  function picture(maxWidth: number, type: "image/jpeg" | "image/png", use: (url: string) => void) {
+    return async (e: Event) => {
+      const input = e.currentTarget as HTMLInputElement;
+      const file = input.files?.[0];
+      if (!file) return;
+      try {
+        use(await readImage(file, maxWidth, type));
+      } catch {
+        onShowToast?.("Gambar ini tidak bisa dibuka. Coba gambar lain.");
+      } finally {
+        input.value = "";
+      }
+    };
   }
 
-  async function handleBackgroundFile(e: Event) {
-    const input = e.currentTarget as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file) return;
-    try {
-      settings.customBackground = await readImage(file, 2000, "image/jpeg");
-    } catch (err: any) {
-      onShowToast?.(`Gagal memuat gambar latar: ${err?.message || err}`);
-    } finally {
-      input.value = "";
-    }
+  let resetOpen = $state(false);
+  /** Everything as it comes from the app; what is printed (days, signature) stays. */
+  function resetAll() {
+    const { lampiranDays, ttdEnabled, ttdJabatan, ttdNama, ttdTempatTanggal, ttdImage } = $state.snapshot(settings) as CoverSettings;
+    clearCoverSettings(eventId, shownKind);
+    settings = { ...defaultCoverSettings(), lampiranDays, ttdEnabled, ttdJabatan, ttdNama, ttdTempatTanggal, ttdImage };
+    store.forgetHidden();
+    store.active = null;
+    store.deselect();
+    store.apply(() => store.plain());
+    resetOpen = false;
+    onShowToast?.("Desain kembali seperti awal");
   }
-
-  async function handleSignatureFile(e: Event) {
-    const input = e.currentTarget as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file) return;
-    try {
-      // PNG keeps the strokes sharp; 900 px is plenty for a 60 mm wide signature.
-      settings.ttdImage = await readImage(file, 900, "image/png");
-      settings.ttdEnabled = true;
-    } catch (err: any) {
-      onShowToast?.(`Gagal memuat tanda tangan: ${err?.message || err}`);
-    } finally {
-      input.value = "";
-    }
-  }
-
-  function confirmResetCover() {
-    clearCoverSettings(eventId, coverDoc);
-    settings = defaultCoverSettings();
-    showResetCoverConfirm = false;
-    onShowToast?.("Sampul dikembalikan ke default.");
-  }
-
-  const LOGO_MODES: { value: CoverSettings["logoMode"]; label: string }[] = [
-    { value: "event", label: "Logo event" },
-    { value: "custom", label: "Unggah" },
-    { value: "none", label: "Tanpa" },
-  ];
 </script>
 
-<div class="h-full flex overflow-hidden bg-[#14161b] text-zinc-200 font-sans select-none">
-  <!-- Settings -->
-  <aside class="w-80 shrink-0 border-r border-white/[0.08] bg-[#111215] flex flex-col min-h-0">
-    <div class="px-5 pt-5 pb-4 border-b border-white/[0.08] shrink-0">
-      <h2 class="text-xl font-black text-white tracking-tight uppercase">Cetak</h2>
-      <div class="mt-3 grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#181a20] border border-white/[0.08]">
-        {#each DOCUMENTS as doc (doc.value)}
-          <button
-            type="button"
-            onclick={() => (documentKind = doc.value)}
-            class="py-1.5 rounded-lg text-xs font-semibold transition {documentKind === doc.value ? 'bg-white text-black' : 'text-zinc-400 hover:text-white hover:bg-white/[0.06]'}"
-          >
-            {doc.label}
-          </button>
-        {/each}
-      </div>
-    </div>
+{#snippet upload(label: string, onchange: (e: Event) => void, accept = "image/*")}
+  <label class="{SECONDARY} flex-1 justify-center focus-within:ring-2 focus-within:ring-white/50">
+    {label}
+    <input type="file" {accept} {onchange} class="sr-only" />
+  </label>
+{/snippet}
 
-    <div class="flex-1 overflow-y-auto px-5 py-4 space-y-5 scrollbar-thin">
-      {#if documentKind === "roster_bagan"}
-        <div class="space-y-3 pb-4 border-b border-white/[0.08]">
-          <span class="text-sm font-semibold text-zinc-200">Pilih jadwal</span>
-          <label class="block">
-            <span class="text-xs text-zinc-400">Hari</span>
-            <select bind:value={rosterDayId} class="mt-1 w-full bg-[#181a20] text-sm text-white px-2.5 py-1.5 rounded-lg border border-white/[0.1] focus:border-white/30 outline-none">
-              {#each baganDays?.days ?? [] as day (day.id)}
-                <option value={day.id}>{day.label}</option>
-              {/each}
-            </select>
-          </label>
-          <label class="block">
-            <span class="text-xs text-zinc-400">Tatami</span>
-            <select bind:value={rosterTatamiId} class="mt-1 w-full bg-[#181a20] text-sm text-white px-2.5 py-1.5 rounded-lg border border-white/[0.1] focus:border-white/30 outline-none">
-              {#each tatamiList as t (t.id)}
-                <option value={t.id}>Tatami {t.tatami_number}</option>
-              {/each}
-            </select>
-          </label>
-          <p class="text-[11px] text-zinc-500">Sampul, roster dari Jadwal, lalu bagan yang dimainkan di tatami ini pada hari itu.</p>
+{#snippet remove(what: string, run: () => void)}
+  <button type="button" onclick={run} aria-label="Hapus {what}" title="Hapus" class="w-10 h-10 shrink-0 rounded-xl text-rose-300 hover:bg-rose-500/15 flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300">
+    <svg class="w-[18px] h-[18px]" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 7h14M10 11v6m4-6v6M6 7l1 12a2 2 0 002 2h6a2 2 0 002-2l1-12M9 7V4h6v3" /></svg>
+  </button>
+{/snippet}
+
+<!-- Empty = what the event says, shown in the field -->
+{#snippet text(label: string, value: string | null, standard: string, set: (v: string | null) => void, rows = 1)}
+  <label class="block">
+    <span class={LABEL}>{label}</span>
+    <span class="relative block">
+      {#if rows > 1}
+        <textarea {rows} value={value ?? ""} oninput={(e) => set(e.currentTarget.value || null)} placeholder={standard} class="{FIELD} !h-auto py-2.5 resize-none leading-snug"></textarea>
+      {:else}
+        <input type="text" value={value ?? ""} oninput={(e) => set(e.currentTarget.value || null)} placeholder={standard} class="{FIELD} {value !== null ? 'pr-11' : ''}" />
+      {/if}
+      {#if value !== null}
+        <button in:pop out:popOut type="button" onclick={() => set(null)} aria-label="Kosongkan {label.toLowerCase()}" class="absolute right-1.5 top-1.5 w-8 h-8 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] flex items-center justify-center transition-colors cursor-pointer">
+          <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
+        </button>
+      {/if}
+    </span>
+  </label>
+{/snippet}
+
+{#snippet tools()}
+  <button type="button" class="bar-btn" disabled={!store.canUndo} onclick={() => store.undo()} aria-label="Urungkan" title="Urungkan (Ctrl Z)"><Icon name="undo" /></button>
+  <button type="button" class="bar-btn" disabled={!store.canRedo} onclick={() => store.redo()} aria-label="Ulangi" title="Ulangi (Ctrl Y)"><Icon name="redo" /></button>
+  <span class="w-[104px] text-[13px] font-semibold whitespace-nowrap" role="status">
+    {#if store.saving === "saved"}<span in:pop class="text-emerald-300 flex items-center gap-1.5"><Icon name="check" size={16} />Tersimpan</span>
+    {:else if store.saving === "waiting" || store.saving === "saving"}<span class="text-zinc-300">Menyimpan…</span>
+    {:else if unsaved(store)}<span class="text-amber-300">Belum tersimpan</span>{/if}
+  </span>
+{/snippet}
+
+{#snippet notice(title: string, text: string, actions: { label: string; run: () => void }[])}
+  <div class="no-print shrink-0 px-4 py-2 bg-amber-500/10 border-b border-amber-500/40 flex items-center gap-2 text-sm text-amber-100" role="alert">
+    <span class="flex-1 min-w-0 break-words"><strong>{title}</strong> {text}</span>
+    {#each actions as a (a.label)}<button type="button" onclick={a.run} class="h-9 px-3 rounded-lg bg-white text-black font-bold cursor-pointer shrink-0">{a.label}</button>{/each}
+  </div>
+{/snippet}
+
+{#snippet contextBar()}
+  {#if store.loading === "failed"}
+    {@render notice("Desain gagal dibuka.", store.error, [{ label: "Coba lagi", run: () => void store.load() }])}
+  {:else if store.saving === "conflict"}
+    {@render notice("Desain ini baru diubah di laptop lain.", "", [{ label: "Pakai yang di sana", run: () => void store.settle(false) }, { label: "Pakai punyaku", run: () => void store.settle(true) }])}
+  {:else if store.saving === "failed"}
+    {@render notice("Desain belum tersimpan.", store.error, [{ label: "Coba lagi", run: () => void store.flush() }])}
+  {:else if store.broken}
+    {@render notice("File desainnya rusak.", "Sekarang memakai tampilan awal.", [])}
+  {/if}
+  <ContextBar {store} logo={logoColors} sheets={store.active ? (booklet?.sheetsOf(store.active.page) ?? 1) : 1} changed={pageChanged} onreplace={askPicture} onblock={() => (panel = "tabel")} onresetPage={resetPage} />
+{/snippet}
+
+{#snippet overlay(o: { canvas: HTMLElement; scale: number; fields: typeof sample })}
+  <DesignStage {store} canvas={o.canvas} scale={o.scale} fields={o.fields} onblock={() => (panel = "tabel")} onfiles={addPictures} onpasteText={(text) => store.openInView() && put(store, [words(text.slice(0, 2000), { w: 120, h: 8, color: inkFor(store) })])} />
+{/snippet}
+
+<svelte:window {onpagehide} />
+<input bind:this={replaceInput} type="file" accept="image/*" class="sr-only" tabindex="-1" aria-label="Ganti gambar" onchange={replacePicture} />
+
+<div class="h-full flex overflow-hidden bg-[#14161b] text-zinc-200 font-sans select-none">
+  <nav class="no-print w-[68px] shrink-0 border-r border-white/[0.08] flex flex-col items-center gap-1 py-2" aria-label="Alat desain">
+    {#each RAIL as r (r.id)}
+      {@const on = panel === r.id || (r.id === "isi" && panel === "tabel")}
+      <button type="button" aria-pressed={on} onclick={() => (panel = panel === r.id ? null : r.id)} class="rail {on ? 'bg-white/[0.12] text-white' : 'text-zinc-300 hover:bg-white/[0.07] hover:text-white'}"><Icon name={r.icon} size={22} />{r.label}</button>
+    {/each}
+  </nav>
+  {#if panel}
+  <aside class="no-print w-[272px] shrink-0 border-r border-white/[0.08] flex flex-col min-h-0" aria-label={RAIL.find((r) => r.id === panel)?.label ?? "Atur isi"}>
+    {#if panel === "isi"}
+    <div class="px-4 py-3.5 border-b border-white/[0.08] shrink-0 space-y-3">
+      <Segmented
+        label="Dokumen"
+        value={documentKind}
+        onpick={(v) => v !== documentKind && show(v, part)}
+        options={[
+          { value: "hasil" as const, label: "Buku hasil" },
+          { value: "roster_bagan" as const, label: "Roster Bagan" },
+        ]}
+      />
+      {#if documentKind === "hasil"}
+        <div in:pop>
+          <Segmented
+            label="Yang dicetak"
+            value={part}
+            onpick={(v) => v !== part && show(documentKind, v)}
+            options={[
+              { value: "all" as const, label: "Semua" },
+              { value: "portrait" as const, label: "Juara" },
+              { value: "landscape" as const, label: "Bagan" },
+            ]}
+          />
+        </div>
+      {:else if groups.length > 0}
+        <div in:pop class="space-y-3">
+          <div class="flex items-start gap-3">
+            <span class="w-14 pt-3 text-sm font-semibold text-zinc-300 shrink-0">Hari</span>
+            <Segmented label="Hari" value={rosterDayId} onpick={pickDay} options={(baganDays?.days ?? []).map((d) => ({ value: d.id, label: shortDay(d.label).replace("Hari ", ""), off: groups.some((g) => g.day_id === d.id) ? undefined : "Belum ada bagan di hari ini" }))} />
+          </div>
+          <div class="flex items-start gap-3">
+            <span class="w-14 pt-3 text-sm font-semibold text-zinc-300 shrink-0">Tatami</span>
+            <Segmented label="Tatami" value={rosterTatamiId} onpick={(v) => (rosterTatamiId = v)} options={tatamiList.map((t) => ({ value: t.id, label: String(t.tatami_number), off: hasBagan(rosterDayId, t.id) ? undefined : "Kosong di hari ini" }))} />
+          </div>
         </div>
       {/if}
+    </div>
 
-      <div class="pb-4 border-b border-white/[0.08]">
-        <button
-          type="button"
-          onclick={() => (kopExpanded = !kopExpanded)}
-          aria-expanded={kopExpanded}
-          class="w-full flex items-center justify-between gap-2 text-left cursor-pointer group"
-        >
-          <span class="flex items-center gap-2 text-sm font-semibold text-zinc-200 group-hover:text-white transition">
-            <span>Kop surat &amp; venue</span>
-            {#if kopDirty}
-              <span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">Belum disimpan</span>
-            {/if}
-          </span>
-          <svg
-            class="w-4 h-4 text-zinc-400 transition-transform {kopExpanded ? 'rotate-180' : ''}"
-            fill="none"
-            viewBox="0 0 24 24"
-            stroke="currentColor"
-            stroke-width="2"
-            aria-hidden="true"
-          >
-            <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
-          </svg>
-        </button>
-
-        {#if kopExpanded}
-        <div class="space-y-3 mt-3">
-          <label class="block">
-            <span class="text-xs text-zinc-400">Nama organisasi</span>
-            <input type="text" bind:value={kopNama} placeholder={eventName || "Panitia pelaksana"} class="mt-1 w-full bg-[#181a20] text-sm text-white px-2.5 py-1.5 rounded-lg border border-white/[0.1] focus:border-white/30 outline-none placeholder:text-zinc-500 select-text" />
-          </label>
-          <label class="block">
-            <span class="text-xs text-zinc-400">Alamat venue</span>
-            <textarea rows="2" bind:value={kopAlamat} placeholder={"GOR Segiri\nSamarinda"} class="mt-1 w-full resize-none bg-[#181a20] text-sm text-white px-2.5 py-1.5 rounded-lg border border-white/[0.1] focus:border-white/30 outline-none placeholder:text-zinc-500 select-text"></textarea>
-            <span class="text-[11px] text-zinc-500">Baris pertama dicetak sebagai venue di bagan dan buku.</span>
-          </label>
-          <label class="block">
-            <span class="text-xs text-zinc-400">Kontak / tanggal pelaksanaan</span>
-            <input type="text" bind:value={kopKontak} class="mt-1 w-full bg-[#181a20] text-sm text-white px-2.5 py-1.5 rounded-lg border border-white/[0.1] focus:border-white/30 outline-none select-text" />
-          </label>
-          <div class="space-y-1.5">
-            <span class="text-xs text-zinc-400 block">Logo kop surat</span>
-            <div class="flex items-center gap-2">
-              {#if kopLogo}
-                <img src={kopLogo} alt="Logo kop surat" class="w-9 h-9 object-contain rounded bg-white p-0.5 shrink-0" />
-              {/if}
-              <label class="flex-1 text-center h-9 inline-flex items-center justify-center px-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.1] text-xs font-semibold text-zinc-200 cursor-pointer transition">
-                {kopLogo ? "Ganti logo" : "Unggah logo"}
-                <input type="file" accept="image/*" onchange={handleKopLogoFile} class="hidden" />
-              </label>
+    <div class="flex-1 overflow-y-auto scrollbar-thin">
+      {#if documentKind === "hasil" && (baganDays?.days.length ?? 0) > 0}
+        <PrintSection title="Hari" now={daysNow} warn={settings.lampiranDays?.length === 0} open={section === "hari"} ontoggle={() => toggleSection("hari")}>
+          <div class="-mx-2">
+            {#each [{ value: "", label: "Semua hari" }, ...dayOptions] as day (day.value)}
+              {@const on = day.value ? isDayChecked(day.value) : !settings.lampiranDays}
               <button
                 type="button"
-                onclick={() => (kopLogoPickerOpen = true)}
-                class="h-9 px-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.1] text-xs font-semibold text-zinc-200 transition cursor-pointer shrink-0"
+                role="checkbox"
+                aria-checked={on}
+                onclick={() => (day.value ? toggleDay(day.value) : (settings.lampiranDays = settings.lampiranDays ? null : []))}
+                class="w-full min-h-10 px-2 rounded-lg flex items-center gap-3 text-left text-sm cursor-pointer transition-colors hover:bg-white/[0.05] focus-visible:outline-none focus-visible:bg-white/[0.08] {day.value ? 'text-zinc-200' : 'font-bold text-white'}"
               >
-                Perguruan
-              </button>
-              {#if kopLogo}
-                <button
-                  type="button"
-                  onclick={() => (kopLogo = null)}
-                  class="h-9 px-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-xs font-semibold text-rose-300 transition cursor-pointer"
-                >
-                  Hapus
-                </button>
-              {/if}
-            </div>
-          </div>
-          <button
-            type="button"
-            onclick={saveKop}
-            disabled={!kopDirty || isSavingKop}
-            class="w-full h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl shadow-md transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-          >
-            {isSavingKop ? "Menyimpan..." : kopDirty ? "Simpan kop surat" : "Tersimpan"}
-          </button>
-        </div>
-        {/if}
-      </div>
-
-      <div class="flex items-center justify-between">
-        <span class="text-sm font-semibold text-zinc-200">Sampul pembuka</span>
-        <label class="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
-          <input type="checkbox" bind:checked={settings.enabled} class="w-4 h-4 accent-white cursor-pointer" />
-          Sertakan
-        </label>
-      </div>
-
-      <!-- Logo, background and "supported by" are shared by opening cover (and closing cover in Buku Hasil). -->
-      {#if settings.enabled || (documentKind === "booklet_hasil" && settings.penutupEnabled)}
-        {#if settings.enabled}
-        <div class="space-y-3">
-          {#each TEXT_FIELDS as field (field.key)}
-            <label class="block">
-              <span class="text-xs text-zinc-400">{field.label}</span>
-              <input
-                type="text"
-                value={settings[field.key] ?? ""}
-                oninput={(e) => setText(field.key, (e.currentTarget as HTMLInputElement).value)}
-                placeholder={placeholders[field.key] || "—"}
-                class="mt-1 w-full bg-[#181a20] text-sm text-white px-2.5 py-1.5 rounded-lg border outline-none placeholder:text-zinc-500 select-text {settings[field.key] !== null ? 'border-amber-500/40' : 'border-white/[0.1] focus:border-white/30'}"
-              />
-            </label>
-          {/each}
-          <p class="text-[11px] text-zinc-500">Kosongkan kolom untuk memakai data event.</p>
-        </div>
-        {/if}
-
-        <div>
-          <span class="text-xs text-zinc-400">Logo</span>
-          <div class="mt-1 grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#181a20] border border-white/[0.08]">
-            {#each LOGO_MODES as mode (mode.value)}
-              <button
-                type="button"
-                onclick={() => (settings.logoMode = mode.value)}
-                class="py-1.5 rounded-lg text-[11px] font-semibold transition cursor-pointer {settings.logoMode === mode.value ? 'bg-white text-black' : 'text-zinc-400 hover:text-white hover:bg-white/[0.06]'}"
-              >
-                {mode.label}
+                <Tick {on} />{day.label}
               </button>
             {/each}
           </div>
-          {#if settings.logoMode === "event" && !eventDefaults.hasEventLogo}
-            <p class="mt-1.5 text-[11px] text-amber-300/80">Event ini belum punya logo kop surat.</p>
-          {/if}
-          {#if settings.logoMode === "custom"}
-            <div class="mt-2 flex items-center gap-2">
-              {#if settings.customLogo}
-                <img src={settings.customLogo} alt="Logo sampul" class="w-9 h-9 object-contain rounded bg-white p-0.5 shrink-0" />
-              {/if}
-              <label class="flex-1 text-center h-9 inline-flex items-center justify-center px-3 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl transition cursor-pointer">
-                {settings.customLogo ? "Ganti logo" : "Unggah logo"}
-                <input type="file" accept="image/*" onchange={handleLogoFile} class="hidden" />
-              </label>
-              {#if settings.customLogo}
-                <button
-                  type="button"
-                  onclick={() => (settings.customLogo = null)}
-                  class="h-9 px-2.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/20 text-xs font-semibold rounded-xl transition cursor-pointer"
-                >
-                  Hapus
-                </button>
-              {/if}
-            </div>
-          {/if}
-        </div>
-
-        <div>
-          <span class="text-xs text-zinc-400">Gambar latar</span>
-          <div class="mt-1.5 flex items-center gap-2">
-            <label class="flex-1 text-center h-9 inline-flex items-center justify-center px-3 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl transition cursor-pointer">
-              {settings.customBackground ? "Ganti gambar latar" : "Unggah gambar latar"}
-              <input type="file" accept="image/*" onchange={handleBackgroundFile} class="hidden" />
-            </label>
-            {#if settings.customBackground}
-              <button
-                type="button"
-                onclick={() => (settings.customBackground = null)}
-                class="h-9 px-2.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.1] text-xs font-semibold rounded-xl transition cursor-pointer shrink-0"
-              >
-                Pakai default
-              </button>
-            {/if}
-          </div>
-          <p class="mt-1 text-[11px] text-zinc-500">
-            {settings.customBackground ? "Memakai gambar unggahan." : "Default (Ambrilindo)."} Rasio 16:9, misalnya 2000 × 1125 px.
-          </p>
-        </div>
-
-        <label class="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
-          <input type="checkbox" bind:checked={settings.showSupportedBy} class="w-4 h-4 accent-white cursor-pointer" />
-          Tampilkan "Supported by"
-        </label>
-
-        {#if storageWarning}
-          <p class="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-lg px-2.5 py-2">
-            Gambar terlalu besar untuk diingat. Sampul tetap dipakai sampai aplikasi ditutup.
-          </p>
-        {/if}
-      {/if}
-      {#if documentKind === "booklet_hasil"}
-      <div class="pt-4 border-t border-white/[0.08] space-y-3">
-          <div class="flex items-center justify-between">
-            <span class="text-sm font-semibold text-zinc-200">Sampul penutup</span>
-            <label class="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
-              <input type="checkbox" bind:checked={settings.penutupEnabled} class="w-4 h-4 accent-white cursor-pointer" />
-              Sertakan
-            </label>
-          </div>
-          {#if settings.penutupEnabled}
-            <label class="block">
-              <span class="text-xs text-zinc-400">Judul</span>
-              <input
-                type="text"
-                value={settings.penutupJudul ?? ""}
-                oninput={(e) => (settings.penutupJudul = (e.currentTarget as HTMLInputElement).value || null)}
-                placeholder={placeholders.penutupJudul}
-                class="mt-1 w-full bg-[#181a20] text-sm text-white px-2.5 py-1.5 rounded-lg border outline-none placeholder:text-zinc-500 select-text {settings.penutupJudul !== null ? 'border-amber-500/40' : 'border-white/[0.1] focus:border-white/30'}"
-              />
-            </label>
-            <label class="block">
-              <span class="text-xs text-zinc-400">Ucapan</span>
-              <textarea
-                rows="3"
-                value={settings.penutupPesan ?? ""}
-                oninput={(e) => (settings.penutupPesan = (e.currentTarget as HTMLTextAreaElement).value || null)}
-                placeholder={placeholders.penutupPesan}
-                class="mt-1 w-full resize-none bg-[#181a20] text-sm text-white select-text px-2.5 py-1.5 rounded-lg border outline-none placeholder:text-zinc-500 {settings.penutupPesan !== null ? 'border-amber-500/40' : 'border-white/[0.1] focus:border-white/30'}"
-              ></textarea>
-            </label>
-            <p class="text-[11px] text-zinc-500">Disisipkan setelah daftar juara (sebelum lampiran bagan). Latar, logo, label, nama event dan tanggal mengikuti sampul pembuka.</p>
-          {/if}
-        </div>
-
-        {#if (baganDays?.days.length ?? 0) > 0}
-          <div class="pt-4 border-t border-white/[0.08] space-y-2">
-            <div class="flex items-center justify-between">
-              <span class="text-sm font-semibold text-zinc-200">Lampiran bagan</span>
-              <label class="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={!settings.lampiranDays}
-                  onchange={() => (settings.lampiranDays = settings.lampiranDays ? null : [])}
-                  class="w-4 h-4 accent-white cursor-pointer"
-                />
-                Semua hari
-              </label>
-            </div>
-            <div class="space-y-1.5">
-              {#each dayOptions as day (day.value)}
-                <label class="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
-                  <input type="checkbox" checked={isDayChecked(day.value)} onchange={() => toggleDay(day.value)} class="w-4 h-4 accent-white cursor-pointer" />
-                  {day.label}
-                </label>
-              {/each}
-            </div>
-            {#if settings.lampiranDays && settings.lampiranDays.length === 0}
-              <p class="text-[11px] text-amber-300/80">Tidak ada hari dipilih: lampiran bagan kosong.</p>
-            {/if}
-          </div>
-        {/if}
-
-        <div class="pt-4 border-t border-white/[0.08] space-y-3">
-          <div class="flex items-center justify-between">
-            <span class="text-sm font-semibold text-zinc-200">Tanda tangan</span>
-            <label class="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
-              <input type="checkbox" bind:checked={settings.ttdEnabled} class="w-4 h-4 accent-white cursor-pointer" />
-              Sertakan
-            </label>
-          </div>
-          {#if settings.ttdEnabled}
-            <p class="text-[11px] text-zinc-500">Di bawah klasemen kontingen, klasemen perguruan, dan daftar juara.</p>
-            <label class="block">
-              <span class="text-xs text-zinc-400">Jabatan</span>
-              <input
-                type="text"
-                value={settings.ttdJabatan ?? ""}
-                oninput={(e) => (settings.ttdJabatan = (e.currentTarget as HTMLInputElement).value || null)}
-                placeholder="Technical Delegate"
-                class="mt-1 w-full bg-[#181a20] text-sm text-white px-2.5 py-1.5 rounded-lg border border-white/[0.1] focus:border-white/30 outline-none placeholder:text-zinc-500 select-text"
-              />
-            </label>
-            <label class="block">
-              <span class="text-xs text-zinc-400">Nama</span>
-              <input
-                type="text"
-                value={settings.ttdNama ?? ""}
-                oninput={(e) => (settings.ttdNama = (e.currentTarget as HTMLInputElement).value || null)}
-                placeholder="Nama lengkap dan gelar"
-                class="mt-1 w-full bg-[#181a20] text-sm text-white px-2.5 py-1.5 rounded-lg border border-white/[0.1] focus:border-white/30 outline-none placeholder:text-zinc-500 select-text"
-              />
-            </label>
-            <label class="block">
-              <span class="text-xs text-zinc-400">Tempat, tanggal (opsional)</span>
-              <input
-                type="text"
-                value={settings.ttdTempatTanggal ?? ""}
-                oninput={(e) => (settings.ttdTempatTanggal = (e.currentTarget as HTMLInputElement).value || null)}
-                placeholder="Tana Paser, 21 November 2026"
-                class="mt-1 w-full bg-[#181a20] text-sm text-white px-2.5 py-1.5 rounded-lg border border-white/[0.1] focus:border-white/30 outline-none placeholder:text-zinc-500 select-text"
-              />
-            </label>
-            <div>
-              <span class="text-xs text-zinc-400">Gambar tanda tangan</span>
-              {#if settings.ttdImage}
-                <div class="mt-1 flex items-center gap-2">
-                  <div class="flex-1 h-16 rounded-lg bg-white flex items-center justify-center overflow-hidden">
-                    <img src={settings.ttdImage} alt="Tanda tangan" class="max-h-14 max-w-full object-contain" />
-                  </div>
-                  <button
-                    type="button"
-                    onclick={() => (settings.ttdImage = null)}
-                    class="h-9 px-3 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl hover:bg-white/[0.08] transition"
-                  >
-                    Hapus
-                  </button>
-                </div>
-              {/if}
-              <label class="mt-1 h-9 px-3.5 inline-flex items-center bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl hover:bg-white/[0.08] transition cursor-pointer">
-                {settings.ttdImage ? "Ganti gambar" : "Unggah gambar"}
-                <input type="file" accept="image/png,image/jpeg,image/webp" class="hidden" onchange={handleSignatureFile} />
-              </label>
-            </div>
-          {/if}
-        </div>
+        </PrintSection>
       {/if}
 
-    </div>
-
-    <div class="px-5 py-3 border-t border-white/[0.08] shrink-0">
-      <button
-        type="button"
-        onclick={() => (showResetCoverConfirm = true)}
-        class="w-full h-9 px-3.5 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl hover:bg-white/[0.08] transition cursor-pointer"
-      >
-        Kembalikan sampul ke default
-      </button>
-    </div>
-  </aside>
-
-  <!-- Live preview (the booklet's own toolbar holds Print and Save as PDF) -->
-  <div class="flex-1 min-w-0 min-h-0">
-    {#if documentKind === "booklet_hasil"}
-      {#key bookletKey}
-      <ResultsBookletView
-        {eventId}
-        {eventName}
-        {hostAddress}
-        coverSettings={settings}
-        onCoverDefaults={(d) => (eventDefaults = d)}
-      />
-      {/key}
-    {:else if documentKind === "roster_bagan"}
-      {#if rosterDayId && rosterTatamiId}
-        {#key bookletKey}
-          <ResultsBookletView
-            {eventId}
-            {eventName}
-            {hostAddress}
-            coverSettings={settings}
-            onCoverDefaults={(d) => (eventDefaults = d)}
-            mode="roster_bagan"
-            rosterSelection={{ dayId: rosterDayId, tatamiId: rosterTatamiId }}
-          />
-        {/key}
-      {:else}
-        <div class="h-full flex items-center justify-center text-center p-8">
+      {#if documentKind === "hasil" && part !== "landscape"}
+        <PrintSection
+          title="Tanda tangan"
+          now={signatureOf(settings) ? settings.ttdNama?.trim() || "Gambar tanda tangan" : "Isi nama dulu"}
+          warn={!signatureOf(settings)}
+          on={settings.ttdEnabled}
+          onswitch={signature}
+          open={section === "ttd"}
+          ontoggle={() => toggleSection("ttd")}
+        >
+          {@render text("Nama", settings.ttdNama, "Nama lengkap dan gelar", (v) => (settings.ttdNama = v))}
+          {@render text("Jabatan", settings.ttdJabatan, "Technical Delegate", (v) => (settings.ttdJabatan = v))}
+          {@render text("Tempat dan tanggal", settings.ttdTempatTanggal, "Tana Paser, 21 November 2026", (v) => (settings.ttdTempatTanggal = v))}
           <div>
-            <p class="text-sm font-semibold text-zinc-200">Belum ada jadwal</p>
-            <p class="mt-1 text-xs text-zinc-500">Buat hari dan tatami di channel Jadwal dulu.</p>
+            <span class={LABEL}>Gambar tanda tangan</span>
+            {#if settings.ttdImage}
+              <div class="mb-2 h-16 rounded-xl bg-white flex items-center justify-center overflow-hidden"><img src={settings.ttdImage} alt="Tanda tangan" class="max-h-14 max-w-full object-contain" /></div>
+            {/if}
+            <div class="flex items-center gap-2">
+              {@render upload(settings.ttdImage ? "Ganti gambar" : "Pilih gambar", picture(900, "image/png", (url) => (settings.ttdImage = url)), "image/png,image/jpeg,image/webp")}
+              {#if settings.ttdImage}{@render remove("tanda tangan", () => (settings.ttdImage = null))}{/if}
+            </div>
           </div>
-        </div>
+        </PrintSection>
       {/if}
+
+      <PrintSection title="Kop surat" now={kopError || kopState === "failed" ? (kopError ? "Belum tersimpan" : "Gagal dibuka") : kop.nama || kop.gedung || "Belum diisi"} warn={!!kopError || kopState === "failed"} open={section === "kop"} ontoggle={() => toggleSection("kop")}>
+        {#if kopState === "failed"}
+          <button type="button" onclick={loadKop} class="{SECONDARY} w-full justify-center">Coba buka lagi</button>
+        {:else}
+          <!-- As on the roster. Always here: without a Jadwal the document has no roster to show it on. -->
+          <div class="sticky top-0 z-10 -mx-5 px-5 pt-1 pb-3 bg-[#14161b]">
+            <span class={LABEL}>Dicetak di atas roster</span>
+            <div class="min-h-16 px-3 py-2.5 rounded-xl bg-white text-slate-900 flex items-center gap-2.5" aria-live="off">
+              {#if kopLogoUrl}
+                <img src={kopLogoUrl} alt="" class="w-9 h-10 object-contain shrink-0" />
+              {:else}
+                <img src={FORKI_LOGO_DATA_URL} alt="" class="w-9 h-10 object-contain shrink-0" />
+              {/if}
+              <div class="min-w-0 break-words leading-tight">
+                <div class="text-[13px] font-extrabold uppercase line-clamp-2">{eventName}</div>
+                {#if kop.nama.trim() && kop.nama.trim() !== eventName}<div class="mt-0.5 text-[11px] font-bold line-clamp-2">{kop.nama}</div>{/if}
+                {#if kopLine2}<div class="mt-0.5 text-[11px] font-semibold text-slate-700 line-clamp-3">{kopLine2}</div>{/if}
+              </div>
+            </div>
+          </div>
+          <fieldset disabled={kopState !== "ready"} oninput={kopChanged} onchange={() => void flushKop()} class="space-y-3.5 min-w-0">
+            <label class="block"><span class={LABEL}>Penyelenggara</span><input type="text" bind:value={kop.nama} maxlength="200" placeholder="Contoh: Panitia Kejurda Karate 2026" class={FIELD} /></label>
+            <label class="block"><span class={LABEL}>Nama gedung</span><input type="text" bind:value={kop.gedung} maxlength="120" placeholder="Contoh: GOR Segiri" class={FIELD} /></label>
+            <label class="block"><span class={LABEL}>Alamat</span><textarea rows="2" bind:value={kop.alamat} maxlength="170" placeholder="Contoh: Jl. Kesuma Bangsa, Samarinda" class="{FIELD} !h-auto py-2.5 resize-none leading-snug"></textarea></label>
+            <label class="block"><span class={LABEL}>Kontak</span><input type="text" bind:value={kop.kontak} maxlength="200" placeholder="Contoh: 0812 3456 7890" class={FIELD} /></label>
+          </fieldset>
+          <div>
+            <span class={LABEL}>Logo event</span>
+            <div class="flex items-center gap-2">
+              {#if kopLogoUrl}<img src={kopLogoUrl} alt="Logo event" class="w-10 h-10 object-contain rounded-lg bg-white p-1 shrink-0" />{/if}
+              {@render upload(kop.logo ? "Ganti" : "Pilih gambar", picture(900, "image/png", setKopLogo))}
+              <button type="button" onclick={() => (logoFor = "kop")} class={SECONDARY}>Perguruan</button>
+              {#if kop.logo}{@render remove("logo event", () => setKopLogo(null))}{/if}
+            </div>
+          </div>
+          <p class="h-5 text-[13px] font-semibold text-emerald-300" role="status">{#if kopSaved}<span in:pop out:popOut class="inline-flex items-center gap-1.5"><svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>Tersimpan</span>{/if}</p>
+        {/if}
+      </PrintSection>
+
+      {#if storageWarning}<p class="mx-5 mt-4 text-[13px] text-amber-300" role="status">Gambarnya terlalu besar untuk diingat. Setelah aplikasi ditutup, pilih lagi.</p>{/if}
+    </div>
+
+    {:else}
+      {#key panel}
+        <div in:pop class="flex-1 min-h-0 overflow-y-auto scrollbar-thin px-4 py-4 text-zinc-100">
+          {#if store.loading !== "ready"}
+            <div class="bones space-y-3" aria-hidden="true">{#each [1, 2, 3, 4] as n (n)}<div class="bone h-14 w-full"></div>{/each}</div>
+          {:else if panel === "templat"}<TemplatePanel {store} fields={sample} logo={logoColors} ontoast={onShowToast} onreset={() => (pristine ? undefined : (resetOpen = true))} onused={() => booklet?.goTo("page-cover")} />
+          {:else if panel === "teks"}<TextPanel {store} fields={sample} logo={logoColors} />
+          {:else if panel === "gambar"}<ImagePanel {store} fields={sample} busy={taking} onfiles={addPictures} onperguruan={() => (logoFor = "sheet")} onkop={() => ((panel = "isi"), (section = "kop"))} />
+          {:else if panel === "bentuk"}<ShapePanel {store} logo={logoColors} />
+          {:else if panel === "halaman"}<PagesPanel {store} sheetsOf={(id) => booklet?.sheetsOf(id) ?? 0} onshow={showPage} />
+          {:else if panel === "lapisan"}<LayersPanel {store} fields={sample} />
+          {:else if panel === "tabel"}<BlockPanel {store} logo={logoColors} onback={() => (panel = "isi")} />
+          {/if}
+        </div>
+      {/key}
+    {/if}
+
+    {#if kopError}
+      <div in:pop out:popOut role="alert" class="shrink-0 px-5 py-3 border-t border-white/[0.1] bg-[#1b1e25] flex items-center gap-2">
+        <span class="flex-1 min-w-0 text-sm text-amber-200 break-words"><strong class="block text-amber-300">Kop surat belum tersimpan</strong>{kopError}</span>
+        <button type="button" onclick={flushKop} class="h-10 px-4 rounded-xl bg-white text-black text-sm font-bold hover:bg-zinc-200 transition-colors cursor-pointer shrink-0">Coba lagi</button>
+      </div>
+    {/if}
+  </aside>
+  {/if}
+
+  <div class="relative flex-1 min-w-0 min-h-0">
+    <ResultsBookletView
+      bind:this={booklet}
+      {eventId}
+      {eventName}
+      {hostAddress}
+      coverSettings={settings}
+      mode={shownKind}
+      part={shownPart}
+      rosterSelection={shownKind === "roster_bagan" && rosterDayId && rosterTatamiId ? { dayId: rosterDayId, tatamiId: rosterTatamiId } : null}
+      kop={kopShown}
+      markKop={section === "kop"}
+      {onShowToast}
+      {onOpenSchedule}
+      design={store}
+      {contextBar}
+      {tools}
+      {overlay}
+    />
+    {#if switching}
+      <div out:bonesOut class="no-print bones absolute inset-0 top-[61px] z-10 bg-[#0b0d13] flex flex-col items-center gap-8 p-6" aria-hidden="true">
+        <div class="bone w-full max-w-[1120px] aspect-[16/9] shrink-0"></div>
+        <div class="bone w-[70%] max-w-[794px] aspect-[210/297] shrink-0"></div>
+      </div>
     {/if}
   </div>
 </div>
 
-{#if kopLogoPickerOpen}
+{#if logoFor}
   <PerguruanLogoPickerModal
-    selectedPath={kopLogo}
+    selectedPath={logoFor === "kop" ? kop.logo : null}
     onSelect={(item) => {
-      kopLogo = item.path;
-      kopLogoPickerOpen = false;
+      if (logoFor === "kop") setKopLogo(item.path);
+      else if (item.path) void addLogo(item.path);
+      logoFor = null;
     }}
-    onClose={() => (kopLogoPickerOpen = false)}
+    onClose={() => (logoFor = null)}
   />
 {/if}
 
-<ConfirmModal
-  open={showResetCoverConfirm}
-  title="Kembalikan sampul ke default?"
-  message="Semua kustomisasi teks sampul, logo unggahan, gambar latar, dan tanda tangan untuk dokumen ini akan direset ke pengaturan bawaan."
-  confirmText="Kembalikan Default"
-  cancelText="Batal"
-  isDestructive={true}
-  onConfirm={confirmResetCover}
-  onCancel={() => (showResetCoverConfirm = false)}
-/>
+{#if resetOpen}
+  <Dialog title="Kembalikan semua?" submit="Kembalikan" danger onclose={() => (resetOpen = false)} onsubmit={resetAll}>
+    <p class="text-sm text-zinc-200 leading-relaxed">Semua halaman {shownKind === "hasil" ? "Buku hasil" : "Roster Bagan"} kembali seperti awal. Kop surat, tanda tangan, dan pilihan hari tidak berubah.</p>
+  </Dialog>
+{/if}
+
+<style>
+  .rail {
+    width: 58px;
+    height: 56px;
+    border-radius: 12px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 120ms, color 120ms;
+  }
+  .rail:focus-visible {
+    outline: 2px solid rgb(255 255 255 / 0.7);
+    outline-offset: -2px;
+  }
+</style>

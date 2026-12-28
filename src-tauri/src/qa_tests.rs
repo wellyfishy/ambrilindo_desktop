@@ -21,7 +21,7 @@ pub(crate) async fn details(s: &TestServer, bagan: i64) -> Vec<Value> {
 }
 
 /// Draw every category of the event that is still undrawn; returns the drawn category ids.
-async fn draw_remaining(s: &TestServer, event: i64) -> Vec<i64> {
+pub(crate) async fn draw_remaining(s: &TestServer, event: i64) -> Vec<i64> {
     let eligible = s.ok("get_drawing_eligible_categories", json!({ "eventId": event })).await;
     let cats: Vec<i64> = eligible
         .as_array()
@@ -64,7 +64,7 @@ pub(crate) async fn play(s: &TestServer, bagan: &Value, m: &Value) -> (u16, Valu
 }
 
 /// Plays every bagan of the event to the end. Returns failures as (bagan, match, error).
-async fn play_all(s: &TestServer, event: i64) -> Vec<String> {
+pub(crate) async fn play_all(s: &TestServer, event: i64) -> Vec<String> {
     let mut errors = Vec::new();
     for _ in 0..12 {
         let mut progressed = false;
@@ -362,6 +362,10 @@ async fn qa_realtime_tatami_relay_and_bracket_broadcast() {
     for (name, w) in [("tatami 1", &mut board), ("tatami 2", &mut other_tatami), ("overview", &mut overview)] {
         assert!(recv_type(w, "bracket_updated", 2000).await.is_some(), "{name} must get bracket_updated");
     }
+
+    // so does a deleted category
+    s.ok("delete_category", json!({ "categoryId": b["nomor_tanding_id"] })).await;
+    assert!(recv_type(&mut overview, "bracket_updated", 2000).await.is_some(), "deleting a category must reach every device");
 }
 
 // ---- kumite beregu (team) --------------------------------------------------------
@@ -2559,4 +2563,87 @@ async fn qa_coach_vr_team_live_state_and_bout_transition() {
     assert_eq!(d2["aka"]["vr"].as_bool(), Some(false), "Bout 2 AKA starts with fresh VR card");
     assert_eq!(d2["ao"]["vr"].as_bool(), Some(false), "Bout 2 AO starts with fresh VR card");
     assert_eq!(d2["activeBoutRound"].as_i64(), Some(2));
+}
+
+/// The day and tatami filters of every laptop read the schedule again when somebody changes it.
+#[tokio::test]
+async fn qa_schedule_changes_tell_every_laptop() {
+    let Some(s) = server_on_real_copy().await else { return };
+    let mut rx = s.state.broadcast_tx.subscribe();
+    let mut told = || {
+        let mut n = 0;
+        while let Ok(msg) = rx.try_recv() {
+            n += usize::from(msg.payload["type"] == "bracket_updated");
+        }
+        n
+    };
+    let day = s.ok("add_timetable_day", json!({ "eventId": PORPROV })).await;
+    assert_eq!(told(), 1, "add a day");
+    s.ok("save_timetable_data", json!({ "eventId": PORPROV, "payload": { "days": [{ "day_id": day["id"], "tanggal": null, "rows": [] }] } })).await;
+    assert_eq!(told(), 1, "save");
+    s.ok("delete_timetable_day", json!({ "dayId": day["id"] })).await;
+    assert_eq!(told(), 1, "delete a day");
+    let tatami = s.ok("create_tatami", json!({ "eventId": PORPROV, "tatamiNumber": 91 })).await;
+    told();
+    s.ok("update_tatami_number", json!({ "tatamiId": tatami["id"], "newNumber": 92 })).await;
+    assert_eq!(told(), 1, "renumber a tatami");
+    s.ok("delete_tatami", json!({ "tatamiId": tatami["id"] })).await;
+    assert_eq!(told(), 1, "delete a tatami");
+}
+
+/// Festival roster: categories stay where somebody put them; without that they are sorted.
+#[tokio::test]
+async fn qa_festival_roster_keeps_a_manual_order() {
+    let Some(t) = crate::test_support::real_db_copy().await else { return };
+    let ev: Option<i64> = sqlx::query_scalar(
+        "SELECT event_id FROM backend_nomortanding WHERE UPPER(nama_nomor_tanding) LIKE '%FESTIVAL%' GROUP BY event_id ORDER BY COUNT(*) DESC LIMIT 1",
+    )
+    .fetch_optional(&t.pool())
+    .await
+    .unwrap();
+    let Some(ev) = ev else { return };
+    let order = |d: &crate::models::FestivalRosterData| -> HashMap<String, Vec<i64>> {
+        d.sections.iter().map(|s| (s.tatami_id.to_string(), s.categories.iter().map(|c| c.id).collect())).collect()
+    };
+    let before = t.db.get_festival_roster_data(ev).await.unwrap();
+    assert!(!before.manual_order);
+    let sorted = order(&before);
+    assert!(sorted.values().any(|v| v.len() > 1), "needs a tatami with several categories");
+    let mut turned = sorted.clone();
+    turned.values_mut().for_each(|v| v.reverse());
+    let save = |tatami_assignments, manual_order| crate::models::FestivalRosterState {
+        tatami_assignments,
+        athlete_pairings: HashMap::new(),
+        mix_groups: Vec::new(),
+        format: None,
+        manual_order,
+    };
+
+    // Jadwal moves categories without saying anything about their order: still sorted.
+    t.db.save_festival_roster_state(ev, save(turned.clone(), None)).await.unwrap();
+    assert_eq!(order(&t.db.get_festival_roster_data(ev).await.unwrap()), sorted);
+
+    t.db.save_festival_roster_state(ev, save(turned.clone(), Some(true))).await.unwrap();
+    let after = t.db.get_festival_roster_data(ev).await.unwrap();
+    assert!(after.manual_order);
+    assert_eq!(order(&after), turned);
+    // A later save from Jadwal keeps the choice.
+    t.db.save_festival_roster_state(ev, save(turned.clone(), None)).await.unwrap();
+    assert_eq!(order(&t.db.get_festival_roster_data(ev).await.unwrap()), turned);
+
+    t.db.save_festival_roster_state(ev, save(turned, Some(false))).await.unwrap();
+    assert_eq!(order(&t.db.get_festival_roster_data(ev).await.unwrap()), sorted);
+}
+
+/// Kop surat: "" takes the logo away, a save that says nothing about the logo keeps it.
+#[tokio::test]
+async fn qa_kop_surat_logo_can_be_removed() {
+    let Some(t) = crate::test_support::real_db_copy().await else { return };
+    let ev: i64 = sqlx::query_scalar("SELECT id FROM backend_event ORDER BY id LIMIT 1").fetch_one(&t.pool()).await.unwrap();
+    let save = |logo: Option<&str>| t.db.save_kop_surat(ev, "Panitia".into(), "GOR".into(), String::new(), logo.map(String::from));
+    save(Some("/img/perguruan/forki.webp")).await.unwrap();
+    save(None).await.unwrap();
+    assert_eq!(t.db.get_kop_surat(ev).await.unwrap().unwrap().logo.as_deref(), Some("/img/perguruan/forki.webp"));
+    save(Some("")).await.unwrap();
+    assert_eq!(t.db.get_kop_surat(ev).await.unwrap().unwrap().logo, None);
 }

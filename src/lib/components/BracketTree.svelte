@@ -63,6 +63,10 @@
     clickHint?: string;
     /** extra chip on a match card (e.g. referee approval status in the Tatami Manager) */
     matchBadge?: ((m: DetailBaganItem) => { text: string; cls: string } | null) | null;
+    /** text in a slot without an athlete (default "BYE") */
+    emptyName?: ((m: DetailBaganItem, side: 1 | 2) => string) | null;
+    /** bigger "Hasil Juara" card on a screen */
+    podiumScale?: number;
   }
 
   let {
@@ -86,8 +90,10 @@
     skipRounds = 0,
     showKata = false,
     highlightMatchId = null,
-    clickHint = "Klik untuk membuka Kontrol Pertandingan (Control Panel)",
+    clickHint = "Klik untuk membuka panel skor",
     matchBadge = null,
+    emptyName = null,
+    podiumScale = 1,
   }: Props = $props();
 
   /** Card size for a round: never taller than its slot, so connector lines stay on centre */
@@ -139,13 +145,14 @@
 
 {#snippet matchCard(match: DetailBaganItem, roundNum: number, slotNum: number, zoom: number, cardW: number, repLabel: string | null, clickable: boolean, akaWaiting = false, blank = false)}
     <div
+      data-match={match.id}
       class="match-card w-full {!interactive ? '' : isEditMode ? 'cursor-default ring-1 ring-amber-500/50' : 'cursor-pointer hover:ring-2 hover:ring-amber-500/80'} transition-all {isDarkMode ? 'bg-[#181a20] border-zinc-700 hover:border-zinc-500' : 'bg-white border-slate-400/90 hover:border-slate-800'} border rounded-md overflow-hidden shadow-xs relative z-10 {roundNum === 4 ? (isDarkMode ? 'border-amber-500/80 shadow-[0_0_15px_rgba(245,158,11,0.15)]' : 'border-amber-500 shadow-md') : ''} {highlightMatchId != null && match.id === highlightMatchId ? 'ring-2 ring-emerald-400 shadow-[0_0_14px_rgba(52,211,153,0.45)]' : ''}"
       onclick={() => { if (interactive && clickable && !isEditMode) onMatchClick?.(match); }}
       role="button"
       tabindex="0"
       onkeydown={(e) => { if (interactive && clickable && e.key === 'Enter' && !isEditMode) onMatchClick?.(match); }}
       style={zoom !== 1 ? `zoom: ${zoom}; width: ${cardW / zoom}px;` : undefined}
-      title={!interactive || !clickable ? undefined : isEditMode ? "Mode Edit: Pilih atlet peserta partai" : clickHint}
+      title={!interactive || !clickable || isEditMode ? undefined : clickHint}
     >
       <!-- Match Card Header -->
       <div class="card-header-bar flex items-center justify-between px-1.5 h-[13px] {isDarkMode ? 'bg-[#101215] border-white/[0.12] text-zinc-100' : 'bg-slate-200 border-slate-400 text-slate-950'} border-b text-[8px] font-black font-mono tracking-wider">
@@ -153,7 +160,7 @@
           {#if repLabel}
             <!-- Pool shown as a coloured dot; the band label above already names it -->
             <span class="rep-pool-dot inline-block w-[5px] h-[5px] rounded-full shrink-0 {match.urutan === 1 ? 'bg-amber-500' : 'bg-blue-600'}"></span>
-            <span class="rep-stage font-black {blank ? (isDarkMode ? 'text-zinc-500' : 'text-slate-500') : (isDarkMode ? 'text-zinc-100' : 'text-slate-950')}">
+            <span class="rep-stage font-black {blank ? (isDarkMode ? 'text-zinc-400' : 'text-slate-500') : (isDarkMode ? 'text-zinc-100' : 'text-slate-950')}">
               {repLabel}
             </span>
           {:else if roundNum === 4 && meta.poolCount === 4 && !meta.isFinalBagan}
@@ -181,10 +188,6 @@
         {/if}
         {#if !interactive || !clickable}
           <!-- paper: no screen status chips -->
-        {:else if isEditMode}
-          <span class="text-[7.5px] font-black text-amber-300 bg-amber-500/20 border border-amber-500/40 px-1 py-px rounded tracking-wide">
-            EDIT
-          </span>
         {:else if match.selesai}
           <span class="text-[7.5px] font-black text-emerald-400 bg-emerald-950/40 border border-emerald-500/30 px-1 rounded">
             SELESAI
@@ -197,7 +200,7 @@
         {/if}
       </div>
 
-      {#if isEditMode && editedMatchups[match.id]}
+      {#if isEditMode && editedMatchups[match.id] && !match.selesai}
         <!-- Edit Mode AKA Dropdown -->
         <div class="player-row flex items-center px-1.5 py-1 min-h-[30px] {isDarkMode ? 'bg-[#14161a]' : 'bg-slate-50'}">
           <div class="flex items-center space-x-1 w-full min-w-0">
@@ -207,12 +210,12 @@
             <select
               bind:value={editedMatchups[match.id].atlet1_id}
               onclick={(e) => e.stopPropagation()}
-              class="w-full text-[10px] font-bold py-0.5 px-1 rounded border {isDarkMode ? 'bg-[#1e2024] text-zinc-100 border-amber-500/50 focus:border-amber-400' : 'bg-white text-slate-900 border-amber-500/70 focus:border-amber-600'} focus:outline-none focus:ring-1 focus:ring-amber-500 truncate"
+              class="w-full text-[11.5px] h-[24px] font-semibold px-1 rounded border {isDarkMode ? 'bg-[#1e2024] text-zinc-100 border-amber-500/50 focus:border-amber-400' : 'bg-white text-slate-900 border-amber-500/70 focus:border-amber-600'} focus:outline-none focus:ring-1 focus:ring-amber-500 truncate"
             >
-              <option value={null}>- Kosong / BYE -</option>
+              <option value={null}>Kosong</option>
               {#if match.atlet1_id && !categoryAthletes.some((a) => a.id === match.atlet1_id)}
                 <option value={match.atlet1_id}>
-                  {match.atlet1_nama || `Atlet #${match.atlet1_id}`} ({match.atlet1_kontingen || '-'}) [Saat ini]
+                  {match.atlet1_nama || `Atlet #${match.atlet1_id}`} ({match.atlet1_kontingen || '-'})
                 </option>
               {/if}
               {#each categoryAthletes as a (a.id)}
@@ -225,7 +228,7 @@
         </div>
       {:else}
         <!-- Regular AKA (Red) Row -->
-        <div class="player-row {match.pemenang === '1' ? 'player-row-winner ' + (isDarkMode ? 'bg-amber-500/15 border-l-4 border-amber-500' : 'bg-[#fef3c7] border-l-4 border-amber-500') : (isDarkMode ? 'bg-transparent text-zinc-100' : 'bg-white text-slate-900')} flex items-center justify-between px-1.5 py-[0.5px] min-h-[17px] transition relative">
+        <div class="player-row {match.pemenang === '1' ? 'player-row-winner ' + (isDarkMode ? 'bg-amber-500/15 border-l-4 border-amber-500' : 'blk-win border-l-4') : (isDarkMode ? 'bg-transparent text-zinc-100' : 'bg-white text-slate-900')} flex items-center justify-between px-1.5 py-[0.5px] min-h-[17px] transition relative">
           <div class="flex items-center space-x-1 mr-1 min-w-0 flex-1">
             <span class:invisible={blank} class="side-pill-aka w-[22px] inline-flex items-center justify-center text-[7px] font-mono font-black text-white bg-[#dc2626] py-[0.5px] rounded shrink-0 tracking-wider shadow-xs">
               AKA
@@ -258,7 +261,7 @@
                   </span>
                 {/if}
                 <span class="player-name-text truncate block text-[8.5px] leading-[10px] {match.atlet1_nama ? (isDarkMode ? (match.pemenang === '1' ? 'font-black text-amber-300' : 'font-black text-white') : 'font-black text-black') : (isDarkMode ? 'italic text-zinc-400 font-bold' : 'italic text-slate-600 font-bold')}">
-                  {blank ? '\u00A0' : match.atlet1_nama || (match.atlet1_id ? `Atlet #${match.atlet1_id}` : akaWaiting ? 'Pemenang partai sebelumnya' : 'BYE')}
+                  {blank ? '\u00A0' : match.atlet1_nama || (match.atlet1_id ? `Atlet #${match.atlet1_id}` : akaWaiting ? 'Pemenang partai sebelumnya' : (emptyName?.(match, 1) ?? 'BYE'))}
                 </span>
                 {#if match.vr1 && !blank && (match.atlet1_id || match.atlet1_nama)}
                   <span class="text-[7px] font-mono font-black px-0.5 bg-red-600 text-white rounded shrink-0">VR</span>
@@ -296,7 +299,7 @@
         </div>
       {/if}
 
-      {#if isEditMode && editedMatchups[match.id]}
+      {#if isEditMode && editedMatchups[match.id] && !match.selesai}
         <!-- Edit Mode AO Dropdown -->
         <div class="player-row flex items-center px-1.5 py-1 min-h-[30px] border-t {isDarkMode ? 'border-zinc-700/60 bg-[#14161a]' : 'border-slate-200 bg-slate-50'}">
           <div class="flex items-center space-x-1 w-full min-w-0">
@@ -306,12 +309,12 @@
             <select
               bind:value={editedMatchups[match.id].atlet2_id}
               onclick={(e) => e.stopPropagation()}
-              class="w-full text-[10px] font-bold py-0.5 px-1 rounded border {isDarkMode ? 'bg-[#1e2024] text-zinc-100 border-amber-500/50 focus:border-amber-400' : 'bg-white text-slate-900 border-amber-500/70 focus:border-amber-600'} focus:outline-none focus:ring-1 focus:ring-amber-500 truncate"
+              class="w-full text-[11.5px] h-[24px] font-semibold px-1 rounded border {isDarkMode ? 'bg-[#1e2024] text-zinc-100 border-amber-500/50 focus:border-amber-400' : 'bg-white text-slate-900 border-amber-500/70 focus:border-amber-600'} focus:outline-none focus:ring-1 focus:ring-amber-500 truncate"
             >
-              <option value={null}>- Kosong / BYE -</option>
+              <option value={null}>Kosong</option>
               {#if match.atlet2_id && !categoryAthletes.some((a) => a.id === match.atlet2_id)}
                 <option value={match.atlet2_id}>
-                  {match.atlet2_nama || `Atlet #${match.atlet2_id}`} ({match.atlet2_kontingen || '-'}) [Saat ini]
+                  {match.atlet2_nama || `Atlet #${match.atlet2_id}`} ({match.atlet2_kontingen || '-'})
                 </option>
               {/if}
               {#each categoryAthletes as a (a.id)}
@@ -324,7 +327,7 @@
         </div>
       {:else}
         <!-- Regular AO (Blue) Row -->
-        <div class="player-row {match.pemenang === '2' ? 'player-row-winner ' + (isDarkMode ? 'bg-amber-500/15 border-l-4 border-amber-500' : 'bg-[#fef3c7] border-l-4 border-amber-500') : (isDarkMode ? 'bg-transparent text-zinc-100' : 'bg-white text-slate-900')} flex items-center justify-between px-1.5 py-[0.5px] min-h-[17px] transition relative border-t {isDarkMode ? 'border-zinc-700/60' : 'border-slate-300'}">
+        <div class="player-row {match.pemenang === '2' ? 'player-row-winner ' + (isDarkMode ? 'bg-amber-500/15 border-l-4 border-amber-500' : 'blk-win border-l-4') : (isDarkMode ? 'bg-transparent text-zinc-100' : 'bg-white text-slate-900')} flex items-center justify-between px-1.5 py-[0.5px] min-h-[17px] transition relative border-t {isDarkMode ? 'border-zinc-700/60' : 'border-slate-300'}">
           <div class="flex items-center space-x-1 mr-1 min-w-0 flex-1">
             <span class:invisible={blank} class="side-pill-ao w-[22px] inline-flex items-center justify-center text-[7px] font-mono font-black text-white bg-[#2563eb] py-[0.5px] rounded shrink-0 tracking-wider shadow-xs">
               AO
@@ -357,7 +360,7 @@
                   </span>
                 {/if}
                 <span class="player-name-text truncate block text-[8.5px] leading-[10px] {match.atlet2_nama ? (isDarkMode ? (match.pemenang === '2' ? 'font-black text-amber-300' : 'font-black text-white') : 'font-black text-black') : (isDarkMode ? 'italic text-zinc-400 font-bold' : 'italic text-slate-600 font-bold')}">
-                  {blank ? '\u00A0' : match.atlet2_nama || (match.atlet2_id ? `Atlet #${match.atlet2_id}` : 'BYE')}
+                  {blank ? '\u00A0' : match.atlet2_nama || (match.atlet2_id ? `Atlet #${match.atlet2_id}` : (emptyName?.(match, 2) ?? 'BYE'))}
                 </span>
                 {#if match.vr2 && !blank && (match.atlet2_id || match.atlet2_nama)}
                   <span class="text-[7px] font-mono font-black px-0.5 bg-blue-600 text-white rounded shrink-0">VR</span>
@@ -420,11 +423,11 @@
   <div bind:this={gridEl} class="repechage-grid relative z-10" style="width: {treeWidth}px; height: {TREE_HEIGHT}px;">
     {#each repLayout.columns as col}
       <div
-        class="col-header-line absolute top-0 h-8 flex items-center justify-center pb-1 border-b-2 {isDarkMode ? 'border-white/[0.25]' : 'border-slate-900'}"
+        class="col-header-line absolute top-0 h-8 flex items-center justify-center pb-1 border-b-2 {isDarkMode ? 'border-white/[0.25]' : 'blk-line'}"
         style="left: {col.x}px; width: {col.width}px;"
       >
         <div class="flex items-center justify-center space-x-2 text-center w-full">
-          <span class="col-header-badge w-5 h-5 rounded-full {isDarkMode ? 'bg-zinc-800 border border-white/40 text-white' : 'bg-slate-900 text-white'} text-[10px] font-black font-mono flex items-center justify-center shrink-0">
+          <span class="col-header-badge w-5 h-5 rounded-full {isDarkMode ? 'bg-zinc-800 border border-white/40 text-white' : 'blk-head'} text-[10px] font-black font-mono flex items-center justify-center shrink-0">
             {col.badge}
           </span>
           <span class="col-header-title text-[12px] font-black uppercase tracking-tight text-center {isDarkMode ? 'text-white' : 'text-slate-950'}">
@@ -488,9 +491,9 @@
 
     <div class="round-col round-col-elim shrink-0 flex flex-col relative" style="width: {colWidth}px;">
       <!-- Column Header with Black/Dark Circle Step Badge (Centered) -->
-      <div class="col-header-line h-8 shrink-0 flex items-center justify-center pb-1 border-b-2 {isDarkMode ? 'border-white/[0.25]' : 'border-slate-900'} mb-1">
+      <div class="col-header-line h-8 shrink-0 flex items-center justify-center pb-1 border-b-2 {isDarkMode ? 'border-white/[0.25]' : 'blk-line'} mb-1">
         <div class="flex items-center justify-center space-x-2 text-center w-full">
-          <span class="col-header-badge w-5 h-5 rounded-full {isDarkMode ? 'bg-zinc-800 border border-white/40 text-white' : 'bg-slate-900 text-white'} text-[10px] font-black font-mono flex items-center justify-center shrink-0">
+          <span class="col-header-badge w-5 h-5 rounded-full {isDarkMode ? 'bg-zinc-800 border border-white/40 text-white' : 'blk-head'} text-[10px] font-black font-mono flex items-center justify-center shrink-0">
             {getRoundBadge(meta, roundNum, elimRounds.length)}
           </span>
           <span class="col-header-title text-[12px] font-black uppercase tracking-tight text-center {isDarkMode ? 'text-white' : 'text-slate-950'}">
@@ -517,7 +520,7 @@
         <!-- Column 4 Bottom Section: Hasil Juara podium. Lifted off the bottom edge so it is not cut by
              the A4 page edge / printer margin; the page banner already carries the logo. -->
         {#if roundNum === 4 && showPodium}
-          <div class="podium-block absolute bottom-10 right-0 w-full flex flex-col items-end z-20">
+          <div class="podium-block absolute bottom-10 right-0 w-full flex flex-col items-end z-20" style={podiumScale !== 1 ? `zoom: ${podiumScale}; width: ${colWidth / podiumScale}px; bottom: ${40 / podiumScale}px;` : undefined}>
             <!-- Hasil Juara Podium Card -->
             <div class="podium-card w-full {isDarkMode ? 'bg-[#181a20] border-amber-500/80 shadow-lg' : 'bg-white border-amber-500 shadow-sm'} border-2 rounded-lg overflow-hidden">
               <div class="podium-header px-2.5 py-1 {isDarkMode ? 'bg-amber-500/20 border-amber-500/40' : 'bg-[#fef3c7] border-amber-300'} border-b flex items-center justify-between">

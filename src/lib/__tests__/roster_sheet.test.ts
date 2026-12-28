@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { textCell } from "$lib/auto_schedule";
 import type { DaySchedule, ScheduledClass } from "$lib/roster_scheduler";
-import { classLabel, dayWarnings, rosterDay, rosterName, rosterTitle, splitPage, wholePages } from "$lib/roster_sheet";
+import { classLabel, dayWarnings, rosterDay, rosterName, rosterTitle, dayParts, daysTitle, hasOpenClasses } from "$lib/roster_sheet";
 import type { EnrichedTimetableCell, EnrichedTimetableRow } from "$lib/types";
 
 const cat = (tid: number, id: number, nama: string, minutes: number): EnrichedTimetableCell => ({
@@ -55,45 +55,36 @@ describe("printed roster", () => {
     );
   });
 
-  describe("pages", () => {
-    const day = (rows: number[][]): DaySchedule => ({
+  const paperDay = (blocks: string[][][]) =>
+    ({
       dayIndex: 1, dateIso: null, startMin: 480, targetEndMin: 1020,
-      breaks: rows.slice(1).map(() => ({ label: "ISHOMA", startMin: 720, endMin: 780, overflowToleranceMin: 15 })),
-      tatamis: rows[0].map((_, k) => ({
-        tatamiIndex: k, tatamiNumber: k + 1, homeGender: null, totalMatches: 0, totalEntries: 0, totalTeams: 0, endMin: 0,
-        items: rows.flatMap((block, b) => Array.from({ length: block[k] }, () => ({ blockIndex: b }) as ScheduledClass)),
+      breaks: blocks.slice(1).map(() => ({ label: "ISHOMA", startMin: 720, endMin: 780, overflowToleranceMin: 15 })),
+      tatamis: blocks[0].map((_, k) => ({
+        tatamiIndex: k, tatamiNumber: k + 1,
+        items: blocks.flatMap((b, blockIndex) => b[k].map((name, i) => ({ id: i, name, blockIndex, entryCount: 3, category: name.startsWith("FESTIVAL") ? "FESTIVAL" : "OPEN" }) as ScheduledClass)),
       })),
-    });
-    const sizes = (d: DaySchedule, room: number) => {
-      const [page] = wholePages([d]);
-      return { room, banner: 20, blockFrame: 40, rows: page.blocks.map((b) => b.to.map((n) => Array(n).fill(10) as number[])) };
-    };
+    }) as unknown as DaySchedule;
+  const flat = (parts: ReturnType<typeof dayParts>) => parts.map((p) => p.rows.map((r) => r.map((c) => (c ? `#${c.no} ${c.name} (${c.count})` : "-"))));
 
-    it("four tatamis on a page at most", () => {
-      expect(wholePages([day([[1, 1, 1, 1, 1, 1]])]).map((p) => p.columns)).toEqual([[0, 1, 2, 3], [4, 5]]);
-    });
+  it("the festival is one row per tatami, and the turns go on counting after it", () => {
+    const day = paperDay([[["FESTIVAL A - KATA PUTRA", "FESTIVAL B - KUMITE PUTRA", "PEMULA - KATA PUTRA"], ["PEMULA - KATA PUTRI"]], [["SENIOR - KATA PUTRA"], []]]);
+    expect(hasOpenClasses([day])).toBe(true);
+    expect(flat(dayParts(day, true))).toEqual([
+      [["#1 FESTIVAL (6)", "#1 PEMULA KATA PUTRI (3)"], ["#2 PEMULA KATA PUTRA (3)", "-"]],
+      [["#3 SENIOR KATA PUTRA (3)", "-"]],
+    ]);
+  });
 
-    it("a day that is too long goes on on a next page, every row once and none cut", () => {
-      const d = day([[12, 9], [20, 31]]);
-      const pages = splitPage(wholePages([d])[0], sizes(d, 250));
-      expect(pages.length).toBeGreaterThan(1);
-      expect(pages.map((p) => p.part)).toEqual(pages.map((_, i) => i));
-      for (const block of [0, 1])
-        for (const k of [0, 1]) {
-          const parts = pages.flatMap((p) => p.blocks.filter((b) => b.block === block).map((b) => [b.from[k], b.to[k]]));
-          expect(parts[0][0]).toBe(0);
-          parts.slice(1).forEach((p, i) => expect(p[0]).toBe(parts[i][1]));
-          expect(parts[parts.length - 1][1]).toBe([[12, 9], [20, 31]][block][k]);
-        }
-      for (const p of pages) {
-        const used = p.blocks.reduce((n, b) => n + (b.block > 0 ? 20 : 0) + 40 + 10 * Math.max(...b.to.map((to, k) => to - b.from[k])), 0);
-        expect(used).toBeLessThanOrEqual(250);
-      }
-    });
+  it("an event with only festival keeps its classes, or nothing would be left to read", () => {
+    const day = paperDay([[["FESTIVAL A - KATA PUTRA", "FESTIVAL B - KUMITE PUTRA"]]]);
+    expect(hasOpenClasses([day])).toBe(false);
+    expect(flat(dayParts(day, false))).toEqual([[["#1 FESTIVAL A KATA PUTRA (3)"], ["#2 FESTIVAL B KUMITE PUTRA (3)"]]]);
+  });
 
-    it("ends also when nothing fits", () => {
-      const d = day([[3]]);
-      expect(splitPage(wholePages([d])[0], sizes(d, 5))).toHaveLength(3);
-    });
+  it("names the days on the sheet together", () => {
+    const d = (dayIndex: number, dateIso: string | null = null) => ({ dayIndex, dateIso });
+    expect(daysTitle([d(1), d(2), d(3)])).toBe("HARI 1–3");
+    expect(daysTitle([d(2, "2026-12-20")])).toBe("HARI 2 • Minggu, 20 Desember 2026");
+    expect(daysTitle([])).toBe("");
   });
 });

@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
   import { page } from "$app/state";
-  import PortalExitButton from "$lib/components/PortalExitButton.svelte";
+  import VenueHeader from "$lib/components/VenueHeader.svelte";
   import { apiCall } from "$lib/api_client";
   import { getSharedAudioContext } from "$lib/sounds";
   import { connectTatamiSocket, type TatamiSocket } from "$lib/liveSync";
   import type { MarshallingOverview, TatamiQueue, UrgentCall, SubmitUrgentCallPayload } from "$lib/types";
+  import { openEvent, type ListedEvent } from "$lib/openEvent";
 
   let overview = $state<MarshallingOverview | null>(null);
   let isLoading = $state(true);
@@ -22,11 +23,11 @@
   let announcementDismissTimer: any = null;
 
   const CALL_TYPE_PRESETS = [
-    "PANGGILAN 1 (MASUK KE AREA TATAMI)",
-    "PANGGILAN 2 (PERSIAPAN WARM-UP)",
-    "PANGGILAN TERAKHIR (BATAS WAKTU 1 MENIT)",
-    "PEMERIKSAAN PERLENGKAPAN & TIMBANG BADAN",
-    "SEGERA MELAPOR KE MEJA MARSHALL / LO",
+    "Masuk ke area tatami",
+    "Bersiap, pemanasan",
+    "Panggilan terakhir, 1 menit lagi",
+    "Periksa perlengkapan dan timbang badan",
+    "Segera lapor ke meja panggilan",
   ];
 
   // Marshall Call Modal
@@ -37,7 +38,7 @@
   let modalCallType = $state(CALL_TYPE_PRESETS[0]);
   let modalError = $state("");
 
-  // Event from the portal link (?event= / ?event_id=); without it, the newest event.
+  // Event from the portal link (?event= / ?event_id=); without it, the event open on the main laptop.
   let eventId = $state<number>(
     parseInt(page.url.searchParams.get("event") || page.url.searchParams.get("event_id") || "0") || 0
   );
@@ -45,8 +46,7 @@
   async function resolveEvent() {
     if (eventId) return;
     try {
-      const events = await apiCall<{ id: number }[]>("get_events", {});
-      if (events?.length) eventId = Math.max(...events.map((e) => e.id));
+      eventId = openEvent((await apiCall<ListedEvent[]>("get_events", {})) ?? [])?.id ?? eventId;
     } catch (_) {}
   }
 
@@ -224,7 +224,7 @@
   async function handleSendUrgentCall() {
     if (isSendingCall) return;
     if (!modalAthleteName.trim()) {
-      modalError = "Nama atlet atau nomor partai wajib diisi.";
+      modalError = "Isi dulu nama atlet atau nomor partainya.";
       return;
     }
 
@@ -243,7 +243,7 @@
       modalAthleteName = "";
       modalContingent = "";
     } catch (e: any) {
-      modalError = "Gagal memanggil atlet: " + (e?.message || e);
+      modalError = "Panggilan belum terkirim. Coba lagi.";
     } finally {
       isSendingCall = false;
     }
@@ -257,17 +257,10 @@
     return "grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4";
   });
 
-  function toggleFullscreen() {
-    if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen().catch(() => {});
-    } else {
-      document.exitFullscreen().catch(() => {});
-    }
-  }
 </script>
 
 <svelte:head>
-  <title>Marshalling • Panggilan Atlet</title>
+  <title>Panggilan atlet</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 </svelte:head>
 
@@ -279,96 +272,38 @@
 
 <div class="h-screen w-screen bg-[#0d0e12] text-zinc-100 flex flex-col overflow-hidden font-sans select-none touch-manipulation">
   <!-- Top Stadium Header -->
-  <header class="px-4 sm:px-6 py-3 sm:py-3.5 bg-[#14161b] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3 shrink-0 shadow-lg">
-    <div class="flex items-center gap-3 sm:gap-4 min-w-0">
-      <PortalExitButton title="Keluar dari Panggilan Atlet?" />
-      <div class="hidden sm:flex shrink-0 w-10 h-10 rounded-xl bg-gradient-to-tr from-amber-500 to-red-500 items-center justify-center text-white text-xl shadow-md">
-        🥋
-      </div>
-      <div class="min-w-0">
-        <div class="flex items-center gap-2.5 min-w-0">
-          <h1 class="text-base sm:text-lg font-black tracking-tight text-white uppercase truncate">
-            {overview?.event_name || "KEJUARAAN KARATE RESMI"}
-          </h1>
-        </div>
-        <p class="hidden sm:block text-xs text-zinc-400 font-mono tracking-wide truncate">
-          MONITOR PANGGILAN ATLET & RUANG PEMANASAN (MARSHALLING)
-        </p>
-      </div>
-    </div>
-
-    <!-- Clock & Quick Action Controls -->
-    <div class="flex items-center gap-2 sm:gap-3 shrink-0">
-      <span
-        class="flex items-center gap-1.5 px-2 py-1 rounded-full text-[10px] font-bold font-mono border {isLive ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25' : typeof navigator !== 'undefined' && navigator.onLine === false ? 'bg-rose-500/10 text-rose-400 border-rose-500/25' : httpOk ? 'bg-amber-500/10 text-amber-300 border-amber-500/25' : 'bg-rose-500/10 text-rose-400 border-rose-500/25'}"
-      >
-        <span class="w-1.5 h-1.5 rounded-full {isLive ? 'bg-emerald-400 animate-pulse' : httpOk ? 'bg-amber-300 animate-pulse' : 'bg-rose-400'}"></span>
-        {isLive ? "LIVE" : typeof navigator !== "undefined" && navigator.onLine === false ? "OFFLINE" : httpOk ? "MENYAMBUNG" : "OFFLINE"}
-      </span>
-      <!-- Digital Clock -->
-      <div class="hidden sm:block px-4 py-1.5 rounded-xl bg-[#0d0e12] border border-white/[0.1] font-mono text-base font-black text-amber-400 tracking-widest shadow-inner">
-        {currentTime}
-      </div>
-
-      <!-- Refresh Button -->
-      <button
-        type="button"
-        onclick={() => loadData(true)}
-        class="p-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 hover:text-white transition border border-white/[0.08] cursor-pointer"
-        title="Segarkan antrean"
-        aria-label="Segarkan antrean"
-      >
-        <svg class="w-4 h-4 {isLoading ? 'animate-spin text-amber-400' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-        </svg>
-      </button>
-
-      <!-- Summon Athlete Button -->
-      <button
-        type="button"
-        onclick={openManualCallModal}
-        class="px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition flex items-center space-x-1.5 shadow-md active:scale-95 cursor-pointer"
-      >
-        <span>📢</span>
-        <span>Panggil Atlet</span>
-      </button>
-
-      <!-- Fullscreen Toggle -->
-      <button
-        type="button"
-        onclick={toggleFullscreen}
-        class="p-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 text-xs font-bold transition border border-white/[0.08] cursor-pointer"
-        title="Layar penuh"
-        aria-label="Layar penuh"
-      >
-        ⛶
-      </button>
-    </div>
-  </header>
+  <VenueHeader role="Panggilan atlet" status={isLive ? "live" : typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : httpOk ? "backup" : "connecting"}
+    match={overview?.event_name ?? ""} onRefresh={() => loadData(true)} refreshing={isLoading} fullscreen>
+    <span class="hidden md:block px-4 py-1.5 rounded-xl bg-[#0d0e12] border border-white/10 text-xl font-black text-amber-300 tabular-nums">{currentTime}</span>
+    <button type="button" onclick={openManualCallModal} class="h-11 px-4 shrink-0 rounded-xl bg-red-600 hover:bg-red-500 text-white text-sm font-black flex items-center gap-2 active:scale-95 transition cursor-pointer">
+      <svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 11l18-5v12L3 13v-2zm8.6 5.8a3 3 0 11-5.8-1.6" /></svg>
+      <span>Panggil</span>
+    </button>
+  </VenueHeader>
 
   <!-- Urgent Announcement Callout Banner -->
   {#if activeUrgentCall}
-    <div class="bg-gradient-to-r from-red-600 via-amber-600 to-red-600 p-3.5 shadow-2xl flex items-center justify-between text-white animate-in slide-in-from-top duration-200 shrink-0">
+    <div class="bg-gradient-to-r from-red-700 via-red-600 to-red-700 p-3.5 shadow-2xl flex items-center justify-between text-white animate-in slide-in-from-top duration-200 shrink-0">
       <div class="flex items-center space-x-3 max-w-5xl mx-auto">
-        <span class="text-2xl animate-bounce">📢</span>
+        <svg class="w-8 h-8 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 11l18-5v12L3 13v-2zm8.6 5.8a3 3 0 11-5.8-1.6" /></svg>
         <div>
-          <div class="text-[11px] font-black font-mono tracking-widest uppercase text-amber-200">
-            PANGGILAN KHUSUS • TATAMI {activeUrgentCall.tatami_number}
+          <div class="text-sm font-black text-white">
+            Panggilan ke Tatami {activeUrgentCall.tatami_number}
           </div>
           <div class="text-base sm:text-lg font-black tracking-tight leading-tight">
             <span>{activeUrgentCall.athlete_name}</span>
-            <span class="text-amber-200 font-normal text-sm">({activeUrgentCall.contingent})</span>
-            <span class="mx-2">—</span>
-            <span class="underline decoration-white underline-offset-4">{activeUrgentCall.message}</span>
+            {#if activeUrgentCall.contingent && activeUrgentCall.contingent !== "-"}<span class="text-amber-100 font-normal text-sm">({activeUrgentCall.contingent})</span>{/if}
+            </div>
+          <div class="text-base font-bold">{activeUrgentCall.message}
           </div>
         </div>
       </div>
       <button
         type="button"
         onclick={() => (activeUrgentCall = null)}
-        class="px-3 py-1 rounded-lg bg-black/30 hover:bg-black/50 text-white font-mono text-xs font-bold"
+        class="px-3 h-11 rounded-lg bg-black/30 hover:bg-black/50 text-white text-[13px] leading-4 font-bold"
       >
-        TUTUP ✕
+        Tutup
       </button>
     </div>
   {/if}
@@ -376,12 +311,12 @@
   <!-- Multi-Tatami Live Board Columns -->
   <main class="flex-1 overflow-x-auto overflow-y-auto p-4 md:p-6">
     {#if isLoading && !overview}
-      <div class="h-full flex items-center justify-center text-zinc-500 font-mono text-sm">
-        Memuat status antrean Tatami...
+      <div class="h-full flex items-center justify-center text-zinc-400 text-sm">
+        Membuka antrean…
       </div>
     {:else if !overview || overview.tatamis.length === 0}
-      <div class="h-full flex items-center justify-center text-zinc-500 font-medium text-sm">
-        Belum ada Tatami aktif yang terdaftar pada turnamen ini.
+      <div class="h-full flex items-center justify-center text-zinc-400 font-medium text-sm">
+        Event ini belum punya tatami
       </div>
     {:else}
       <div class="grid {tatamiGridClass} gap-4 md:gap-5">
@@ -390,20 +325,19 @@
             <!-- Tatami Court Header -->
             <div class="px-5 py-3.5 bg-gradient-to-r from-[#1c1f26] to-[#14161b] border-b border-white/[0.08] flex items-center justify-between">
               <div class="flex items-center space-x-2.5">
-                <span class="text-lg">🥋</span>
-                <span class="text-base font-black text-white uppercase tracking-wider">
-                  TATAMI {tQueue.tatami_number}
+                <span class="text-xl font-black text-white">
+                  Tatami {tQueue.tatami_number}
                 </span>
               </div>
 
               {#if tQueue.current_match}
-                <span class="px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-[10px] font-mono font-bold text-emerald-400 flex items-center space-x-1">
+                <span class="px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-[13px] leading-4 font-bold text-emerald-400 flex items-center space-x-1">
                   <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                  <span>LIVE</span>
+                  <span>Bertanding</span>
                 </span>
               {:else}
-                <span class="px-2 py-0.5 rounded text-[10px] font-mono bg-white/[0.05] text-zinc-500">
-                  STANDBY
+                <span class="px-2 py-0.5 rounded text-[13px] leading-4 bg-white/[0.05] text-zinc-400">
+                  Kosong
                 </span>
               {/if}
             </div>
@@ -412,9 +346,9 @@
             <div class="p-4 space-y-3.5 flex-1 overflow-y-auto">
               <!-- 1. LIVE / CURRENT MATCH -->
               <div class="rounded-xl border p-3.5 transition {tQueue.current_match ? 'bg-emerald-950/20 border-emerald-500/40 shadow-md' : 'bg-white/[0.02] border-white/[0.06]'}">
-                <div class="flex items-center justify-between text-[10px] font-mono font-bold uppercase tracking-wider mb-2">
+                <div class="flex items-center justify-between text-[13px] leading-4 font-bold mb-2">
                   <span class="text-emerald-400 flex items-center space-x-1">
-                    <span>● SEDANG BERTANDING (ON MAT)</span>
+                    <span>Sedang bertanding</span>
                   </span>
                   {#if tQueue.current_match?.kode}
                     <span class="text-zinc-400">{tQueue.current_match.kode}</span>
@@ -422,42 +356,42 @@
                 </div>
 
                 {#if tQueue.current_match}
-                  <div class="text-xs font-bold text-white mb-2 truncate">
+                  <div class="text-[13px] leading-4 font-bold text-white mb-2 truncate">
                     {tQueue.current_match.category_name}
                   </div>
 
                   <!-- Combatants Capsule -->
-                  <div class="space-y-1.5 text-xs">
+                  <div class="space-y-1.5 text-[13px] leading-4">
                     <!-- AKA -->
                     <div class="p-2 rounded-lg bg-red-950/40 border border-red-500/30 flex items-center justify-between">
                       <div class="min-w-0 flex-1">
                         <div class="font-bold text-red-200 truncate">{tQueue.current_match.atlet1_nama}</div>
-                        <div class="text-[10px] text-red-300/80 font-mono truncate">{tQueue.current_match.atlet1_kontingen}</div>
+                        <div class="text-[13px] leading-4 text-red-300/80 truncate">{tQueue.current_match.atlet1_kontingen}</div>
                       </div>
-                      <span class="px-1.5 py-0.5 rounded bg-red-600 text-white font-mono text-[9px] font-black">AKA</span>
+                      <span class="px-1.5 py-0.5 rounded bg-red-600 text-white text-[13px] leading-4 font-black">AKA</span>
                     </div>
 
                     <!-- AO -->
                     <div class="p-2 rounded-lg bg-blue-950/40 border border-blue-500/30 flex items-center justify-between">
                       <div class="min-w-0 flex-1">
                         <div class="font-bold text-blue-200 truncate">{tQueue.current_match.atlet2_nama}</div>
-                        <div class="text-[10px] text-blue-300/80 font-mono truncate">{tQueue.current_match.atlet2_kontingen}</div>
+                        <div class="text-[13px] leading-4 text-blue-300/80 truncate">{tQueue.current_match.atlet2_kontingen}</div>
                       </div>
-                      <span class="px-1.5 py-0.5 rounded bg-blue-600 text-white font-mono text-[9px] font-black">AO</span>
+                      <span class="px-1.5 py-0.5 rounded bg-blue-600 text-white text-[13px] leading-4 font-black">AO</span>
                     </div>
                   </div>
                 {:else}
-                  <div class="py-3 text-center text-xs text-zinc-500">
-                    Tidak ada partai yang sedang berlangsung
+                  <div class="py-3 text-center text-[13px] leading-4 text-zinc-400">
+                    Belum ada
                   </div>
                 {/if}
               </div>
 
               <!-- 2. ON-DECK / PANGGILAN 1 -->
               <div class="rounded-xl border p-3.5 transition {tQueue.next_match ? 'bg-amber-950/20 border-amber-500/40 shadow-md' : 'bg-white/[0.02] border-white/[0.06]'}">
-                <div class="flex items-center justify-between text-[10px] font-mono font-bold uppercase tracking-wider mb-2">
+                <div class="flex items-center justify-between text-[13px] leading-4 font-bold mb-2">
                   <span class="text-amber-400 flex items-center space-x-1">
-                    <span>⚡ PANGGILAN 1 • MASUK AREA (ON DECK)</span>
+                    <span>Berikutnya, siap di tatami</span>
                   </span>
                   {#if tQueue.next_match?.kode}
                     <span class="text-zinc-400">{tQueue.next_match.kode}</span>
@@ -465,61 +399,61 @@
                 </div>
 
                 {#if tQueue.next_match}
-                  <div class="text-xs font-bold text-white mb-2 truncate">
+                  <div class="text-[13px] leading-4 font-bold text-white mb-2 truncate">
                     {tQueue.next_match.category_name}
                   </div>
 
                   <!-- Combatants Capsule -->
-                  <div class="space-y-1.5 text-xs">
+                  <div class="space-y-1.5 text-[13px] leading-4">
                     <div class="p-1.5 rounded-lg bg-[#181a20] border border-white/[0.06] flex items-center justify-between">
                       <div class="min-w-0 flex-1">
                         <div class="font-bold text-zinc-200 truncate">{tQueue.next_match.atlet1_nama}</div>
-                        <div class="text-[10px] text-zinc-400 font-mono truncate">{tQueue.next_match.atlet1_kontingen}</div>
+                        <div class="text-[13px] leading-4 text-zinc-400 truncate">{tQueue.next_match.atlet1_kontingen}</div>
                       </div>
-                      <span class="px-1 py-px rounded bg-red-600/30 text-red-300 border border-red-500/40 font-mono text-[9px] font-bold">AKA</span>
+                      <span class="px-1 py-px rounded bg-red-600/30 text-red-300 border border-red-500/40 text-[13px] leading-4 font-bold">AKA</span>
                     </div>
 
                     <div class="p-1.5 rounded-lg bg-[#181a20] border border-white/[0.06] flex items-center justify-between">
                       <div class="min-w-0 flex-1">
                         <div class="font-bold text-zinc-200 truncate">{tQueue.next_match.atlet2_nama}</div>
-                        <div class="text-[10px] text-zinc-400 font-mono truncate">{tQueue.next_match.atlet2_kontingen}</div>
+                        <div class="text-[13px] leading-4 text-zinc-400 truncate">{tQueue.next_match.atlet2_kontingen}</div>
                       </div>
-                      <span class="px-1 py-px rounded bg-blue-600/30 text-blue-300 border border-blue-500/40 font-mono text-[9px] font-bold">AO</span>
+                      <span class="px-1 py-px rounded bg-blue-600/30 text-blue-300 border border-blue-500/40 text-[13px] leading-4 font-bold">AO</span>
                     </div>
                   </div>
                 {:else}
-                  <div class="py-2 text-center text-xs text-zinc-500">
-                    Belum ada partai berikutnya
+                  <div class="py-2 text-center text-[13px] leading-4 text-zinc-400">
+                    Belum ada
                   </div>
                 {/if}
               </div>
 
               <!-- 3. IN-HOLE / PANGGILAN 2 & PREPARATION QUEUE -->
               <div>
-                <div class="text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-400 mb-2 flex items-center justify-between">
-                  <span>ANTREAN PARTAI BERIKUTNYA</span>
-                  <span>({tQueue.upcoming_matches.length})</span>
+                <div class="text-[13px] leading-4 font-bold text-zinc-400 mb-2 flex items-center justify-between">
+                  <span>Antrean</span>
+                  <span>{tQueue.upcoming_matches.length} partai</span>
                 </div>
 
                 {#if tQueue.upcoming_matches.length === 0}
-                  <div class="py-2 text-center text-[11px] text-zinc-600 italic">
-                    Antrean kosong
+                  <div class="py-2 text-center text-[13px] leading-4 text-zinc-400">
+                    Kosong
                   </div>
                 {:else}
-                  <div class="space-y-1.5 text-[11px]">
+                  <div class="space-y-1.5 text-[13px] leading-4">
                     {#each tQueue.upcoming_matches as bout, bIdx}
                       <div class="p-2 rounded-lg bg-[#181a20] border border-white/[0.05] flex items-center justify-between">
                         <div class="min-w-0 flex-1 pr-2">
                           <div class="font-semibold text-zinc-300 truncate">
-                            {bout.atlet1_nama} <span class="text-zinc-500 font-normal">vs</span> {bout.atlet2_nama}
+                            {bout.atlet1_nama} <span class="text-zinc-400 font-normal">vs</span> {bout.atlet2_nama}
                           </div>
-                          <div class="text-[10px] text-zinc-500 truncate mt-0.5">
+                          <div class="text-[13px] leading-4 text-zinc-400 truncate mt-0.5">
                             {bout.category_name}
                           </div>
                         </div>
 
-                        <span class="px-1.5 py-0.5 rounded font-mono text-[9px] font-bold {bIdx === 0 ? 'bg-blue-500/20 text-blue-300 border border-blue-500/30' : 'bg-white/[0.05] text-zinc-400'}">
-                          {bIdx === 0 ? 'CALL 2' : `#${bIdx + 2}`}
+                        <span class="px-1.5 py-0.5 rounded text-[13px] leading-4 font-bold {bIdx === 0 ? 'bg-blue-500/20 text-blue-300 border border-blue-500/30' : 'bg-white/[0.05] text-zinc-400'}">
+                          {bIdx === 0 ? 'Bersiap' : `Ke-${bIdx + 2}`}
                         </span>
                       </div>
                     {/each}
@@ -534,11 +468,11 @@
                 type="button"
                 disabled={!tQueue.next_match}
                 onclick={() => openTatamiCallModal(tQueue)}
-                class="w-full py-1.5 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center space-x-1.5 {tQueue.next_match
+                class="w-full h-11 px-3 rounded-xl text-[13px] leading-4 font-bold transition flex items-center justify-center space-x-1.5 {tQueue.next_match
                   ? 'bg-white/[0.07] hover:bg-white/[0.14] text-zinc-200 hover:text-white cursor-pointer'
-                  : 'bg-white/[0.02] text-zinc-600 cursor-not-allowed'}"
+                  : 'bg-white/[0.02] text-zinc-400 cursor-not-allowed'}"
               >
-                <span>{tQueue.next_match ? `📢 Panggil Partai Berikutnya • Tatami ${tQueue.tatami_number}` : `Menunggu jadwal partai • Tatami ${tQueue.tatami_number}`}</span>
+                <span>{tQueue.next_match ? "Panggil partai berikutnya" : "Belum ada yang dipanggil"}</span>
               </button>
             </div>
           </div>
@@ -559,38 +493,38 @@
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Panggil Atlet / Pengumuman"
+        aria-label="Panggil atlet"
         class="bg-[#181a20] border border-[#2b2d31] rounded-2xl w-full max-w-md shadow-2xl overflow-hidden flex flex-col"
       >
         <!-- Header -->
         <div class="px-5 py-4 border-b border-[#2b2d31] flex items-center justify-between">
           <div class="flex items-center space-x-2">
-            <span class="text-xl">📢</span>
-            <h3 class="text-sm font-black text-white uppercase tracking-tight">Panggil Atlet / Pengumuman</h3>
+            <svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 11l18-5v12L3 13v-2zm8.6 5.8a3 3 0 11-5.8-1.6" /></svg>
+            <h3 class="text-lg font-black text-white">Panggil atlet</h3>
           </div>
           <button
             type="button"
             onclick={() => (isCallModalOpen = false)}
-            aria-label="Tutup modal panggilan"
-            class="w-7 h-7 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white flex items-center justify-center text-sm font-bold cursor-pointer"
+            aria-label="Tutup"
+            class="w-11 h-11 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white flex items-center justify-center text-sm font-bold cursor-pointer"
           >
-            ✕
+            <svg class="w-5 h-5 mx-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M6 18L18 6M6 6l12 12" /></svg>
           </button>
         </div>
 
         <!-- Form -->
-        <div class="p-5 space-y-4 text-xs">
+        <div class="p-5 space-y-4 text-sm">
           {#if modalError}
-            <div class="rounded-xl px-3 py-2 bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs font-semibold">
+            <div class="rounded-xl px-3 py-2 bg-rose-500/15 border border-rose-500/40 text-rose-200 text-[13px] leading-4 font-semibold">
               {modalError}
             </div>
           {/if}
           <div>
-            <label for="call-tatami" class="block font-bold text-zinc-300 mb-1">Target Tatami</label>
+            <label for="call-tatami" class="block font-bold text-zinc-300 mb-1">Ke tatami</label>
             <select
               id="call-tatami"
               bind:value={modalTatamiNumber}
-              class="w-full bg-[#111214] border border-[#2b2d31] rounded-xl px-3 py-2 text-zinc-200 focus:outline-none focus:border-red-500"
+              class="w-full bg-[#111214] border border-[#2b2d31] rounded-xl px-3 h-11 text-zinc-200 focus:outline-none focus:border-red-500"
             >
               {#each (overview?.tatamis || [{ tatami_number: 1 }, { tatami_number: 2 }, { tatami_number: 3 }, { tatami_number: 4 }]) as t}
                 <option value={t.tatami_number}>Tatami {t.tatami_number}</option>
@@ -599,33 +533,33 @@
           </div>
 
           <div>
-            <label for="call-athlete" class="block font-bold text-zinc-300 mb-1">Nama Atlet / Partai *</label>
+            <label for="call-athlete" class="block font-bold text-zinc-300 mb-1">Nama atlet atau nomor partai</label>
             <input
               id="call-athlete"
               type="text"
               bind:value={modalAthleteName}
-              placeholder="Contoh: Ahmad Fauzi / Partai #12"
-              class="w-full bg-[#111214] border border-[#2b2d31] rounded-xl px-3 py-2 text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-red-500 select-text"
+              placeholder="Contoh: Ahmad Fauzi"
+              class="w-full bg-[#111214] border border-[#2b2d31] rounded-xl px-3 h-11 text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-red-500 select-text"
             />
           </div>
 
           <div>
-            <label for="call-contingent" class="block font-bold text-zinc-300 mb-1">Kontingen / Daerah (Opsional)</label>
+            <label for="call-contingent" class="block font-bold text-zinc-300 mb-1">Kontingen (boleh kosong)</label>
             <input
               id="call-contingent"
               type="text"
               bind:value={modalContingent}
-              placeholder="Contoh: Kontingen Jawa Timur / INKANAS"
-              class="w-full bg-[#111214] border border-[#2b2d31] rounded-xl px-3 py-2 text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-red-500 select-text"
+              placeholder="Contoh: Jawa Timur"
+              class="w-full bg-[#111214] border border-[#2b2d31] rounded-xl px-3 h-11 text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-red-500 select-text"
             />
           </div>
 
           <div>
-            <label for="call-preset" class="block font-bold text-zinc-300 mb-1">Jenis Panggilan / Pesan</label>
+            <label for="call-preset" class="block font-bold text-zinc-300 mb-1">Pesan</label>
             <select
               id="call-preset"
               bind:value={modalCallType}
-              class="w-full bg-[#111214] border border-[#2b2d31] rounded-xl px-3 py-2 text-zinc-200 focus:outline-none focus:border-red-500"
+              class="w-full bg-[#111214] border border-[#2b2d31] rounded-xl px-3 h-11 text-zinc-200 focus:outline-none focus:border-red-500"
             >
               {#each CALL_TYPE_PRESETS as preset}
                 <option value={preset}>{preset}</option>
@@ -639,7 +573,7 @@
           <button
             type="button"
             onclick={() => (isCallModalOpen = false)}
-            class="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-bold transition"
+            class="px-4 h-11 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[13px] leading-4 font-bold transition"
           >
             Batal
           </button>
@@ -647,9 +581,9 @@
             type="button"
             onclick={handleSendUrgentCall}
             disabled={isSendingCall}
-            class="px-5 py-2 rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-xs font-bold transition shadow-md active:scale-95 flex items-center space-x-1"
+            class="px-5 h-11 rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-[13px] leading-4 font-bold transition shadow-md active:scale-95 flex items-center space-x-1"
           >
-            <span>{isSendingCall ? "Mengirim..." : "📢 Siarkan Panggilan"}</span>
+            <span>{isSendingCall ? "Memanggil…" : "Panggil"}</span>
           </button>
         </div>
       </div>

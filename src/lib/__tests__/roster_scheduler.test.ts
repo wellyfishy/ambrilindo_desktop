@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildSchedule, classTiming, DEFAULT_CONFIG, finishSpread, homeGenders, matchCountOf, partitionDays, REASON_ALONE, REASON_EMPTY, sanitizeClasses, validateSchedule,
+  buildSchedule, classTiming, compareClasses, DEFAULT_CONFIG, finishSpread, homeGenders, matchCountOf, partitionDays, REASON_ALONE, REASON_EMPTY, sanitizeClasses, validateSchedule,
   type DaySchedule, type EventScheduleConfig, type RawClassInput, type ScheduledClass,
 } from "$lib/roster_scheduler";
 import { classFromName } from "$lib/roster_adapter";
@@ -73,6 +73,21 @@ describe("QA invariants on the Ambrilindo demo event (4 tatamis, one day)", () =
   it("passes as a whole, and is the same whatever the order of the classes", () => {
     expect(result.qaReport.checks.filter((c) => !c.ok)).toEqual([]);
     expect(buildSchedule([...demo()].reverse(), config()).days).toEqual(result.days);
+  });
+});
+
+describe("the order of the classes", () => {
+  it("is the way organisers write it: young first, putra before putri, heavy to light, beregu last", () => {
+    const names = ["KATA PERORANGAN PUTRA", "KATA BEREGU PUTRA", "KUMITE +84 KG PUTRA", "KUMITE -84 KG PUTRA", "KUMITE -75 KG PUTRA", "KUMITE +68 KG PUTRI", "KUMITE -68 KG PUTRI", "KUMITE BEREGU PUTRA"];
+    const senior = names.map((n, i) => cls(10 + i, `SENIOR - ${n}`, 8));
+    const all = [cls(1, "FESTIVAL PEMULA - KATA PUTRI", 8), cls(2, "KADET - KATA PERORANGAN PUTRI", 8), ...senior.slice(0, 2), cls(3, "KADET - KUMITE -47 KG PUTRI", 8), ...senior.slice(2)];
+    expect([...all].reverse().sort(compareClasses).map((c) => c.name)).toEqual(all.map((c) => c.name));
+  });
+
+  it("holds on every tatami, however many days and tatamis", () => {
+    for (const [d, k] of [[1, 4], [2, 4], [3, 2], [2, 3]])
+      for (const day of buildSchedule(demo(), config(d, k)).days)
+        for (const t of day.tatamis) expect([...t.items].sort(compareClasses).map((c) => c.name)).toEqual(t.items.map((c) => c.name));
   });
 });
 

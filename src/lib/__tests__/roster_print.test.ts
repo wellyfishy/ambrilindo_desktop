@@ -3,10 +3,11 @@ import { describe, expect, it } from "vitest";
 import { computeColumnTimes, textCell } from "$lib/auto_schedule";
 import RosterSheet from "$lib/components/RosterSheet.svelte";
 import TatamiRosterSheet from "$lib/components/TatamiRosterSheet.svelte";
-import { applyTiming, festivalAssignments, makeRoster, notPlayed, prepareTimetable, readSchedule, type RosterRequest } from "$lib/roster_adapter";
+import { applyTiming, festivalAssignments, makeRoster, notPlayed, prepareTimetable, readSchedule, scheduleSlots, type RosterRequest } from "$lib/roster_adapter";
 import { DEFAULT_CONFIG, validateSchedule } from "$lib/roster_scheduler";
 import { defaultRosterSettings, mergeRosterSettings } from "$lib/roster_settings";
-import type { BaganItem, EnrichedTimetableDay, FestivalRosterData, TimetableEditorData } from "$lib/types";
+import { dayParts } from "$lib/roster_sheet";
+import type { BaganItem, EnrichedTimetableDay, FestivalRosterData, TatamiItem as Tatami, TimetableEditorData } from "$lib/types";
 import PaperFrame from "./PaperFrame.svelte";
 import { category, demoCategories, demoTatamis } from "./demo_event";
 
@@ -96,6 +97,17 @@ describe("Jadwal rows and the roster say the same", () => {
     const days = [{ ...emptyDay(0), rows: [{ id: 0, day_id: 1, order: 0, row_type: "slot" as const, time_label: "", label_text: "", conflicts: [], cells: [cell] }] }];
     expect(festivalAssignments(days, festival)).toEqual({ "71": [], "72": [1] });
     expect(festivalAssignments([], festival)).toBeNull();
+
+    // Merged after both were scheduled: one place stays. Only the second was scheduled: the merge takes it.
+    const placed = (...ids: number[]) => {
+      const d = [{ ...emptyDay(0), rows: ids.map((id, i) => ({ ...days[0].rows[0], order: i, cells: [{ ...textCell(72, 2, ""), nomor_tanding_id: id }] })) }];
+      prepareTimetable({ ...data, days: d }, [], festival, defaultRosterSettings());
+      return d[0].rows.map((r) => r.cells[0].nomor_tanding_id);
+    };
+    expect(placed(2, 3, 1)).toEqual([null, 3, 1]);
+    expect(placed(2, 3)).toEqual([1, 3]);
+    const at = [{ ...emptyDay(0), rows: days[0].rows.map((r) => ({ ...r, cells: [{ ...cell, est_duration_minutes: 10 }] })) }];
+    expect([...scheduleSlots(at, [{ id: 72 }] as Tatami[], 8 * 60)]).toEqual([[1, { tatami_id: 72, day: "Hari 1", time: "08:00" }]]);
   });
 
   it("settings that make no sense fall back", () => {
@@ -111,36 +123,56 @@ describe("sheets", () => {
   const master = render(PaperFrame, { props: { sheet: RosterSheet, props: { ...base, notPlayed: notPlayed(req.categories) } } }).body;
   const perTatami = render(PaperFrame, { props: { sheet: TatamiRosterSheet, props: base } }).body;
 
-  it("8. no rowspan; every tatami has tables of its own", () => {
+  it("8. no rowspan; the days share one sheet, the tatami roster has a table per tatami", () => {
     for (const html of [master, perTatami]) {
       expect(html).not.toMatch(/rowspan/i);
       expect(validateSchedule(schedules, DEFAULT_CONFIG, html).ok).toBe(true);
     }
-    expect(master.match(/<table/g)).toHaveLength(8);
     expect(perTatami.match(/<table/g)).toHaveLength(4);
+    const days = makeRoster(request({ days: [emptyDay(0), emptyDay(1), emptyDay(2)], dayIndexes: [0, 1, 2] })).schedules;
+    const html = render(PaperFrame, { props: { sheet: RosterSheet, props: { ...base, days, notPlayed: [] } } }).body;
+    const filled = days.filter((d) => d.tatamis.some((t) => t.items.length));
+    expect(filled.length).toBeGreaterThan(1);
+    expect(html.match(/class="paper"/g)).toHaveLength(1);
+    expect(html.match(/<table/g)).toHaveLength(filled.length);
+  });
+
+  /** The columns as they are on paper: "#1 NAME (8)" from the top. */
+  const columns = (html: string) => {
+    const rows = [...html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)].map((m) => [...m[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((x) => text(x[1]))).filter((r) => r.length === demoTatamis.length);
+    return demoTatamis.map((_, k) => rows.map((r) => r[k]).filter((x) => x !== "-"));
+  };
+
+  it("every open class is there once, in its order, under its tatami; the festival is one row", () => {
+    const parts = dayParts(schedules[0], true);
+    const items = (k: number) => parts.flatMap((p) => p.rows.map((r) => r[k])).filter((c) => c !== null);
+    expect(columns(master)).toEqual(demoTatamis.map((_, k) => items(k).map((c) => `#${c.no} ${c.name} (${c.count})`.replace(/\u00a0/g, " "))));
+    schedules[0].tatamis.forEach((t, k) => {
+      expect(items(k).filter((c) => !c.festival)).toHaveLength(t.items.filter((c) => c.category === "OPEN").length);
+      expect(items(k).filter((c) => c.festival).map((c) => c.name)).toEqual(t.items.some((c) => c.category === "FESTIVAL") ? ["FESTIVAL"] : []);
+      expect(items(k).map((c) => c.no)).toEqual(items(k).map((_, i) => i + 1));
+    });
   });
 
   it("7. the totals on paper are the sum of the rows on paper", () => {
-    const columns = master.split(/<section/).slice(1);
-    for (const t of schedules[0].tatamis) {
-      const mine = columns.filter((c) => text(c).includes(`TATAMI ${t.tatamiNumber} `));
-      const rows = mine.flatMap((c) => [...c.matchAll(/<tr class="(?:fes|kata|kum)[\s\S]*?<\/tr>/g)].map((m) => [...m[0].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((x) => text(x[1]))));
-      const head = text(mine[0]).match(/(\d+) Partai • (?:(\d+) Psrt)?(?: \+ )?(?:(\d+) Tim)?/)!;
-      const sum = (list: string[]) => list.reduce((n, x) => n + parseInt(x, 10), 0);
-      expect(+head[1]).toBe(sum(rows.map((r) => r[4])));
-      expect(+(head[2] ?? 0)).toBe(sum(rows.filter((r) => !r[3].includes("Tim")).map((r) => r[3])));
-      expect(+(head[3] ?? 0)).toBe(sum(rows.filter((r) => r[3].includes("Tim")).map((r) => r[3])));
-      expect(rows.map((r) => r[0])).toEqual(t.items.map((c) => `#${c.sequenceNo}`));
-      expect(rows.map((r) => r[1])).toEqual(t.items.map((c) => c.startTime));
-    }
+    const heads = [...master.matchAll(/<th[^>]*>([\s\S]*?)<\/th>/g)].map((m) => text(m[1]));
+    columns(master).forEach((rows, k) => {
+      const head = heads[k].match(/^TATAMI (\d+) \((\d+) partai(?: • (\d+) atlet)?(?: • (\d+) tim)?\)$/)!;
+      const sum = (list: string[]) => list.reduce((n, x) => n + +x.match(/\((\d+)\)$/)![1], 0);
+      expect(+head[1]).toBe(schedules[0].tatamis[k].tatamiNumber);
+      expect(+head[2]).toBe(schedules[0].tatamis[k].items.reduce((n, c) => n + c.matchCount, 0));
+      expect(+(head[3] ?? 0)).toBe(sum(rows.filter((x) => !x.includes("BEREGU"))));
+      expect(+(head[4] ?? 0)).toBe(sum(rows.filter((x) => x.includes("BEREGU"))));
+    });
   });
 
-  it("shows start, column titles, break, warning and what is not played", () => {
+  it("is short: start, break, one warning, and who has no opponent", () => {
     const t = text(master);
-    for (const part of ["HARI 1", "MULAI 08:00 WITA", "No Jam Kelas Pertandingan Psrt Prt", "ISHOMA • 12:00 – 13:00 WITA", "30 menit sebelum Estimasi Jam", "TIDAK DITANDINGKAN / PERLU MERGE", "Selesai Pagi ±"])
-      expect(t).toContain(part);
-    expect(t).toContain("OPEN: Kadet Kata Perorangan Putri (0), Senior Kata Perorangan Putra (1)");
-    expect(t).toMatch(/FESTIVAL: .*Usia Dini Kumite -45 Kg Putra \(1\)/);
+    for (const part of ["ROSTER PERTANDINGAN", "Hari 1 Mulai 08:00 WITA", "ISHOMA • 12:00 – 13:00", "30 menit sebelum partai dimulai"]) expect(t).toContain(part);
+    expect(t).toMatch(/Tidak ditandingkan: Senior Kata Perorangan Putra, .*Festival Usia Dini Kumite -45 Kg Putra/);
+    // nobody entered
+    expect(t).not.toMatch(/[:,] Kadet Kata Perorangan Putri/);
+    for (const gone of ["Legenda", "Psrt", "Selesai Pagi", "MERGE"]) expect(t).not.toContain(gone);
     expect(t).not.toContain("DRAF");
     expect(text(perTatami)).toContain("No Est. Jam Durasi Kelas Pertandingan Psrt/Tim Prt Panggil Mulai Selesai");
     expect(text(perTatami)).toContain("FESTIVAL KATA");

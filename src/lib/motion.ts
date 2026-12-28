@@ -67,13 +67,14 @@ export function growIn(node: Element, params: { off?: boolean } = {}): Transitio
   if (opener && rectOf(opener)) {
     openers.set(node, opener);
     opener.style.visibility = "hidden";
+    // Not in growOut: Svelte does not call that again when the dialog was reopened while closing.
+    node.addEventListener("outrostart", () => (opener.style.visibility = ""), { once: true });
   }
   return config;
 }
 
 export function growOut(node: Element, params: { off?: boolean } = {}): TransitionConfig {
   const opener = openers.get(node);
-  if (opener) opener.style.visibility = "";
   if (params.off || isCalm()) return { duration: 0 };
   return between(node, opener, 260);
 }
@@ -195,12 +196,15 @@ export function popOut(_node: Element): TransitionConfig {
 
 type KeptCards = Map<string, { el: HTMLElement; box: DOMRect }>;
 
-const cardsIn = (root: Element) => root.querySelectorAll<HTMLElement>("[data-card]");
+const cardsIn = (root: Element, kind = "") => root.querySelectorAll<HTMLElement>(kind ? `[data-card^="${kind}"]` : "[data-card]");
 
-/** Where the cards are, before a change. Every card has a `data-card` that stays the same when it moves. */
-export function keepCards(root: Element): KeptCards {
+/**
+ * Where the cards are, before a change. Every card has a `data-card` that stays the same when it
+ * moves. `kind`: only the cards whose `data-card` starts with this (for cards that hold cards).
+ */
+export function keepCards(root: Element, kind = ""): KeptCards {
   const kept: KeptCards = new Map();
-  if (!isCalm()) for (const el of cardsIn(root)) kept.set(el.dataset.card!, { el, box: el.getBoundingClientRect() });
+  if (!isCalm()) for (const el of cardsIn(root, kind)) kept.set(el.dataset.card!, { el, box: el.getBoundingClientRect() });
   return kept;
 }
 
@@ -208,11 +212,11 @@ export function keepCards(root: Element): KeptCards {
  * After the change: cards that moved travel to their new place, new ones come out of the card named
  * in `data-from` (or pop up), and one that is gone shrinks away. Nothing waits for it.
  */
-export function flyCards(root: Element, before: KeptCards, scroller: HTMLElement) {
+export function flyCards(root: Element, before: KeptCards, scroller: HTMLElement, kind = "") {
   if (isCalm()) return;
   const near = (d: number) => Math.max(-320, Math.min(320, d));
   const spring = "cubic-bezier(0.25, 1.3, 0.4, 1)";
-  const now = [...cardsIn(root)];
+  const now = [...cardsIn(root, kind)];
   const fresh = now.filter((el) => !before.has(el.dataset.card!));
   const inGrid = fresh.filter((el) => scroller.contains(el));
   if (inGrid.length === 1) inGrid[0].scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -384,4 +388,49 @@ export async function morphPage(change: () => void, onEnd: () => void = () => {}
   transition.ready.catch(() => {});
   transition.finished.catch(() => {}).then(onEnd);
   await transition.updateCallbackDone;
+}
+
+/**
+ * Cards that move between two boxes that scroll on their own, where `flyCards` would be cut off: a
+ * copy travels over everything while the real one is already in its place and can be used. Only the
+ * named ones, and only where both ends can be seen.
+ */
+export function carryCards(root: Element, before: KeptCards, ids: string[]) {
+  if (isCalm() || ids.length > 4) return;
+  const page = root.getBoundingClientRect();
+  const seen = (b: DOMRect) => b.top > page.top && b.bottom < page.bottom && b.left > page.left && b.right < page.right;
+  for (const el of cardsIn(root)) {
+    const old = ids.includes(el.dataset.card!) ? before.get(el.dataset.card!)?.box : undefined;
+    const box = el.getBoundingClientRect();
+    if (!old || !seen(old) || !seen(box) || Math.abs(old.left - box.left) + Math.abs(old.top - box.top) < 2) continue;
+    const copy = el.cloneNode(true) as HTMLElement;
+    copy.inert = true;
+    copy.removeAttribute("data-card");
+    copy.style.cssText = `position: fixed; left: ${box.left}px; top: ${box.top}px; width: ${box.width}px; height: ${box.height}px; margin: 0; z-index: 70; pointer-events: none; border-radius: 8px; background: #3f3f46; box-shadow: 0 10px 24px rgb(0 0 0 / 0.5)`;
+    document.body.append(copy);
+    copy.animate(
+      { translate: [`${old.left - box.left}px ${old.top - box.top}px`, "0px 0px"], scale: ["1", "1.06", "1"] },
+      { duration: 280, easing: "cubic-bezier(0.25, 1.15, 0.4, 1)", fill: "forwards" },
+    );
+    el.animate({ opacity: [0, 0] }, { duration: 260 });
+    // Not when the animation ends: a hidden window does not report that.
+    setTimeout(() => copy.remove(), 280);
+  }
+}
+
+/** Content that takes the place of other content, from the side of what was chosen (px). */
+export function arrive(_node: Element, { x = 0, y = 0 }: { x?: number; y?: number } = {}): TransitionConfig {
+  if (isCalm()) return { duration: 0 };
+  return {
+    duration: 320,
+    easing: (t) => 1 + 2.2 * Math.pow(t - 1, 3) + 1.2 * Math.pow(t - 1, 2),
+    css: (t, u) => `opacity: ${Math.min(1, t * 1.6)}; translate: ${x * u}px ${y * u}px`,
+  };
+}
+
+/** Brings what was just made into view and lets its edge light up once. */
+export function spotlight(el: HTMLElement | null | undefined) {
+  if (!el) return;
+  el.scrollIntoView({ block: "center", behavior: isCalm() ? "auto" : "smooth" });
+  el.animate([{ outline: "2px solid rgb(251 191 36)", outlineOffset: "0px" }, { outline: "2px solid rgb(251 191 36)", outlineOffset: "0px", offset: 0.6 }, { outline: "2px solid rgb(251 191 36 / 0)", outlineOffset: "0px" }], { duration: 1800, easing: "ease-out" });
 }

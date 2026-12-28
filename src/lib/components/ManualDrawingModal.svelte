@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
+  import { flip } from "svelte/animate";
   import { invoke } from "$lib/api_client";
   import type {
     DrawingCategoryInfo,
@@ -9,6 +10,15 @@
     ManualPreviewMatch,
     ManualSlotInput,
   } from "$lib/types";
+  import { drawingBlocked } from "$lib/bagan_helpers";
+  import { drawingGroup, DRAWING_GROUP_LABEL, sortForDrawing } from "$lib/drawingOrder";
+  import { reason } from "$lib/eventData.svelte";
+  import { modal } from "$lib/modal";
+  import { bonesOut, carryCards, dealChildren, dim, growIn, growOut, isCalm, keepCards, pop } from "$lib/motion";
+  import Dialog, { FIELD } from "./Dialog.svelte";
+  import { PRIMARY, SECONDARY } from "./ListPage.svelte";
+  import Segmented from "./Segmented.svelte";
+  import Tick from "./Tick.svelte";
 
   interface Props {
     eventId: number;
@@ -57,11 +67,12 @@
   let isLoadingAthletes = $state(false);
   let isSaving = $state(false);
   let saveError = $state<string | null>(null);
+  let athletesFailed = $state(false);
   /** Pending "discard placement?" question: what to do if the operator says yes. */
   let confirmLeave = $state<null | "back" | "close">(null);
 
   let eligible = $derived(
-    categories
+    sortForDrawing(categories)
       .filter((c) => !c.nama_nomor_tanding.toLowerCase().includes("festival"))
       .filter((c) => c.nama_nomor_tanding.toLowerCase().includes(categorySearch.trim().toLowerCase()))
   );
@@ -86,8 +97,8 @@
     const a = ps[matchIndex * 2] != null ? byId.get(ps[matchIndex * 2]!) : undefined;
     const b = ps[matchIndex * 2 + 1] != null ? byId.get(ps[matchIndex * 2 + 1]!) : undefined;
     if (!a || !b) return null;
-    if (a.utusan_id != null && a.utusan_id === b.utusan_id) return `Satu kontingen: ${a.utusan_nama || "-"}`;
-    if (a.perguruan_id != null && a.perguruan_id === b.perguruan_id) return `Satu perguruan: ${a.perguruan_nama || "-"}`;
+    if (a.utusan_id != null && a.utusan_id === b.utusan_id) return `Sekontingen: ${a.utusan_nama || "-"}`;
+    if (a.perguruan_id != null && a.perguruan_id === b.perguruan_id) return `Seperguruan: ${a.perguruan_nama || "-"}`;
     return null;
   }
 
@@ -97,11 +108,11 @@
 
   // ---- Bracket geometry (fixed 16-slot tree: 8 → 4 → 2 → final) ----
   const ROUND_TITLES = ["16 besar", "Perempat final", "Semifinal", "Final"];
-  const SLOT_H = 34;
-  const CARD_H = 18 + SLOT_H * 2 + 2; // header + two slots + border
+  const SLOT_H = 38;
+  const CARD_H = 22 + SLOT_H * 2 + 2; // header + two slots + border
   const UNIT = CARD_H + 12;
-  const COL_W = 200;
-  const GAP_X = 40;
+  const COL_W = 216;
+  const GAP_X = 34;
   const TREE_W = 4 * COL_W + 3 * GAP_X;
   const TREE_H = R1_MATCHES * UNIT - 12;
   const MATCH_OFFSET = [0, 8, 12, 14];
@@ -173,19 +184,24 @@
   }
   let deadByPool = $derived(allSlots.map(deadBoutsOf));
   let deadBouts = $derived(deadByPool[activePool] ?? new Set<number>());
-  let anyDead = $derived(deadByPool.some((d) => d.size > 0));
   /** Problems per pool, for the footer: dead bouts, and (with pools) fewer than 2 athletes. */
   let poolSizes = $derived(allSlots.map((ps) => ps.filter((x) => x !== null).length));
   let poolProblems = $derived(
     allSlots.flatMap((_, p) => {
       const label = poolCount > 1 ? `Pool ${POOL_LETTERS[p]}: ` : "";
-      const out: string[] = [];
+      const out: { pool: number; bout?: number; text: string }[] = [];
       const dead = [...deadByPool[p]].sort((x, y) => x - y);
-      if (dead.length) out.push(`${label}partai ${dead.join(", ")} tanpa lawan`);
-      if (poolCount > 1 && placedCount === athletes.length && poolSizes[p] < 2) out.push(`${label}minimal 2 atlet`);
+      if (dead.length) out.push({ pool: p, bout: dead[0], text: `${label}partai ${dead.join(", ")} tanpa lawan, isi sisi yang kosong` });
+      if (poolCount > 1 && placedCount === athletes.length && poolSizes[p] < 2) out.push({ pool: p, text: `${label}isi minimal 2 atlet` });
       return out;
     })
   );
+  /** Brings the operator to the bout that keeps the bracket from being saved. */
+  async function showProblem(problem: { pool: number; bout?: number }) {
+    activePool = problem.pool;
+    await tick();
+    panel?.querySelector(`[data-bout="${problem.bout}"]`)?.scrollIntoView({ block: "center", inline: "nearest", behavior: isCalm() ? "auto" : "smooth" });
+  }
 
   /** How many athletes sit in round 1 under this bout. */
   function subtreeCount(r: number, j: number, ps: (number | null)[] = slots): number {
@@ -222,27 +238,20 @@
     return { label: "Kosong" };
   }
 
-  function categoryBlockedReason(c: DrawingCategoryInfo): string | null {
-    if (c.athlete_count === 0) return "Belum ada atlet";
-    if (c.athlete_count > MAX_TOTAL) return `Lebih dari ${MAX_TOTAL} atlet`;
-    if ((c.finished_matches || 0) > 0) return "Sudah ada hasil pertandingan";
-    return null;
-  }
-
   async function loadCategories() {
     isLoading = true;
     loadError = null;
     try {
       categories = await invoke<DrawingCategoryInfo[]>("get_drawing_eligible_categories", { eventId });
-    } catch (err: any) {
-      loadError = typeof err === "string" ? err : err?.message || "Gagal memuat nomor tanding.";
+    } catch (err) {
+      loadError = reason(err);
     } finally {
       isLoading = false;
     }
   }
 
   async function chooseCategory(c: DrawingCategoryInfo) {
-    if (categoryBlockedReason(c)) return;
+    if (drawingBlocked(c)) return;
     category = c;
     hasVr = c.is_kumite && c.has_vr;
     poolCount = defaultPools(c.athlete_count);
@@ -252,6 +261,7 @@
     selectedSlot = null;
     poolSearch = "";
     saveError = null;
+    athletesFailed = false;
     isLoadingAthletes = true;
     try {
       const loaded = await invoke<ManualDrawingAthlete[]>("get_manual_drawing_athletes", { categoryId: c.id });
@@ -262,15 +272,25 @@
       activePool = 0;
       allSlots = Array.from({ length: needed }, emptySlots);
       if (loaded.length > MAX_TOTAL) {
-        saveError = `Kategori ini punya ${loaded.length} atlet (maksimal ${MAX_TOTAL}).`;
+        saveError = `Nomor tanding ini punya ${loaded.length} atlet (maksimal ${MAX_TOTAL}).`;
       }
-    } catch (err: any) {
+    } catch (err) {
       if (category?.id !== c.id) return;
-      saveError = typeof err === "string" ? err : err?.message || "Gagal memuat atlet.";
+      saveError = reason(err);
+      athletesFailed = true;
       athletes = [];
     } finally {
       isLoadingAthletes = false;
     }
+  }
+
+  let panel = $state<HTMLElement | null>(null);
+  /** The athletes that change place are seen going there. */
+  async function move(ids: (number | null)[], change: () => void) {
+    const before = panel && keepCards(panel);
+    change();
+    await tick();
+    if (panel && before) carryCards(panel, before, ids.filter((id) => id !== null).map(String));
   }
 
   function pickAthlete(id: number) {
@@ -284,9 +304,11 @@
       // Put the picked unplaced athlete here; whoever was here returns to the unplaced list.
       const next = [...slots];
       next[i] = selectedAthleteId;
-      setActiveSlots(next);
-      selectedAthleteId = null;
-      selectedSlot = null;
+      void move([selectedAthleteId, current], () => {
+        setActiveSlots(next);
+        selectedAthleteId = null;
+        selectedSlot = null;
+      });
       return;
     }
 
@@ -300,14 +322,16 @@
       const srcIdx = selectedSlot.index;
       const srcVal = allSlots[srcPool]?.[srcIdx] ?? null;
       const dstVal = allSlots[activePool]?.[i] ?? null;
-      allSlots = allSlots.map((ps, p) => {
-        if (p !== srcPool && p !== activePool) return ps;
-        const copy = [...ps];
-        if (p === srcPool) copy[srcIdx] = dstVal;
-        if (p === activePool) copy[i] = srcVal;
-        return copy;
+      void move([srcVal, dstVal], () => {
+        allSlots = allSlots.map((ps, p) => {
+          if (p !== srcPool && p !== activePool) return ps;
+          const copy = [...ps];
+          if (p === srcPool) copy[srcIdx] = dstVal;
+          if (p === activePool) copy[i] = srcVal;
+          return copy;
+        });
+        selectedSlot = null;
       });
-      selectedSlot = null;
       return;
     }
 
@@ -323,7 +347,7 @@
     }
     const next = [...slots];
     next[i] = null;
-    setActiveSlots(next);
+    void move([slots[i]], () => setActiveSlots(next));
   }
 
   function setActiveSlots(next: (number | null)[]) {
@@ -375,154 +399,151 @@
         poolCount,
       });
       onSuccess(summary, category);
-    } catch (err: any) {
-      saveError = typeof err === "string" ? err : err?.message || "Gagal menyimpan bagan.";
+    } catch (err) {
+      saveError = reason(err);
     } finally {
       isSaving = false;
     }
   }
 
-  function onKeydown(e: KeyboardEvent) {
-    if (e.key !== "Escape") return;
-    if (confirmLeave) confirmLeave = null;
-    else if (selectedSlot !== null) selectedSlot = null;
+  /** Esc first drops what is in the hand. */
+  function onEscape() {
+    if (selectedSlot !== null) selectedSlot = null;
     else if (selectedAthleteId !== null) selectedAthleteId = null;
     else requestClose();
   }
 
+  const nameOf = (id: number | null | undefined) => (id != null && byId.get(id)?.nama_atlet) || "atlet ini";
+  const capital = (s: string) => s.charAt(0) + s.slice(1).toLowerCase();
+
   onMount(loadCategories);
 </script>
 
-<svelte:window onkeydown={onKeydown} />
+{#snippet seed(size: string)}
+  <svg class="{size} shrink-0 text-amber-300" viewBox="0 0 24 24" fill="currentColor" role="img" aria-label="Unggulan"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" /></svg>
+{/snippet}
 
-<div class="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs font-sans select-none">
+{#snippet lens()}
+  <svg class="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z" /></svg>
+{/snippet}
+
+<div in:dim|global out:dim|global class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs select-none">
   <div
-    class="bg-[#181a20] border border-white/10 rounded-2xl shadow-2xl w-full max-w-[1320px] h-[88vh] flex flex-col overflow-hidden"
+    bind:this={panel}
+    use:modal={{ onescape: onEscape }}
+    in:growIn|global
+    out:growOut|global
+    class="grows w-full {category ? 'max-w-[1360px]' : 'max-w-4xl'} h-full max-h-[940px] bg-[#181a20] border border-white/[0.12] rounded-2xl shadow-2xl flex flex-col overflow-hidden text-zinc-200"
     role="dialog"
     aria-modal="true"
-    aria-labelledby="manual-drawing-title"
+    aria-label="Drawing manual"
+    aria-busy={isSaving}
   >
-    <!-- Header -->
-    <div class="px-6 py-4 border-b border-white/[0.08] flex items-center justify-between gap-4 shrink-0">
-      <div class="flex items-center gap-3 min-w-0">
-        {#if category}
-          <button
-            type="button"
-            onclick={backToCategories}
-            class="p-1.5 text-zinc-400 hover:text-white rounded-lg hover:bg-white/[0.08] transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-            aria-label="Kembali ke daftar nomor tanding"
-          >
-            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7" /></svg>
-          </button>
-        {/if}
-        <h2 id="manual-drawing-title" class="text-lg font-black text-white tracking-tight shrink-0">Drawing manual</h2>
-        {#if category}
-          <span class="text-sm text-zinc-400 truncate" title={category.nama_nomor_tanding}>{category.nama_nomor_tanding}</span>
-        {/if}
-      </div>
-      <button
-        type="button"
-        onclick={requestClose}
-        class="p-1.5 text-zinc-400 hover:text-white rounded-lg hover:bg-white/[0.08] transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-        aria-label="Tutup"
-      >
+    <div class="{category ? 'pl-3' : 'pl-6'} pr-4 py-3 border-b border-white/[0.08] flex items-center gap-3 shrink-0">
+      {#if category}
+        <button type="button" onclick={backToCategories} disabled={isSaving} class="{SECONDARY} !border-transparent !bg-transparent hover:!bg-white/[0.08]">
+          <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7" /></svg>
+          Nomor lain
+        </button>
+      {/if}
+      {#key category?.id}
+        <h3 in:pop class="flex-1 min-w-0 text-lg font-black text-white tracking-tight truncate origin-left" title={category?.nama_nomor_tanding}>{category ? category.nama_nomor_tanding : "Drawing manual"}</h3>
+      {/key}
+      <button type="button" onclick={requestClose} disabled={isSaving} aria-label="Tutup" class="w-10 h-10 rounded-xl text-zinc-400 hover:text-white hover:bg-white/[0.08] flex items-center justify-center transition-colors cursor-pointer shrink-0 disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40">
         <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
       </button>
     </div>
 
     {#if !category}
       <!-- Step 1: choose a category -->
-      <div class="px-6 pt-4 shrink-0">
-        <div class="relative w-72">
-          <svg class="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z" /></svg>
-          <input
-            type="text"
-            bind:value={categorySearch}
-            use:focusOnMount
-            placeholder="Cari nomor tanding"
-            aria-label="Cari nomor tanding"
-            class="w-full bg-[#111215] text-xs text-white pl-8 pr-3 py-2 rounded-xl border border-white/[0.1] focus:border-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-          />
+      <div class="px-6 pt-5 pb-3 shrink-0">
+        <div class="relative">
+          {@render lens()}
+          <input data-first type="text" bind:value={categorySearch} use:focusOnMount placeholder="Cari nomor tanding" aria-label="Cari nomor tanding" class="{FIELD} pl-10" />
         </div>
       </div>
-      <div class="flex-1 overflow-y-auto min-h-0 px-6 py-4">
+      <div class="relative flex-1 overflow-y-auto min-h-0 px-6 pb-5">
         {#if isLoading}
-          <p class="text-sm text-zinc-400">Memuat nomor tanding…</p>
+          <div out:bonesOut class="bones absolute inset-x-6 top-0 space-y-1.5" aria-hidden="true">
+            {#each Array.from({ length: 9 }) as _, i (i)}<div class="bone h-12" style="opacity: {1 - i * 0.09}"></div>{/each}
+          </div>
+          <p class="sr-only" role="status">Memuat nomor tanding</p>
         {:else if loadError}
-          <p class="text-sm text-red-400" role="alert">{loadError}</p>
+          <div class="h-full flex flex-col items-center justify-center gap-4">
+            <p class="text-sm text-rose-200 select-text" role="alert">{loadError}</p>
+            <button type="button" onclick={loadCategories} class={PRIMARY}>Coba lagi</button>
+          </div>
         {:else if eligible.length === 0}
-          <p class="text-sm text-zinc-400">Tidak ada nomor tanding prestasi.</p>
+          <p class="h-full flex items-center justify-center text-base font-semibold text-zinc-300">{categorySearch.trim() ? `Tidak ada "${categorySearch.trim()}"` : "Belum ada nomor tanding prestasi"}</p>
         {:else}
-          <ul class="divide-y divide-white/[0.06] rounded-xl border border-white/[0.08] overflow-hidden">
-            {#each eligible as c (c.id)}
-              {@const blocked = categoryBlockedReason(c)}
-              <li>
-                <button
-                  type="button"
-                  disabled={!!blocked}
-                  onclick={() => chooseCategory(c)}
-                  class="w-full flex items-center justify-between gap-4 px-4 py-3 text-left transition {blocked ? 'opacity-50 cursor-not-allowed' : 'hover:bg-white/[0.03] cursor-pointer'} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/40"
-                >
-                  <span class="min-w-0">
-                    <span class="block text-sm font-semibold text-white truncate">{c.nama_nomor_tanding}</span>
-                    {#if blocked}
-                      <span class="block text-xs text-zinc-400 mt-0.5">{blocked}</span>
-                    {:else if c.bagan_count > 0}
-                      <span class="flex items-center gap-1 text-xs text-amber-300 mt-0.5">
-                        <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m0 3.75h.008M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" /></svg>
-                        Bagan lama akan diganti
-                      </span>
-                    {/if}
-                  </span>
-                  <span class="text-xs text-zinc-400 tabular-nums shrink-0">{c.athlete_count} atlet</span>
-                </button>
-              </li>
+          <div class="space-y-1.5" use:dealChildren={0}>
+            {#each eligible as c, i (c.id)}
+              {@const blocked = drawingBlocked(c)}
+              {#if i === 0 || drawingGroup(eligible[i - 1]) !== drawingGroup(c)}
+                <h4 class="text-[13px] font-semibold text-zinc-400 {i > 0 ? 'pt-3' : ''} pb-0.5">{capital(DRAWING_GROUP_LABEL[drawingGroup(c)])}</h4>
+              {/if}
+              <button
+                type="button"
+                disabled={!!blocked}
+                onclick={() => chooseCategory(c)}
+                class="w-full min-h-12 px-3.5 py-2 rounded-xl border border-white/[0.07] bg-[#111215] flex items-center gap-3 text-left text-sm transition-colors enabled:hover:border-white/30 enabled:cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+              >
+                <span class="flex-1 min-w-0 truncate font-semibold {blocked ? 'text-zinc-400' : 'text-white'}" title={c.nama_nomor_tanding}>{c.nama_nomor_tanding}</span>
+                {#if blocked}
+                  <span class="shrink-0 text-zinc-400">{blocked}</span>
+                {:else if c.bagan_count > 0}
+                  <span class="shrink-0 text-zinc-400">Sudah drawing</span>
+                {/if}
+                {#if c.athlete_count > 0}<span class="shrink-0 w-[4.5rem] text-right text-zinc-300 tabular-nums">{c.athlete_count} {c.is_beregu ? "tim" : "atlet"}</span>{/if}
+                {#if !blocked}
+                  <svg class="w-4 h-4 text-zinc-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" /></svg>
+                {/if}
+              </button>
             {/each}
-          </ul>
+          </div>
         {/if}
       </div>
     {:else}
+      {@const team = category.is_beregu ? "tim" : "atlet"}
       <!-- Step 2: place athletes -->
-      <div class="flex-1 min-h-0 flex">
-        <!-- Pool -->
+      <div class="flex-1 min-h-0 flex" in:pop>
         <div class="w-64 shrink-0 border-r border-white/[0.08] flex flex-col min-h-0">
-          <div class="px-4 pt-4 pb-2 shrink-0">
-            <div class="flex items-baseline justify-between mb-2">
-              <span class="text-xs font-semibold text-zinc-300">Belum ditempatkan</span>
-              <span class="text-xs text-zinc-400 tabular-nums">{athletes.length - placedCount}</span>
+          <div class="px-3 pt-4 pb-2 shrink-0">
+            <div class="flex items-baseline justify-between px-1 pb-2.5 text-sm font-semibold">
+              <span class="text-white">Belum ditempatkan</span>
+              {#key athletes.length - placedCount}<span in:pop class="text-base text-white font-black tabular-nums">{athletes.length - placedCount}</span>{/key}
             </div>
-            <input
-              type="text"
-              bind:value={poolSearch}
-              use:focusOnMount
-              placeholder="Cari atlet, kontingen"
-              aria-label="Cari atlet"
-              class="w-full bg-[#111215] text-xs text-white px-3 py-2 rounded-xl border border-white/[0.1] focus:border-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-            />
+            <div class="relative">
+              {@render lens()}
+              <input type="text" bind:value={poolSearch} use:focusOnMount placeholder="Cari {team}, kontingen" aria-label="Cari {team}" class="{FIELD} pl-10" />
+            </div>
           </div>
-          <div class="flex-1 overflow-y-auto min-h-0 px-2 pb-3">
+          <div class="relative flex-1 overflow-y-auto min-h-0 px-2 pb-3">
             {#if isLoadingAthletes}
-              <p class="px-2 text-sm text-zinc-400">Memuat atlet…</p>
-            {:else if unplaced.length === 0}
-              <p class="px-2 py-2 text-xs text-zinc-400">{placedCount === athletes.length ? "Semua atlet sudah ditempatkan." : "Tidak ada yang cocok."}</p>
+              <div out:bonesOut class="bones absolute inset-x-2 top-0 space-y-1.5" aria-hidden="true">
+                {#each Array.from({ length: 9 }) as _, i (i)}<div class="bone h-12" style="opacity: {1 - i * 0.09}"></div>{/each}
+              </div>
+              <p class="sr-only" role="status">Memuat {team}</p>
+            {:else if unplaced.length === 0 && !athletesFailed}
+              <p in:pop class="px-3 py-3 text-sm font-semibold {allPlaced ? 'text-emerald-300' : 'text-zinc-300'}">{allPlaced ? "Semua sudah ditempatkan" : "Tidak ada yang cocok"}</p>
             {:else}
               {#each unplaced as a (a.id)}
-                <button
-                  type="button"
-                  onclick={() => pickAthlete(a.id)}
-                  aria-pressed={selectedAthleteId === a.id}
-                  class="w-full text-left px-2.5 py-2 rounded-lg transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 {selectedAthleteId === a.id ? 'bg-white text-black' : 'hover:bg-white/[0.05]'}"
-                >
-                  <span class="flex items-center gap-1.5 text-sm font-semibold {selectedAthleteId === a.id ? 'text-black' : 'text-white'}">
-                    {#if a.is_priority}
-                      <svg class="w-3.5 h-3.5 shrink-0 {selectedAthleteId === a.id ? 'text-amber-600' : 'text-amber-300'}" viewBox="0 0 24 24" fill="currentColor" role="img" aria-label="Seed"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" /></svg>
-                    {/if}
-                    <span class="truncate">{a.nama_atlet || `Atlet #${a.id}`}</span>
-                  </span>
-                  <span class="block text-xs truncate {selectedAthleteId === a.id ? 'text-zinc-700' : 'text-zinc-400'}">
-                    {a.utusan_nama || "-"}{a.perguruan_nama ? ` · ${a.perguruan_nama}` : ""}
-                  </span>
-                </button>
+                {@const on = selectedAthleteId === a.id}
+                <div animate:flip={{ duration: isCalm() ? 0 : 180 }}>
+                  <button
+                    type="button"
+                    data-card={a.id}
+                    onclick={() => pickAthlete(a.id)}
+                    aria-pressed={on}
+                    class="w-full text-left px-3 py-2 rounded-lg transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 {on ? 'bg-white text-black' : 'hover:bg-white/[0.07] text-white'}"
+                  >
+                    <span class="flex items-center gap-1.5 text-sm font-semibold">
+                      {#if a.is_priority}{@render seed("w-3.5 h-3.5")}{/if}
+                      <span class="truncate">{a.nama_atlet || `Atlet #${a.id}`}</span>
+                    </span>
+                    <span class="block text-[13px] truncate {on ? 'text-zinc-700' : 'text-zinc-400'}">{a.utusan_nama || "-"}{a.perguruan_nama ? `, ${a.perguruan_nama}` : ""}</span>
+                  </button>
+                </div>
               {/each}
             {/if}
           </div>
@@ -530,251 +551,154 @@
 
         <!-- Bracket: round 1 is placed by the operator; later rounds are the live preview -->
         <div class="flex-1 min-w-0 flex flex-col min-h-0">
-          <div class="flex items-center justify-between gap-3 px-5 pt-4 pb-3 shrink-0">
-            <span class="text-xs text-zinc-400" aria-live="polite">
-              {#if selectedSlot !== null}
-                <span class="text-amber-300 font-semibold">Mode tukar:</span> klik slot lain (bisa pindah Pool) untuk menukar/memindah posisi.
-              {:else if selectedAthleteId !== null}
-                Klik slot di babak 16 besar untuk menempatkan atlet.
-              {:else}
-                Pilih atlet di kiri lalu klik slot, atau klik slot terisi untuk menukar posisi. Slot kosong = BYE.
-              {/if}
-            </span>
-            <div class="flex items-center gap-2 shrink-0">
-              <!-- 2 or 4 pools: the save also creates the Final bagan (pool winners meet there) -->
-              <div class="inline-flex items-center h-8 rounded-lg border border-white/[0.1] overflow-hidden text-xs" role="radiogroup" aria-label="Jumlah pool">
-                <span class="px-2 text-zinc-400">Pool</span>
-                {#each POOL_CHOICES as n (n)}
-                  {@const blocked = poolChoiceBlocked(n)}
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={poolCount === n}
-                    disabled={!!blocked}
-                    title={blocked ?? undefined}
-                    onclick={() => setPoolCount(n)}
-                    class="h-full px-2.5 font-semibold tabular-nums transition cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/40 {poolCount === n ? 'bg-white text-black' : 'text-zinc-300 hover:bg-white/[0.06]'}"
-                  >
-                    {n}
-                  </button>
-                {/each}
-              </div>
-              {#if category.is_kumite}
-                <label class="inline-flex items-center gap-1.5 h-8 px-2 rounded-lg text-xs text-zinc-300 cursor-pointer hover:bg-white/[0.05] focus-within:ring-2 focus-within:ring-white/40">
-                  <input type="checkbox" bind:checked={hasVr} class="accent-white" />
-                  VR
-                </label>
-              {/if}
-              <button
-                type="button"
-                onclick={clearAll}
-                disabled={placedCount === 0}
-                class="h-8 px-3 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl transition hover:bg-white/[0.08] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-              >
-                Kosongkan semua
-              </button>
-            </div>
+          <div class="flex flex-wrap items-center gap-2 px-5 pt-4 pb-3 shrink-0">
+            {#if poolCount > 1}
+              <Segmented label="Pool yang tampil" value={activePool} onpick={(p) => (activePool = p)} options={allSlots.map((_, p) => ({ value: p, label: `Pool ${POOL_LETTERS[p]}`, count: poolSizes[p], problem: deadByPool[p].size > 0 ? "Ada partai tanpa lawan" : undefined }))} />
+            {/if}
+            <span class="flex-1"></span>
+            <span class="text-sm font-semibold text-zinc-300">Jumlah pool</span>
+            <!-- 2 or 4 pools: the save also creates the Final bagan (pool winners meet there) -->
+            <Segmented label="Jumlah pool" value={poolCount} onpick={setPoolCount} options={POOL_CHOICES.map((n) => ({ value: n, label: String(n), off: poolChoiceBlocked(n) ?? undefined }))} />
+            {#if category.is_kumite}
+              <button type="button" role="checkbox" aria-checked={hasVr} onclick={() => (hasVr = !hasVr)} class="{SECONDARY} !gap-2.5"><Tick on={hasVr} />Video review</button>
+            {/if}
+            <button type="button" onclick={clearAll} disabled={placedCount === 0} class={SECONDARY}>Kosongkan</button>
           </div>
 
-          {#if poolCount > 1}
-            <div class="flex items-center gap-2 px-5 pb-3 shrink-0" role="tablist" aria-label="Pool">
-              {#each allSlots as _, p (p)}
-                {@const issue = deadByPool[p].size > 0}
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activePool === p}
-                  onclick={() => (activePool = p)}
-                  class="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg text-xs font-semibold border transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 {activePool === p ? 'bg-white text-black border-white' : 'bg-white/[0.04] text-zinc-200 border-white/[0.1] hover:bg-white/[0.08]'}"
-                >
-                  Pool {POOL_LETTERS[p]}
-                  <span class="tabular-nums {activePool === p ? 'text-zinc-600' : 'text-zinc-400'}">{poolSizes[p]}</span>
-                  {#if issue}
-                    <span class="w-1.5 h-1.5 rounded-full bg-red-400" role="img" aria-label="Ada partai tanpa lawan"></span>
-                  {/if}
-                </button>
-              {/each}
-              <span class="text-xs text-zinc-400 ml-1">+ bagan Final</span>
-            </div>
-          {/if}
+          <p class="px-5 pb-3 text-sm font-semibold shrink-0 {selectedSlot !== null || selectedAthleteId !== null ? 'text-amber-300' : 'text-zinc-300'}" aria-live="polite">
+            {#if selectedSlot !== null}
+              Klik tempat baru untuk {nameOf(allSlots[selectedSlot.pool]?.[selectedSlot.index])}{poolCount > 1 ? ", boleh di pool lain" : ""}
+            {:else if selectedAthleteId !== null}
+              Klik tempat untuk {nameOf(selectedAthleteId)}
+            {:else if allPlaced}
+              Klik {team} di bagan untuk menukar tempatnya
+            {:else}
+              Klik {team} di kiri, lalu klik tempatnya di bagan
+            {/if}
+          </p>
 
           <div class="flex-1 min-h-0 overflow-auto px-5 pb-5">
-            <!-- Round titles -->
-            <div class="relative mb-2" style="width: {TREE_W}px; height: 16px;">
-              {#each ROUND_TITLES as title, r (r)}
-                <span class="absolute text-[11px] font-semibold text-zinc-400" style="left: {colX(r)}px;">{title}</span>
-              {/each}
-            </div>
-
-            <div class="relative" style="width: {TREE_W}px; height: {TREE_H}px;">
-              <!-- Connector lines (decorative; every card is named by its partai number) -->
-              <svg class="absolute inset-0 pointer-events-none" width={TREE_W} height={TREE_H} aria-hidden="true">
-                {#each connectorPaths as d, k (k)}
-                  <path {d} fill="none" stroke="#71717a" stroke-width="1.5" />
-                {/each}
-              </svg>
-
-              <!-- Round 1: the operator's slots -->
-              {#each Array.from({ length: R1_MATCHES }, (_, m) => m) as m (m)}
-                {@const collision = collisionOf(m)}
-                <div
-                  class="absolute rounded-lg border bg-[#111215] overflow-hidden {collision ? 'border-amber-400/70' : 'border-white/[0.14]'}"
-                  style="left: {colX(0)}px; top: {cardTop(0, m)}px; width: {COL_W}px; height: {CARD_H}px;"
-                  role="group"
-                  aria-label="Partai {m + 1}"
-                >
-                  <div class="flex items-center justify-between gap-2 h-[18px] px-2 border-b border-white/[0.08]">
-                    <span class="text-[11px] font-mono font-semibold text-zinc-400">Partai {m + 1}</span>
-                    {#if collision}
-                      <span class="flex items-center gap-1 min-w-0 text-[11px] text-amber-300" title={collision}>
-                        <svg class="w-3 h-3 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m0 3.75h.008M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" /></svg>
-                        <span class="truncate">{collision.startsWith("Satu kontingen") ? "Satu kontingen" : "Satu perguruan"}</span>
-                      </span>
-                    {/if}
-                  </div>
-                  {#each [m * 2, m * 2 + 1] as i (i)}
-                    {@const a = slots[i] != null ? byId.get(slots[i]!) : undefined}
-                    {@const isSlotPicked = selectedSlot?.pool === activePool && selectedSlot?.index === i}
-                    {@const canTarget = selectedAthleteId !== null || selectedSlot !== null}
-                    <div
-                      class="w-full flex items-center {i % 2 === 0 ? 'border-b border-white/[0.06]' : ''} {isSlotPicked ? 'bg-amber-500/20 ring-1 ring-inset ring-amber-400' : ''}"
-                      style="height: {SLOT_H}px;"
-                    >
-                      <button
-                        type="button"
-                        onclick={() => clickSlot(i)}
-                        disabled={!a && !canTarget}
-                        aria-label={a
-                          ? `Slot ${i + 1}: ${a.nama_atlet}. Klik untuk ${selectedAthleteId !== null ? "mengganti" : selectedSlot !== null ? "menukar posisi" : "memilih untuk ditukar"}`
-                          : `Slot ${i + 1} kosong`}
-                        class="flex-1 min-w-0 h-full flex items-center gap-2 pl-2 pr-1 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/50
-                          {a ? 'hover:bg-white/[0.06] cursor-pointer' : canTarget ? 'bg-white/[0.03] hover:bg-white/[0.08] cursor-pointer' : 'cursor-default'}"
-                      >
-                        <span class="w-4 text-right text-[11px] font-mono text-zinc-400 tabular-nums shrink-0">{i + 1}</span>
-                        {#if a}
-                          <span class="min-w-0 flex-1">
-                            <span class="flex items-center gap-1 text-xs font-semibold text-white leading-tight">
-                              {#if a.is_priority}
-                                <svg class="w-3 h-3 shrink-0 text-amber-300" viewBox="0 0 24 24" fill="currentColor" role="img" aria-label="Seed"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" /></svg>
-                              {/if}
-                              <span class="truncate">{a.nama_atlet || `Atlet #${a.id}`}</span>
-                            </span>
-                            <span class="block text-[11px] text-zinc-400 truncate leading-tight">{a.utusan_nama || "-"}</span>
-                          </span>
-                        {:else}
-                          <span class="text-[11px] {canTarget ? 'text-zinc-200' : 'text-zinc-400'}">{selectedSlot !== null ? "Pindah ke sini" : selectedAthleteId !== null ? "Taruh di sini" : "Kosong"}</span>
-                        {/if}
-                      </button>
-                      {#if a}
-                        <button
-                          type="button"
-                          onclick={() => removeFromSlot(i)}
-                          title="Kembalikan ke daftar belum ditempatkan"
-                          aria-label="Hapus {a.nama_atlet} dari slot {i + 1}"
-                          class="w-6 h-full flex items-center justify-center text-zinc-500 hover:text-rose-300 hover:bg-white/[0.06] transition shrink-0 cursor-pointer"
-                        >
-                          <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
-                          </svg>
-                        </button>
-                      {/if}
-                    </div>
+            {#key `${activePool}-${poolCount}`}
+              <div in:pop class="origin-top-left">
+                <div class="relative h-6" style="width: {TREE_W}px;">
+                  {#each ROUND_TITLES as title, r (r)}
+                    <span class="absolute text-[13px] font-semibold text-zinc-300" style="left: {colX(r)}px;">{r === 3 && poolCount > 1 ? `Juara pool ${POOL_LETTERS[activePool]}` : title}</span>
                   {/each}
                 </div>
-              {/each}
 
-              <!-- Rounds 2-4: preview (BYE winners already advanced) -->
-              {#each [1, 2, 3] as r (r)}
-                {#each Array.from({ length: R1_MATCHES >> r }, (_, j) => j) as j (j)}
-                  {@const dead = deadBouts.has(matchNumber(r, j))}
-                  <div
-                    class="absolute rounded-lg border bg-[#14161b] overflow-hidden {dead ? 'border-red-400/80' : r === 3 ? 'border-amber-400/50' : 'border-white/[0.1]'}"
-                    style="left: {colX(r)}px; top: {cardTop(r, j)}px; width: {COL_W}px; height: {CARD_H}px;"
-                    role="group"
-                    aria-label="Partai {matchNumber(r, j)}{dead ? ', tidak akan punya lawan' : ''}"
-                  >
-                    <div class="flex items-center justify-between gap-2 h-[18px] px-2 border-b border-white/[0.06]">
-                      <span class="text-[11px] font-mono font-semibold text-zinc-400">Partai {matchNumber(r, j)}</span>
-                      {#if dead}
-                        <span class="flex items-center gap-1 text-[11px] text-red-300">
-                          <svg class="w-3 h-3 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m0 3.75h.008M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
-                          Tanpa lawan
-                        </span>
-                      {/if}
+                <div class="relative" style="width: {TREE_W}px; height: {TREE_H}px;">
+                  <!-- Connector lines (decorative; every card is named by its partai number) -->
+                  <svg class="absolute inset-0 pointer-events-none" width={TREE_W} height={TREE_H} aria-hidden="true">
+                    {#each connectorPaths as d, k (k)}<path {d} fill="none" stroke="#71717a" stroke-width="1.5" />{/each}
+                  </svg>
+
+                  <!-- Round 1: the operator's slots -->
+                  {#each Array.from({ length: R1_MATCHES }, (_, m) => m) as m (m)}
+                    {@const collision = collisionOf(m)}
+                    <div class="absolute rounded-lg border bg-[#111215] overflow-hidden transition-colors {collision ? 'border-amber-400/70' : 'border-white/[0.16]'}" style="left: {colX(0)}px; top: {cardTop(0, m)}px; width: {COL_W}px; height: {CARD_H}px;" role="group" aria-label="Partai {m + 1}">
+                      <div class="flex items-center justify-between gap-2 h-[22px] px-2 border-b border-white/[0.08] text-xs font-semibold">
+                        <span class="text-zinc-400">Partai {m + 1}</span>
+                        {#if collision}<span in:pop class="text-amber-300 truncate" title={collision}>{collision.split(":")[0]}</span>{/if}
+                      </div>
+                      {#each [m * 2, m * 2 + 1] as i (i)}
+                        {@const a = slots[i] != null ? byId.get(slots[i]!) : undefined}
+                        {@const held = selectedSlot?.pool === activePool && selectedSlot?.index === i}
+                        {@const target = selectedAthleteId !== null || selectedSlot !== null}
+                        <div class="w-full flex items-center {i % 2 === 0 ? 'border-b border-white/[0.06]' : ''} {held ? 'bg-amber-400/20 ring-2 ring-inset ring-amber-400' : ''}" style="height: {SLOT_H}px;">
+                          <button
+                            type="button"
+                            onclick={() => clickSlot(i)}
+                            disabled={!a && !target}
+                            aria-label={a
+                              ? `Tempat ${i + 1}: ${a.nama_atlet}. Klik untuk ${selectedAthleteId !== null ? "mengganti" : selectedSlot !== null ? "bertukar tempat" : "memindahkan"}`
+                              : `Tempat ${i + 1} kosong`}
+                            class="flex-1 min-w-0 h-full flex items-center gap-2 pl-2 pr-1 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/60
+                              {a ? 'hover:bg-white/[0.07] cursor-pointer' : target ? 'bg-white/[0.07] hover:bg-white hover:text-black text-white cursor-pointer' : 'cursor-default text-zinc-400'}"
+                          >
+                            <span class="w-4 text-right text-xs tabular-nums shrink-0 {a ? 'text-zinc-400' : ''}">{i + 1}</span>
+                            {#if a}
+                              <span data-card={a.id} class="min-w-0 flex-1">
+                                <span class="flex items-center gap-1 text-[13px] font-semibold text-white leading-tight">
+                                  {#if a.is_priority}{@render seed("w-3 h-3")}{/if}
+                                  <span class="truncate">{a.nama_atlet || `Atlet #${a.id}`}</span>
+                                </span>
+                                <span class="block text-xs text-zinc-400 truncate leading-tight">{a.utusan_nama || "-"}</span>
+                              </span>
+                            {:else}
+                              <span class="text-[13px] font-semibold">{selectedSlot !== null ? "Pindah ke sini" : selectedAthleteId !== null ? "Taruh di sini" : "Kosong"}</span>
+                            {/if}
+                          </button>
+                          {#if a}
+                            <button type="button" onclick={() => removeFromSlot(i)} title="Kembalikan ke daftar" aria-label="Kembalikan {a.nama_atlet} ke daftar" class="w-8 h-full flex items-center justify-center text-zinc-400 hover:text-rose-300 hover:bg-white/[0.07] transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/60">
+                              <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
+                            </button>
+                          {/if}
+                        </div>
+                      {/each}
                     </div>
-                    {#each [0, 1] as p (p)}
-                      {@const slot = previewSlot(r, j, p)}
-                      <div class="flex items-center gap-2 px-2 {p === 0 ? 'border-b border-white/[0.05]' : ''}" style="height: {SLOT_H}px;">
-                        {#if slot.athlete}
-                          <span class="min-w-0 flex-1">
-                            <span class="block text-xs font-semibold text-zinc-100 truncate leading-tight">{slot.athlete.nama_atlet || `Atlet #${slot.athlete.id}`}</span>
-                            <span class="block text-[11px] text-zinc-400 truncate leading-tight">Lolos BYE · {slot.athlete.utusan_nama || "-"}</span>
-                          </span>
-                        {:else}
-                          <span class="text-[11px] text-zinc-400 truncate">{slot.label}</span>
-                        {/if}
+                  {/each}
+
+                  <!-- Rounds 2-4: preview (BYE winners already advanced) -->
+                  {#each [1, 2, 3] as r (r)}
+                    {#each Array.from({ length: R1_MATCHES >> r }, (_, j) => j) as j (j)}
+                      {@const n = matchNumber(r, j)}
+                      {@const dead = deadBouts.has(n)}
+                      <div data-bout={n} class="absolute rounded-lg border bg-[#14161b] overflow-hidden transition-colors {dead ? 'border-rose-400' : r === 3 ? 'border-amber-400/50' : 'border-white/[0.1]'}" style="left: {colX(r)}px; top: {cardTop(r, j)}px; width: {COL_W}px; height: {CARD_H}px;" role="group" aria-label="Partai {n}{dead ? ', tidak akan punya lawan' : ''}">
+                        <div class="flex items-center justify-between gap-2 h-[22px] px-2 border-b border-white/[0.06] text-xs font-semibold">
+                          <span class="text-zinc-400">Partai {n}</span>
+                          {#if dead}<span in:pop class="text-rose-300">Tanpa lawan</span>{/if}
+                        </div>
+                        {#each [0, 1] as p (p)}
+                          {@const slot = previewSlot(r, j, p)}
+                          <div class="flex items-center gap-2 px-2 {p === 0 ? 'border-b border-white/[0.05]' : ''}" style="height: {SLOT_H}px;">
+                            {#if slot.athlete}
+                              {#key slot.athlete.id}
+                                <span in:pop class="min-w-0 flex-1 origin-left">
+                                  <span class="block text-[13px] font-semibold text-zinc-100 truncate leading-tight">{slot.athlete.nama_atlet || `Atlet #${slot.athlete.id}`}</span>
+                                  <span class="block text-xs text-zinc-400 truncate leading-tight">Langsung lolos (BYE)</span>
+                                </span>
+                              {/key}
+                            {:else}
+                              <span class="text-[13px] truncate {slot.label === 'Kosong' ? 'text-zinc-400' : 'text-zinc-300'}">{slot.label}</span>
+                            {/if}
+                          </div>
+                        {/each}
                       </div>
                     {/each}
-                  </div>
-                {/each}
-              {/each}
-            </div>
+                  {/each}
+                </div>
+              </div>
+            {/key}
           </div>
         </div>
       </div>
 
-      <!-- Footer -->
-      <div class="px-6 py-3.5 border-t border-white/[0.08] flex items-center justify-between gap-4 shrink-0">
-        <div class="text-xs min-w-0">
+      <div class="px-6 py-3.5 border-t border-white/[0.08] flex items-center gap-5 shrink-0 text-sm">
+        <div class="flex-1 min-w-0 flex flex-wrap items-center gap-x-4 gap-y-1.5">
           {#if saveError}
-            <span class="text-red-400" role="alert">{saveError}</span>
+            <span class="text-rose-200 select-text" role="alert">{saveError}</span>
+            {#if athletesFailed}<button type="button" onclick={() => category && chooseCategory(category)} class={SECONDARY}>Coba lagi</button>{/if}
           {:else}
-            <span role="status" aria-live="polite" aria-atomic="true">
-              <span class="text-zinc-300 tabular-nums">{placedCount} dari {athletes.length} atlet ditempatkan</span>
-              {#if collisionCount > 0}
-                <span class="text-amber-300"> · {collisionCount} partai satu kontingen/perguruan</span>
-              {/if}
-              {#if poolProblems.length > 0}
-                <span class="text-red-300"> · {poolProblems.join(" · ")}</span>
-              {/if}
+            <span class="flex items-center gap-3" role="status">
+              <span class="w-40 h-2 rounded-full bg-white/[0.1] overflow-hidden" aria-hidden="true"><span class="block h-full rounded-full origin-left transition-transform duration-300 {allPlaced ? 'bg-emerald-400' : 'bg-white'}" style="transform: scaleX({athletes.length ? placedCount / athletes.length : 0})"></span></span>
+              <span class="font-semibold text-white tabular-nums">{placedCount} dari {athletes.length} {team}</span>
             </span>
+            {#if collisionCount > 0}<span in:pop class="text-amber-300">{collisionCount} partai sekontingen atau seperguruan, tetap bisa disimpan</span>{/if}
+            {#each poolProblems as problem (problem.text)}
+              <button type="button" in:pop onclick={() => showProblem(problem)} class="text-rose-300 font-semibold underline decoration-rose-300/40 underline-offset-4 hover:decoration-rose-300 cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300/60">{problem.text}</button>
+            {/each}
           {/if}
         </div>
-        <button
-          type="button"
-          onclick={save}
-          disabled={!allPlaced || poolProblems.length > 0 || isSaving}
-          class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl shadow-md transition disabled:opacity-40 disabled:cursor-not-allowed shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-        >
-          {isSaving ? "Menyimpan…" : category.bagan_count > 0 ? "Ganti bagan" : "Simpan bagan"}
+        <button type="button" onclick={save} disabled={!allPlaced || poolProblems.length > 0 || isSaving} class="{PRIMARY} {isSaving ? 'working !opacity-100' : ''} shrink-0">
+          {isSaving ? "Menyimpan…" : category.bagan_count > 0 ? "Ganti bagan lama" : "Simpan bagan"}
         </button>
       </div>
     {/if}
   </div>
-
-  {#if confirmLeave}
-    <div class="fixed inset-0 z-70 flex items-center justify-center p-4 bg-black/60">
-      <div class="bg-[#181a20] border border-white/10 rounded-2xl p-6 shadow-2xl w-full max-w-sm" role="alertdialog" aria-modal="true" aria-labelledby="manual-leave-title">
-        <h3 id="manual-leave-title" class="text-sm font-bold text-white">Buang penempatan?</h3>
-        <p class="text-xs text-zinc-400 mt-1.5 tabular-nums">{placedCount} atlet sudah ditempatkan dan belum disimpan.</p>
-        <div class="flex justify-end gap-2 mt-5">
-          <button
-            type="button"
-            onclick={() => (confirmLeave = null)}
-            use:focusOnMount
-            class="h-9 px-3.5 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-xs rounded-xl cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-          >
-            Lanjutkan
-          </button>
-          <button
-            type="button"
-            onclick={discardAndLeave}
-            class="h-9 px-4 bg-red-500/15 text-red-300 border border-red-500/30 font-bold text-xs rounded-xl hover:bg-red-500/25 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-          >
-            Buang
-          </button>
-        </div>
-      </div>
-    </div>
-  {/if}
 </div>
+
+{#if confirmLeave}
+  <Dialog title="Buang susunan ini?" submit="Buang" danger cancelLabel="Tetap di sini" onclose={() => (confirmLeave = null)} onsubmit={discardAndLeave}>
+    <p class="text-sm text-zinc-200 tabular-nums">{placedCount} {category?.is_beregu ? "tim" : "atlet"} sudah ditempatkan dan belum disimpan.</p>
+  </Dialog>
+{/if}

@@ -1,22 +1,19 @@
 <script lang="ts">
-  import { onMount, onDestroy } from "svelte";
-  import { invoke, isClientMode } from "$lib/api_client";
+  import { onDestroy, onMount, untrack } from "svelte";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-  import type {
-    EventItem,
-    BaganItem,
-    SyncConfig,
-    EventMapping,
-    HostedEventOption,
-    PingResult,
-    SyncQueueStats,
-    SyncQueueEntry,
-    PullResult,
-    UnsentChanges,
-  } from "$lib/types";
+  import { invoke, isClientMode } from "$lib/api_client";
+  import { eventData, reason } from "$lib/eventData.svelte";
+  import { errorText, openLicensePanel } from "$lib/license.svelte";
+  import { arrive, bonesOut, dealChildren, pop } from "$lib/motion";
+  import { missedLabel, reasonText, rowDetail, rowState, rowTitle, stamp, syncStatus, type RowState, type SyncAction, type SyncStatus } from "$lib/sync_words";
+  import type { BaganItem, EventItem, EventMapping, HostedEventOption, PingResult, PullResult, SyncConfig, SyncQueueEntry, SyncQueueStats, UnsentChanges } from "$lib/types";
+  import Dialog, { FIELD, LABEL } from "./Dialog.svelte";
   import FuzzySelect, { type SelectOption } from "./FuzzySelect.svelte";
-  import ConfirmModal from "./ConfirmModal.svelte";
-  import { openLicensePanel } from "$lib/license.svelte";
+  import { PRIMARY, SECONDARY } from "./ListPage.svelte";
+  import PageNote from "./PageNote.svelte";
+  import Segmented from "./Segmented.svelte";
+  import Switch from "./Switch.svelte";
+  import Tick from "./Tick.svelte";
 
   interface Props {
     eventId: number;
@@ -26,1273 +23,667 @@
 
   let { eventId, activeEvent, onShowToast }: Props = $props();
 
-  // Core Sync State
-  let syncConfig = $state<SyncConfig>({
-    mode: "local",
-    url: "http://127.0.0.1:8001",
-    label: "Dev Lokal (http://127.0.0.1:8001/)",
-  });
-  let eventMapping = $state<EventMapping>({
-    hosted_event_id: null,
-    hosted_event_name: null,
-    target_mode: "local",
-    is_mismatch: false,
-  });
-  let queueStats = $state<SyncQueueStats>({
-    total_count: 0,
-    failed_count: 0,
-    pending_count: 0,
-    synced_count: 0,
-  });
-  let queueItems = $state<SyncQueueEntry[]>([]);
-  /** Finished while live sync was off and not on the web yet; kept by the backend. */
-  let unsent = $state<UnsentChanges>({ results: 0, categories: 0 });
-  /** "3 hasil dan bagan 1 kategori", or "" when nothing is missing. */
-  function unsentLabel(u: UnsentChanges): string {
-    return [u.results && `${u.results} hasil`, u.categories && `bagan ${u.categories} kategori`].filter(Boolean).join(" dan ");
-  }
-  // How this computer authenticates to the web: its license (only granted events) or the old shared token.
-  let authStatus = $state<{ mode: string; message: string | null; blocked_reason: string | null }>({
-    mode: "license",
-    message: null,
-    blocked_reason: null,
-  });
-  let bagans = $state<BaganItem[]>([]);
-
-  // Filter & Search
-  let statusFilter = $state<string>("all");
-  let searchKeyword = $state<string>("");
-  // The backend announces every queue change (sync_queue_changed): the page is always live.
-  let autoSend = $state<boolean>(true);
-  let isTogglingAutoSend = $state<boolean>(false);
-  let isSendingNow = $state<boolean>(false);
-  /** Oldest row the web has not taken yet (strict FIFO: it holds everything behind it). */
-  let heldRow = $state<SyncQueueEntry | null>(null);
-  /** 'failed' rows still in the queue (old 'abandoned' rows are not). */
-  let failedInQueue = $state<number>(0);
-  /** Held head of every event with live sync on (the sender keeps FIFO per event). */
-  type QueueHead = {
+  /** The oldest row of an event the web has not taken (each event waits for its own). */
+  interface QueueHead {
     event_id: number | null;
     event_name: string;
     item_id: number;
-    endpoint: string;
     last_error: string | null;
-    retry_count: number;
     waiting: number;
     paused_until: number | null;
+  }
+  interface Data {
+    config: SyncConfig;
+    mapping: EventMapping;
+    stats: SyncQueueStats;
+    /** Not on the web yet, in the order they go. */
+    unsent: SyncQueueEntry[];
+    /** On the web, newest first. */
+    sent: SyncQueueEntry[];
+    bagans: BaganItem[];
+    auth: { mode: string; message: string | null; blocked_reason: string | null };
+    auto: boolean;
+    heads: QueueHead[];
+    /** Finished while sending was off; kept by the backend. */
+    missed: UnsentChanges;
+  }
+
+  const WEB = "ambrilindo.com";
+  const client = isClientMode();
+  const toast = (message: string) => onShowToast?.(message);
+  const number = new Intl.NumberFormat("id-ID");
+
+  const nothing: Data = {
+    config: { mode: "production", url: "", label: "" },
+    mapping: { hosted_event_id: null, hosted_event_name: null, target_mode: "production", is_mismatch: false },
+    stats: { total_count: 0, failed_count: 0, pending_count: 0, synced_count: 0 },
+    unsent: [],
+    sent: [],
+    bagans: [],
+    auth: { mode: "license", message: null, blocked_reason: null },
+    auto: true,
+    heads: [],
+    missed: { results: 0, categories: 0 },
   };
-  let queueHeads = $state<QueueHead[]>([]);
-  let disablingLiveFor = $state<number | null>(null);
-  /** When the worker tries the held row again (epoch seconds, from the change event). */
-  let retryAt = $state<number>(0);
-  let nowSecs = $state<number>(Math.floor(Date.now() / 1000));
 
-  // Action Spinners
-  let isPinging = $state<boolean>(false);
-  let pingResult = $state<PingResult | null>(null);
-  let isTogglingLive = $state<boolean>(false);
-  let isPulling = $state<boolean>(false);
-  let isPushing = $state<boolean>(false);
-  let isForceSyncing = $state<boolean>(false);
-
-  // Modals
-  let showLinkModal = $state<boolean>(false);
-  let hostedEvents = $state<HostedEventOption[]>([]);
-
-  // Confirmation Modal State (Bulletproof: No window.confirm)
-  let confirmModalConfig = $state<{
-    open: boolean;
-    title: string;
-    message: string;
-    confirmText: string;
-    cancelText: string;
-    isDestructive: boolean;
-    isLoading: boolean;
-    onConfirm: () => Promise<void> | void;
-  }>({
-    open: false,
-    title: "",
-    message: "",
-    confirmText: "Lanjutkan",
-    cancelText: "Batal",
-    isDestructive: true,
-    isLoading: false,
-    onConfirm: () => {},
-  });
-
-  function openConfirmModal(opts: {
-    title: string;
-    message: string;
-    confirmText?: string;
-    cancelText?: string;
-    isDestructive?: boolean;
-    onConfirm: () => Promise<void> | void;
-  }) {
-    confirmModalConfig = {
-      open: true,
-      title: opts.title,
-      message: opts.message,
-      confirmText: opts.confirmText || "Lanjutkan",
-      cancelText: opts.cancelText || "Batal",
-      isDestructive: opts.isDestructive !== false,
-      isLoading: false,
-      onConfirm: opts.onConfirm,
-    };
+  async function read(id: number): Promise<Data> {
+    if (client) return nothing;
+    const config = await invoke<SyncConfig>("get_sync_config");
+    const items = (statusFilter: string) => invoke<SyncQueueEntry[]>("get_sync_queue_items", { eventId: id, statusFilter, limit: 200 });
+    const [mapping, stats, failed, pending, sent, bagans, auth, auto, heads, missed] = await Promise.all([
+      invoke<EventMapping>("get_event_mapping", { localEventId: id, localEventName: activeEvent?.nama_event || null, targetMode: config.mode }),
+      invoke<SyncQueueStats>("get_sync_queue_stats", { eventId: id }),
+      items("failed"),
+      items("pending"),
+      items("synced"),
+      invoke<BaganItem[]>("get_bagans", { eventId: id }),
+      invoke<Data["auth"]>("get_sync_auth_status"),
+      invoke<boolean>("get_sync_auto_send"),
+      invoke<QueueHead[]>("get_sync_queue_heads"),
+      invoke<UnsentChanges>("get_unsent_changes", { eventId: id }),
+    ]);
+    return { config, mapping, stats, unsent: [...failed, ...pending].sort((a, b) => a.id - b.id), sent, bagans, auth, auto, heads, missed };
   }
 
-  function closeConfirmModal() {
-    if (confirmModalConfig.isLoading) return;
-    confirmModalConfig.open = false;
-  }
+  const data = eventData<Data>(() => eventId, nothing, read, toast);
+  const d = $derived(data.value);
 
-  function handleWindowKeydown(e: KeyboardEvent) {
-    if (e.key !== "Escape") return;
-    if (showPayloadModal) {
-      showPayloadModal = false;
-    } else if (showCustomUrlModal) {
-      showCustomUrlModal = false;
-    } else if (showLinkModal && !isLoadingHostedEvents) {
-      showLinkModal = false;
-    } else if (showPushBaganModal && !isPushing) {
-      showPushBaganModal = false;
-    } else if (showForceSyncModal && !isForceSyncing) {
-      showForceSyncModal = false;
-    }
-  }
-  let isLoadingHostedEvents = $state<boolean>(false);
-  let selectedHostedId = $state<number | null>(null);
-  let selectedHostedName = $state<string>("");
-
-  let hostedEventOptions = $derived<SelectOption[]>(
-    hostedEvents.map((ev) => ({
-      value: ev.id,
-      label: `[#${ev.id}] ${ev.nama_event}`,
-      // Place and date help tell apart events with similar names.
-      subLabel: [ev.tempat, ev.tanggal_mulai].filter(Boolean).join(" · ") || null,
-    }))
+  const linked = $derived(!!d.mapping.hosted_event_id);
+  const live = $derived(!!activeEvent?.is_live_sync_enabled);
+  const realWeb = $derived(d.config.mode === "production");
+  /** Rows that still go to the web; what an old version gave up on is not among them. */
+  const inQueue = $derived(d.unsent.filter((x) => x.status !== "abandoned"));
+  const waiting = $derived(d.stats.pending_count + d.stats.failed_count - (d.unsent.length - inQueue.length));
+  // while a row is tried again it is "processing" but keeps its error: still the one that holds the rest
+  const held = $derived(inQueue[0]?.last_error ?? null);
+  const status = $derived(
+    syncStatus({ auth: d.auth.mode, blocked: d.auth.blocked_reason, linked, live, auto: d.auto, waiting, held, missed: d.missed, sent: d.stats.synced_count > 0 }),
   );
+  const others = $derived(d.heads.filter((h) => h.event_id !== eventId));
 
-  let showPushBaganModal = $state<boolean>(false);
-  let pushScope = $state<"all" | "selected">("all");
-  let selectedBaganIds = $state<number[]>([]);
-
-  let showForceSyncModal = $state<boolean>(false);
-  let showPayloadModal = $state<boolean>(false);
-  let selectedPayloadJson = $state<string>("");
-  let selectedPayloadId = $state<number | null>(null);
-  let showCustomUrlModal = $state<boolean>(false);
-  let customUrlInput = $state<string>("");
-
-  function toast(msg: string) {
-    if (onShowToast) onShowToast(msg);
-  }
-
-  async function loadAllSyncData() {
-    if (isClientMode()) return;
-    if (!eventId) return;
-    try {
-      const cfg = await invoke<SyncConfig>("get_sync_config");
-      syncConfig = cfg;
-
-      const [mapping, stats, items, bList, auth, auto, failed, heads, missed] = await Promise.all([
-        invoke<EventMapping>("get_event_mapping", {
-          localEventId: eventId,
-          localEventName: activeEvent?.nama_event || null,
-          targetMode: cfg.mode,
-        }),
-        invoke<SyncQueueStats>("get_sync_queue_stats", { eventId }),
-        invoke<SyncQueueEntry[]>("get_sync_queue_items", {
-          eventId,
-          statusFilter: statusFilter,
-          limit: 200,
-        }),
-        invoke<BaganItem[]>("get_bagans", { eventId }),
-        invoke<{ mode: string; message: string | null; blocked_reason: string | null }>("get_sync_auth_status"),
-        invoke<boolean>("get_sync_auto_send"),
-        invoke<SyncQueueEntry[]>("get_sync_queue_items", { eventId, statusFilter: "failed", limit: 200 }),
-        invoke<QueueHead[]>("get_sync_queue_heads"),
-        invoke<UnsentChanges>("get_unsent_changes", { eventId }),
-      ]);
-
-      eventMapping = mapping;
-      queueStats = stats;
-      queueItems = items;
-      bagans = bList;
-      authStatus = auth;
-      autoSend = auto;
-      // 'failed' rows wait at the head; old 'abandoned' rows are outside the queue.
-      const inQueue = failed.filter((x) => x.status === "failed").sort((a, b) => a.id - b.id);
-      failedInQueue = inQueue.length;
-      heldRow = inQueue[0] ?? null;
-      queueHeads = heads;
-      unsent = missed;
-    } catch (err: any) {
-      console.error("Gagal sinkron data:", err);
-    }
-  }
-
-  // Reload on every queue change the backend announces (at most every 500 ms).
-  let reloadTimer: ReturnType<typeof setTimeout> | null = null;
-  function scheduleReload() {
-    if (reloadTimer) return;
-    reloadTimer = setTimeout(() => {
-      reloadTimer = null;
-      loadAllSyncData();
-    }, 500);
-  }
-
-  let unlistenSync: UnlistenFn | null = null;
-  // Only moves the "coba lagi dalam N detik" text while a row is held; fetches nothing.
-  let clock: ReturnType<typeof setInterval> | null = null;
-  $effect(() => {
-    const ticking = !!heldRow && autoSend;
-    if (ticking && !clock) clock = setInterval(() => (nowSecs = Math.floor(Date.now() / 1000)), 1000);
-    if (!ticking && clock) {
-      clearInterval(clock);
-      clock = null;
-    }
-  });
-
-  onDestroy(() => {
-    if (reloadTimer) clearTimeout(reloadTimer);
-    if (clock) clearInterval(clock);
-    if (unlistenSync) unlistenSync();
-  });
+  // The backend tells of every change of the queue, so nothing here asks again and again.
+  let unlisten: UnlistenFn | null = null;
+  let gone = false;
+  let later: ReturnType<typeof setTimeout> | null = null;
+  /** When the held row is tried again (epoch seconds). */
+  let retryAt = $state(0);
+  let now = $state(Math.floor(Date.now() / 1000));
 
   onMount(async () => {
-    if (isClientMode()) return;
-    unlistenSync = await listen<{ retry_at?: number } | null>("sync_queue_changed", (e) => {
-      if (e.payload && typeof e.payload.retry_at === "number") retryAt = e.payload.retry_at;
-      scheduleReload();
+    if (client) return;
+    const stop = await listen<{ retry_at?: number } | null>("sync_queue_changed", (e) => {
+      if (typeof e.payload?.retry_at === "number") retryAt = e.payload.retry_at;
+      later ??= setTimeout(() => {
+        later = null;
+        void data.reload();
+      }, 500);
     });
+    if (gone) stop();
+    else unlisten = stop;
+  });
+  onDestroy(() => {
+    gone = true;
+    unlisten?.();
+    if (later) clearTimeout(later);
   });
 
-  // First load, and again when the event or the filter changes.
+  const nextTry = $derived.by(() => {
+    if (!held || !d.auto || !live || d.auth.blocked_reason) return 0;
+    const paused = d.heads.find((h) => h.event_id === eventId)?.paused_until ?? 0;
+    return Math.max(0, (paused > now ? paused : retryAt) - now);
+  });
   $effect(() => {
-    if (!isClientMode() && eventId && statusFilter) loadAllSyncData();
+    if (!held || !d.auto) return;
+    now = Math.floor(Date.now() / 1000);
+    const clock = setInterval(() => (now = Math.floor(Date.now() / 1000)), 1000);
+    return () => clearInterval(clock);
   });
 
-  async function handleToggleAutoSend() {
-    isTogglingAutoSend = true;
+  // ---- What runs now, and the open dialog -------------------------------------------------
+  type Work = "send" | "live" | "auto" | "roster" | "target" | "ping" | "link" | "pull" | "bagan" | "results" | "skip" | "clear" | "other";
+  let busy = $state<Work | null>(null);
+  let open = $state<"link" | "pull" | "bagan" | "results" | "missed" | "tech" | "row" | "skip" | null>(null);
+  let dialogError = $state("");
+  let row = $state.raw<SyncQueueEntry | null>(null);
+
+  function show(which: NonNullable<typeof open>) {
+    dialogError = "";
+    open = which;
+  }
+  function close() {
+    open = null;
+  }
+  $effect(() => {
+    void eventId;
+    untrack(close);
+  });
+
+  /** One thing at a time. A failure stays in the open dialog; without one it is a message. */
+  async function work(what: Work, run: () => Promise<void>): Promise<boolean> {
+    if (busy) return false;
+    busy = what;
+    dialogError = "";
     try {
-      autoSend = await invoke<boolean>("set_sync_auto_send", { enabled: !autoSend });
-      toast(autoSend ? "Kirim otomatis aktif" : "Kirim otomatis dimatikan");
-    } catch (err: any) {
-      toast(`Gagal: ${err}`);
-    } finally {
-      isTogglingAutoSend = false;
-    }
-  }
-
-  async function handleSendNow() {
-    isSendingNow = true;
-    try {
-      const [sent, failed] = await invoke<[number, number]>("send_sync_queue_now");
-      toast(failed > 0 ? `${sent} terkirim, antrean masih tertahan` : `${sent} item terkirim`);
-    } catch (err: any) {
-      toast(`Gagal mengirim: ${err}`);
-    } finally {
-      isSendingNow = false;
-    }
-  }
-
-  // Target Server Switch
-  async function handleSetTarget(mode: "local" | "production" | "custom", customUrl?: string) {
-    try {
-      const updated = await invoke<SyncConfig>("set_sync_config", {
-        mode,
-        customUrl: customUrl || null,
-      });
-      syncConfig = updated;
-      toast(`Target: ${updated.label}`);
-      await loadAllSyncData();
-    } catch (err: any) {
-      toast(`Gagal mengubah target: ${err}`);
-    }
-  }
-
-  async function handlePing() {
-    isPinging = true;
-    pingResult = null;
-    try {
-      const res = await invoke<PingResult>("test_sync_connection", { url: syncConfig.url });
-      pingResult = res;
-      if (res.success) {
-        toast(`Koneksi OK (${res.latency_ms} ms)`);
-      } else {
-        toast(`Gagal ping: ${res.message}`);
-      }
-    } catch (err: any) {
-      toast(`Error koneksi: ${err}`);
-    } finally {
-      isPinging = false;
-    }
-  }
-
-  async function handleToggleLiveSync() {
-    if (!activeEvent) return;
-    isTogglingLive = true;
-    const newState = !activeEvent.is_live_sync_enabled;
-    try {
-      await invoke("toggle_live_sync", { localEventId: eventId, enabled: newState });
-      activeEvent.is_live_sync_enabled = newState;
-      toast(newState ? "Live sync aktif" : "Live sync dimatikan");
-      await loadAllSyncData();
-      if (newState && isLinked) askSendUnsent();
-    } catch (err: any) {
-      toast(`Gagal: ${err}`);
-    } finally {
-      isTogglingLive = false;
-    }
-  }
-
-  /** Offers what was missed while live sync was off. Declining keeps the reminder on the page. */
-  function askSendUnsent() {
-    const what = unsentLabel(unsent);
-    if (!what) return;
-    openConfirmModal({
-      title: "Kirim yang tertinggal?",
-      message:
-        `${what} dari saat live sync mati belum ada di web.\n\n` +
-        "Semua bagan dan hasil event ini akan dikirim, sehingga web sama persis dengan komputer ini. Jangan kirim bila data di web lebih baru.",
-      confirmText: "Kirim sekarang",
-      cancelText: "Nanti saja",
-      isDestructive: false,
-      onConfirm: async () => {
-        confirmModalConfig.isLoading = true;
-        await sendAllResults();
-        confirmModalConfig.isLoading = false;
-        closeConfirmModal();
-      },
-    });
-  }
-
-  // Link Event
-  async function openLinkEventModal() {
-    showLinkModal = true;
-    isLoadingHostedEvents = true;
-    try {
-      const list = await invoke<HostedEventOption[]>("get_hosted_events", { url: syncConfig.url });
-      hostedEvents = list;
-      if (eventMapping.hosted_event_id) {
-        selectedHostedId = eventMapping.hosted_event_id;
-        selectedHostedName = eventMapping.hosted_event_name || "";
-      } else if (list.length > 0) {
-        const localName = (activeEvent?.nama_event || "").toLowerCase();
-        const matched = list.find((e) =>
-          e.nama_event.toLowerCase().includes(localName) ||
-          localName.includes(e.nama_event.toLowerCase())
-        );
-        selectedHostedId = matched ? matched.id : list[0].id;
-        selectedHostedName = matched ? matched.nama_event : list[0].nama_event;
-      }
-    } catch (err: any) {
-      toast(`Gagal memuat event web: ${err}`);
-    } finally {
-      isLoadingHostedEvents = false;
-    }
-  }
-
-  async function handleSaveEventMapping() {
-    if (!selectedHostedId) {
-      toast("Pilih event di web terlebih dahulu");
-      return;
-    }
-    const found = hostedEvents.find((e) => e.id === selectedHostedId);
-    const hName = found ? found.nama_event : selectedHostedName;
-
-    try {
-      await invoke("set_event_mapping", {
-        localEventId: eventId,
-        hostedEventId: selectedHostedId,
-        hostedEventName: hName,
-        targetMode: syncConfig.mode,
-      });
-      toast(`Terhubung ke: ${hName}`);
-      showLinkModal = false;
-      await loadAllSyncData();
-    } catch (err: any) {
-      toast(`Gagal: ${err}`);
-    }
-  }
-
-  // Pull Athletes
-  function handlePullAthletes() {
-    if (!eventMapping.hosted_event_id) {
-      toast("Hubungkan ke event web terlebih dahulu");
-      openLinkEventModal();
-      return;
-    }
-    openConfirmModal({
-      title: "Tarik atlet dari web?",
-      message: `Atlet terbaru dari event web "${eventMapping.hosted_event_name}" (ID ${eventMapping.hosted_event_id}) akan ditarik ke event ini.`,
-      confirmText: "Tarik atlet",
-      isDestructive: false,
-      onConfirm: async () => {
-        isPulling = true;
-        confirmModalConfig.isLoading = true;
-        try {
-          const res = await invoke<PullResult>("pull_athletes_from_hosted", { localEventId: eventId });
-          toast(res.message);
-          confirmModalConfig.isLoading = false;
-          closeConfirmModal();
-          await loadAllSyncData();
-        } catch (err: any) {
-          toast(`Gagal menarik atlet: ${err}`);
-        } finally {
-          confirmModalConfig.isLoading = false;
-          isPulling = false;
-        }
-      },
-    });
-  }
-
-  // Push Bagan
-  async function handleConfirmPushBagan() {
-    if (!eventMapping.hosted_event_id) {
-      toast("Hubungkan ke event web terlebih dahulu");
-      showPushBaganModal = false;
-      openLinkEventModal();
-      return;
-    }
-
-    const baganIdsToSend = pushScope === "all" ? null : selectedBaganIds;
-    if (pushScope === "selected" && selectedBaganIds.length === 0) {
-      toast("Pilih minimal 1 bagan");
-      return;
-    }
-
-    isPushing = true;
-    try {
-      const msg = await invoke<string>("push_bagan_to_hosted", {
-        localEventId: eventId,
-        baganIds: baganIdsToSend,
-      });
-      toast(msg);
-      showPushBaganModal = false;
-      await loadAllSyncData();
-    } catch (err: any) {
-      toast(`Gagal mengirim bagan: ${err}`);
-    } finally {
-      isPushing = false;
-    }
-  }
-
-  // Roster (Jadwal) + live tatami status -> the web's "Roster & live tatami"
-  let isPushingRoster = $state(false);
-  async function handlePushRoster() {
-    if (!eventMapping.hosted_event_id) {
-      toast("Hubungkan ke event web terlebih dahulu");
-      openLinkEventModal();
-      return;
-    }
-    isPushingRoster = true;
-    try {
-      toast(await invoke<string>("push_roster_to_hosted", { localEventId: eventId }));
-    } catch (err: any) {
-      toast(`Gagal mengirim roster: ${err}`);
-    } finally {
-      isPushingRoster = false;
-    }
-  }
-
-  // Force Sync Results
-  async function handleConfirmForceSync() {
-    if (!eventMapping.hosted_event_id) {
-      toast("Hubungkan ke event web terlebih dahulu");
-      showForceSyncModal = false;
-      openLinkEventModal();
-      return;
-    }
-
-    if (await sendAllResults()) showForceSyncModal = false;
-  }
-
-  /** "Kirim ulang semua hasil": true when the web took it. */
-  async function sendAllResults(): Promise<boolean> {
-    isForceSyncing = true;
-    try {
-      const msg = await invoke<string>("force_sync_results_to_hosted", { localEventId: eventId });
-      toast(msg);
-      await loadAllSyncData();
+      await run();
       return true;
-    } catch (err: any) {
-      toast(`Gagal mengirim ulang hasil: ${err}`);
+    } catch (err) {
+      if (open) dialogError = errorText(err);
+      else toast(errorText(err));
       return false;
     } finally {
-      isForceSyncing = false;
+      busy = null;
     }
   }
 
-  /** Turns live sync off for another event whose rows the web refuses, from this page. */
-  async function disableLiveFor(head: QueueHead) {
-    if (head.event_id == null) return;
-    disablingLiveFor = head.event_id;
-    try {
-      await invoke("toggle_live_sync", { localEventId: head.event_id, enabled: false });
-      toast(`Live sync ${head.event_name || `event #${head.event_id}`} dimatikan`);
-      await loadAllSyncData();
-    } catch (err: any) {
-      toast(`Gagal: ${err}`);
-    } finally {
-      disablingLiveFor = null;
-    }
+  function act(action: SyncAction) {
+    if (action === "license") openLicensePanel();
+    else if (action === "link") void openLink();
+    else if (action === "bagan") openBagan();
+    else if (action === "live") void flipLive();
+    else if (action === "auto") void flipAuto();
+    else if (action === "missed") show("missed");
+    else void sendNow();
   }
 
-  function handleMarkSynced(item: SyncQueueEntry) {
-    openConfirmModal({
-      title: `Lewati item antrean #${item.id}?`,
-      message: `Item /${item.endpoint} akan ditandai selesai secara lokal TANPA dikirim ke server web. Gunakan hanya jika data ini memang tidak perlu dikirim atau akan disusul lewat "Kirim ulang semua hasil".`,
-      confirmText: "Ya, Lewati Item",
-      cancelText: "Batal",
-      isDestructive: true,
-      onConfirm: async () => {
-        confirmModalConfig.isLoading = true;
-        try {
-          await invoke("mark_sync_item_synced", { itemId: item.id });
-          toast(`Item #${item.id} dilewati`);
-          confirmModalConfig.isLoading = false;
-          closeConfirmModal();
-          await loadAllSyncData();
-        } catch (err: any) {
-          toast(`Gagal: ${err}`);
-        } finally {
-          confirmModalConfig.isLoading = false;
-        }
-      },
+  const sendNow = () =>
+    work("send", async () => {
+      const [sent, failed] = await invoke<[number, number]>("send_sync_queue_now");
+      toast(failed > 0 ? `${number.format(sent)} data terkirim, sisanya masih menunggu` : `${number.format(sent)} data terkirim`);
+      await data.reload();
     });
+
+  async function flipLive() {
+    const event = activeEvent;
+    if (!event) return;
+    const enabled = !event.is_live_sync_enabled;
+    const ok = await work("live", async () => {
+      await invoke("toggle_live_sync", { localEventId: event.id, enabled });
+      event.is_live_sync_enabled = enabled;
+      await data.reload();
+    });
+    // "Nanti saja" keeps the reminder at the top of the page
+    if (ok && enabled && event.id === eventId && linked && missedLabel(d.missed)) show("missed");
   }
 
-  async function handleClearSynced() {
+  const flipAuto = () =>
+    work("auto", async () => {
+      await invoke<boolean>("set_sync_auto_send", { enabled: !d.auto });
+      await data.reload();
+    });
+
+  const stopOther = (head: QueueHead) =>
+    work("other", async () => {
+      await invoke("toggle_live_sync", { localEventId: head.event_id, enabled: false });
+      toast(`Pengiriman ${head.event_name || "event itu"} dimatikan`);
+      await data.reload();
+    });
+
+  // ---- Event on the web -------------------------------------------------------------------
+  let hosted = $state.raw<HostedEventOption[]>([]);
+  let hostedState = $state<"loading" | "ready" | "failed">("loading");
+  let hostedId = $state<number | null>(null);
+  const hostedOptions = $derived<SelectOption[]>(
+    // place and date tell events with similar names apart
+    hosted.map((e) => ({ value: e.id, label: e.nama_event, subLabel: [e.tempat, e.tanggal_mulai].filter(Boolean).join(" • ") || null })),
+  );
+
+  async function openLink() {
+    show("link");
+    hostedState = "loading";
+    hostedId = d.mapping.hosted_event_id;
     try {
+      hosted = await invoke<HostedEventOption[]>("get_hosted_events", { url: d.config.url });
+      if (!hosted.some((e) => e.id === hostedId)) {
+        // only a real match is filled in: a wrong event would get this event's results
+        const name = (activeEvent?.nama_event ?? "").trim().toLowerCase();
+        hostedId = (name && hosted.find((e) => e.nama_event.trim().toLowerCase() === name)?.id) || null;
+      }
+      hostedState = "ready";
+    } catch (err) {
+      hosted = [];
+      hostedState = "failed";
+      dialogError = reason(err);
+    }
+  }
+
+  async function link() {
+    const chosen = hosted.find((e) => e.id === hostedId);
+    if (!chosen) return;
+    const ok = await work("link", async () => {
+      await invoke("set_event_mapping", { localEventId: eventId, hostedEventId: chosen.id, hostedEventName: chosen.nama_event, targetMode: d.config.mode });
+      await data.reload();
+    });
+    if (ok) close();
+  }
+
+  // ---- All at once ------------------------------------------------------------------------
+  /** These need the event on the web. */
+  function needsLink(then: () => void) {
+    if (linked) then();
+    else void openLink();
+  }
+
+  async function pull() {
+    const ok = await work("pull", async () => {
+      toast((await invoke<PullResult>("pull_athletes_from_hosted", { localEventId: eventId })).message);
+      await data.reload();
+    });
+    if (ok) close();
+  }
+
+  const sendRoster = () => work("roster", async () => toast(await invoke<string>("push_roster_to_hosted", { localEventId: eventId })));
+
+  let everyBagan = $state(true);
+  let chosenBagans = $state<number[]>([]);
+  let baganSearch = $state("");
+  const foundBagans = $derived(d.bagans.filter((b) => baganName(b).toLowerCase().includes(baganSearch.trim().toLowerCase())));
+  const baganName = (b: BaganItem) => b.nama_bagan || `Bagan ${b.id}`;
+
+  function openBagan() {
+    everyBagan = true;
+    chosenBagans = [];
+    baganSearch = "";
+    show("bagan");
+  }
+
+  async function sendBagans() {
+    const ok = await work("bagan", async () => {
+      toast(await invoke<string>("push_bagan_to_hosted", { localEventId: eventId, baganIds: everyBagan ? null : chosenBagans }));
+      await data.reload();
+    });
+    if (ok) close();
+  }
+
+  async function sendResults() {
+    const ok = await work("results", async () => {
+      toast(await invoke<string>("force_sync_results_to_hosted", { localEventId: eventId }));
+      await data.reload();
+    });
+    if (ok) close();
+  }
+
+  // ---- The list ---------------------------------------------------------------------------
+  let search = $state("");
+  const matches = (x: SyncQueueEntry) => {
+    const wanted = search.trim().toLowerCase();
+    return !wanted || [rowTitle(x), rowDetail(x), x.last_error, x.kode_realtime, x.endpoint, `#${x.id}`].some((t) => t?.toLowerCase().includes(wanted));
+  };
+  const groups = $derived(
+    [
+      { key: "unsent", label: "Belum terkirim", count: d.stats.pending_count + d.stats.failed_count, rows: d.unsent.filter(matches) },
+      { key: "sent", label: "Terkirim", count: d.stats.synced_count, rows: d.sent.filter(matches) },
+    ].filter((g) => g.rows.length > 0),
+  );
+
+  function openRow(item: SyncQueueEntry) {
+    row = item;
+    show("row");
+  }
+
+  async function skip() {
+    const item = row;
+    if (!item) return;
+    const ok = await work("skip", async () => {
+      await invoke("mark_sync_item_synced", { itemId: item.id });
+      await data.reload();
+    });
+    if (ok) close();
+  }
+
+  function pretty(payload: string): string {
+    try {
+      return JSON.stringify(JSON.parse(payload), null, 2);
+    } catch {
+      return payload;
+    }
+  }
+
+  async function copyRow() {
+    if (!row) return;
+    try {
+      await navigator.clipboard.writeText(pretty(row.payload));
+      toast("Disalin");
+    } catch {
+      toast("Gagal menyalin");
+    }
+  }
+
+  const clearSent = () =>
+    work("clear", async () => {
       const count = await invoke<number>("clear_synced_items", { eventId });
-      toast(`${count} item dibersihkan`);
-      await loadAllSyncData();
-    } catch (err: any) {
-      toast(`Gagal: ${err}`);
-    }
+      toast(`${number.format(count)} catatan terkirim dibersihkan`);
+      await data.reload();
+    });
+
+  // ---- For the technician -----------------------------------------------------------------
+  let target = $state<SyncConfig["mode"]>("production");
+  let address = $state("");
+  let ping = $state.raw<PingResult | null>(null);
+
+  function openTech() {
+    target = d.config.mode;
+    address = d.config.mode === "custom" ? d.config.url : "http://127.0.0.1:8001";
+    ping = null;
+    show("tech");
   }
 
-  function openPayloadModal(item: SyncQueueEntry) {
-    selectedPayloadId = item.id;
-    try {
-      const parsed = JSON.parse(item.payload);
-      selectedPayloadJson = JSON.stringify(parsed, null, 2);
-    } catch {
-      selectedPayloadJson = item.payload;
-    }
-    showPayloadModal = true;
+  const setTarget = (mode: SyncConfig["mode"]) =>
+    work("target", async () => {
+      ping = null;
+      try {
+        await invoke<SyncConfig>("set_sync_config", { mode, customUrl: mode === "custom" ? address.trim() : null });
+        await data.reload();
+      } finally {
+        target = d.config.mode;
+      }
+    });
+
+  function pickTarget(mode: SyncConfig["mode"]) {
+    if (busy) return;
+    target = mode;
+    if (mode !== "custom" && mode !== d.config.mode) void setTarget(mode);
   }
 
-  async function copyPayloadJson() {
-    try {
-      await navigator.clipboard.writeText(selectedPayloadJson);
-      toast("JSON berhasil disalin!");
-    } catch {
-      toast("Gagal menyalin JSON");
-    }
-  }
+  const testWeb = () =>
+    work("ping", async () => {
+      ping = null;
+      ping = await invoke<PingResult>("test_sync_connection", { url: d.config.url });
+    });
 
-  let filteredQueue = $derived(
-    queueItems.filter((item) => {
-      if (!searchKeyword.trim()) return true;
-      const kw = searchKeyword.toLowerCase();
-      return (
-        item.id.toString().includes(kw) ||
-        item.endpoint.toLowerCase().includes(kw) ||
-        (item.kode_realtime && item.kode_realtime.toLowerCase().includes(kw)) ||
-        (item.winner && item.winner.toLowerCase().includes(kw)) ||
-        (item.last_error && item.last_error.toLowerCase().includes(kw))
-      );
-    })
-  );
-
-  let isLinked = $derived(!!eventMapping.hosted_event_id);
-  let thisHead = $derived(queueHeads.find((h) => h.event_id === eventId) ?? null);
-  let otherHeads = $derived(queueHeads.filter((h) => h.event_id !== eventId));
-  /** Rows the web has not taken yet ('pending' + 'failed'; old 'abandoned' rows are not counted). */
-  let unsentCount = $derived(queueStats.pending_count + failedInQueue);
-  let liveOn = $derived(!!activeEvent?.is_live_sync_enabled);
-  let targetName = $derived(
-    syncConfig.mode === "production" ? "Production" : syncConfig.mode === "local" ? "Dev lokal" : "Server kustom"
-  );
-
-  let statusTabs = $derived([
-    { key: "all", label: "Semua", count: queueStats.total_count, warn: false, dot: "" },
-    { key: "failed", label: "Gagal", count: queueStats.failed_count, warn: queueStats.failed_count > 0, dot: "bg-rose-400" },
-    { key: "pending", label: "Tertunda", count: queueStats.pending_count, warn: false, dot: "bg-amber-400" },
-    { key: "synced", label: "Terkirim", count: queueStats.synced_count, warn: false, dot: "bg-emerald-400" },
-  ]);
-
-  function statusInfo(status: string): { label: string; cls: string; dot: string } {
-    if (status === "failed") return { label: "Gagal", cls: "text-rose-300", dot: "bg-rose-400" };
-    if (status === "pending" || status === "processing") return { label: "Tertunda", cls: "text-amber-300", dot: "bg-amber-400" };
-    if (status === "synced") return { label: "Terkirim", cls: "text-emerald-300", dot: "bg-emerald-400" };
-    // already on the web through "Kirim ulang semua hasil"
-    if (status === "superseded") return { label: "Diganti kirim ulang", cls: "text-zinc-400", dot: "bg-zinc-500" };
-    // left over from the old sender, which skipped refused rows; outside the queue now (Lewati)
-    if (status === "abandoned") return { label: "Ditolak web", cls: "text-rose-300", dot: "bg-rose-400" };
-    return { label: status, cls: "text-zinc-400", dot: "bg-zinc-500" };
-  }
+  const TONE: Record<SyncStatus["tone"], { box: string; icon: string }> = {
+    good: { box: "bg-emerald-500/15 text-emerald-300 border-emerald-500/40", icon: "M5 13l4 4L19 7" },
+    busy: { box: "bg-sky-500/15 text-sky-300 border-sky-500/40", icon: "M12 19V5m0 0l-6 6m6-6l6 6" },
+    warn: { box: "bg-amber-500/15 text-amber-300 border-amber-500/40", icon: "M12 8v5m0 3.5h.01" },
+    bad: { box: "bg-rose-500/15 text-rose-300 border-rose-500/40", icon: "M6 18L18 6M6 6l12 12" },
+    off: { box: "bg-white/[0.06] text-zinc-300 border-white/20", icon: "M12 4v8m5.7-5.7a8 8 0 11-11.4 0" },
+  };
+  const ROW: Record<RowState["key"], { color: string; icon: string }> = {
+    sent: { color: "text-emerald-300", icon: TONE.good.icon },
+    skipped: { color: "text-zinc-400", icon: "M5 6l7 6-7 6V6zm9 0l7 6-7 6V6z" },
+    waiting: { color: "text-amber-300", icon: "M12 7v5l3 2m6-2a9 9 0 11-18 0 9 9 0 0118 0z" },
+    stuck: { color: "text-rose-300", icon: "M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z" },
+    refused: { color: "text-rose-300", icon: TONE.bad.icon },
+  };
+  const CLOUD = "M7 18a4 4 0 01-.9-7.9 5.5 5.5 0 0110.7-1.4A4.5 4.5 0 0117.5 18H7z";
+  const LINE = "flex flex-wrap items-center gap-x-3 gap-y-2 px-5 py-3 border-t border-white/[0.08]";
 </script>
 
-<svelte:window onkeydown={handleWindowKeydown} />
+{#snippet icon(d: string, size = "w-5 h-5", stroke = 2)}
+  <svg class="{size} shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width={stroke} aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" {d} /></svg>
+{/snippet}
 
-<div class="h-full flex flex-col p-6 overflow-y-auto select-none bg-[#14161b] text-zinc-200 font-sans scrollbar-thin">
-  {#if isClientMode()}
-    <div class="max-w-xl mx-auto my-auto bg-[#181a20] border border-white/[0.08] rounded-2xl p-6 text-center space-y-2">
-      <h2 class="text-lg font-black text-white uppercase tracking-tight">Sinkronisasi Web (Host Only)</h2>
-      <p class="text-xs text-zinc-400 leading-relaxed">
-        Pengaturan sinkronisasi web hanya tersedia di laptop Host / Solo.
-      </p>
-    </div>
+{#snippet bulk(label: string, d: string, run: () => void, what: Work | null = null)}
+  <button type="button" onclick={run} disabled={!!busy} aria-busy={what !== null && busy === what} class="{SECONDARY} !h-12 w-full !text-[15px]">
+    {@render icon(d, "w-5 h-5 text-zinc-400")}
+    {what !== null && busy === what ? "Mengirim…" : label}
+  </button>
+{/snippet}
+
+<div class="h-full flex flex-col px-6 py-5 select-none bg-[#14161b] text-zinc-200 font-sans gap-4 overflow-y-auto">
+  {#if client}
+    <PageNote icon={CLOUD} title="Sinkronisasi web dibuka dari laptop utama" />
+  {:else if data.error}
+    <PageNote failed title="Sinkronisasi web gagal dibuka" text={data.error}>
+      <button type="button" onclick={() => data.start()} class={PRIMARY}>Coba lagi</button>
+    </PageNote>
   {:else}
-  <!-- Header -->
-  <div class="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-white/[0.08] gap-4 shrink-0">
-    <div class="min-w-0">
-      <h2 class="text-xl font-black text-white tracking-tight uppercase">Sinkronisasi web</h2>
-      <p class="text-xs text-zinc-400 mt-1 truncate">
-        {#if isLinked}
-          Terhubung ke <span class="text-zinc-200 font-medium select-text">{eventMapping.hosted_event_name}</span>
-          <span class="text-zinc-500">· {targetName}</span>
-        {:else}
-          Belum terhubung ke event web
-        {/if}
-      </p>
-    </div>
-
-  </div>
-
-  {#if authStatus.mode === "none"}
-    <div class="mt-4 p-3.5 rounded-xl border border-amber-500/35 bg-amber-500/[0.06] flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0" role="status">
-      <div class="flex items-start gap-2.5 text-sm text-amber-100">
-        <svg class="w-4 h-4 mt-0.5 shrink-0 text-amber-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" /></svg>
-        <span>{authStatus.message || "Sinkron web butuh lisensi aktif."} Antrean tetap disimpan dan dikirim setelah lisensi aktif.</span>
-      </div>
-      <button type="button" onclick={openLicensePanel} class="shrink-0 h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl transition-colors cursor-pointer">Buka lisensi</button>
-    </div>
-  {:else if authStatus.blocked_reason}
-    <div class="mt-4 p-3.5 rounded-xl border border-rose-500/35 bg-rose-500/[0.06] flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0" role="alert">
-      <div class="flex items-start gap-2.5 text-sm text-rose-100 min-w-0">
-        <svg class="w-4 h-4 mt-0.5 shrink-0 text-rose-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z" /></svg>
-        <span class="min-w-0">
-          <span class="block font-semibold">Web menolak komputer ini. Pengiriman dijeda 5 menit, atau tekan "Kirim sekarang" di antrean.</span>
-          <span class="block text-xs text-rose-200/80 mt-0.5 select-text break-words">{authStatus.blocked_reason}</span>
-        </span>
-      </div>
-    </div>
-  {:else if authStatus.mode === "legacy"}
-    <p class="mt-3 text-xs text-zinc-500 shrink-0">Memakai token lama, bukan lisensi. Aktifkan lisensi supaya sinkron tetap jalan setelah token lama dimatikan.</p>
-  {/if}
-
-  <!-- Setup: server → event web → live sync -->
-  <div class="grid grid-cols-1 lg:grid-cols-3 gap-3 mt-4 shrink-0">
-    <!-- 1. Server -->
-    <section class="bg-[#181a20] rounded-2xl border border-white/[0.08] p-4 flex flex-col gap-3" aria-labelledby="sync-server-title">
-      <div class="flex items-center gap-2">
-        <span class="w-5 h-5 rounded-full bg-white/[0.08] text-[11px] font-bold text-zinc-300 flex items-center justify-center">1</span>
-        <h3 id="sync-server-title" class="text-sm font-bold text-white">Server web</h3>
-      </div>
-      <div class="grid grid-cols-3 gap-1 bg-[#111215] p-1 rounded-xl border border-white/[0.06]" role="radiogroup" aria-label="Server tujuan">
-        {#each [{ key: "production", label: "Production" }, { key: "local", label: "Dev lokal" }, { key: "custom", label: "Kustom…" }] as opt (opt.key)}
-          {@const selected = syncConfig.mode === opt.key}
-          <button
-            type="button"
-            role="radio"
-            aria-checked={selected}
-            onclick={() => {
-              if (opt.key === "custom") {
-                customUrlInput = syncConfig.mode === "custom" ? syncConfig.url : "http://127.0.0.1:8001";
-                showCustomUrlModal = true;
-              } else {
-                handleSetTarget(opt.key as "local" | "production");
-              }
-            }}
-            class="h-8 rounded-lg text-xs font-semibold transition-colors cursor-pointer {selected ? 'bg-white text-black' : 'text-zinc-400 hover:text-white'}"
-          >
-            {opt.label}
-          </button>
-        {/each}
-      </div>
-      <div class="flex items-center justify-between gap-2 min-w-0">
-        <span class="font-mono text-[11px] text-zinc-400 truncate select-text" title={syncConfig.url}>{syncConfig.url}</span>
-        <button
-          type="button"
-          onclick={handlePing}
-          disabled={isPinging}
-          class="shrink-0 h-8 px-3 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 font-semibold text-xs rounded-lg border border-white/[0.1] transition-colors disabled:opacity-50 cursor-pointer"
-        >
-          {isPinging ? "Menguji…" : "Uji koneksi"}
-        </button>
-      </div>
-      {#if pingResult}
-        <p class="text-xs flex items-center gap-1.5 {pingResult.success ? 'text-emerald-300' : 'text-rose-300'}" role="status">
-          {#if pingResult.success}
-            <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
-            <span>Terhubung · {pingResult.latency_ms} ms</span>
-          {:else}
-            <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
-            <span class="truncate select-text" title={pingResult.message}>Gagal: {pingResult.message}</span>
-          {/if}
-        </p>
-      {/if}
-    </section>
-
-    <!-- 2. Event web -->
-    <section class="bg-[#181a20] rounded-2xl border p-4 flex flex-col gap-3 {isLinked ? 'border-white/[0.08]' : 'border-amber-500/35'}" aria-labelledby="sync-event-title">
-      <div class="flex items-center gap-2">
-        <span class="w-5 h-5 rounded-full bg-white/[0.08] text-[11px] font-bold text-zinc-300 flex items-center justify-center">2</span>
-        <h3 id="sync-event-title" class="text-sm font-bold text-white">Event web</h3>
-      </div>
-      {#if isLinked}
-        <div class="min-w-0">
-          <p class="text-sm font-semibold text-white truncate select-text" title={eventMapping.hosted_event_name || ""}>{eventMapping.hosted_event_name}</p>
-          <p class="text-xs text-zinc-500 mt-0.5 font-mono">ID web {eventMapping.hosted_event_id}</p>
-          {#if eventMapping.is_mismatch}
-            <p class="text-xs text-amber-300 mt-1.5 flex items-center gap-1.5">
-              <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z" /></svg>
-              <span>Namanya beda dengan event lokal</span>
-            </p>
-          {/if}
+    <div class="relative flex-1 min-h-0 flex flex-col">
+      {#if !data.loaded}
+        <div out:bonesOut class="bones absolute inset-0 flex flex-col gap-4" aria-busy="true" aria-label="Memuat sinkronisasi web">
+          <div class="bone h-48 rounded-2xl"></div>
+          <div class="flex-1 min-h-0 grid lg:grid-cols-[1fr_300px] gap-4">
+            <div class="bone rounded-2xl"></div>
+            <div class="space-y-2.5">{#each [1, 2, 3, 4] as n (n)}<div class="bone h-12 rounded-xl"></div>{/each}</div>
+          </div>
         </div>
       {:else}
-        <p class="text-xs text-amber-300 flex items-center gap-1.5">
-          <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z" /></svg>
-          <span>Belum terhubung. Atlet, bagan dan hasil belum bisa dikirim.</span>
-        </p>
-      {/if}
-      <button
-        type="button"
-        onclick={openLinkEventModal}
-        class="mt-auto h-9 px-3.5 font-semibold text-xs rounded-xl transition-colors cursor-pointer {isLinked
-          ? 'bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.1]'
-          : 'bg-white text-black hover:bg-zinc-200 font-bold shadow-md'}"
-      >
-        {isLinked ? "Ganti event web" : "Hubungkan event web"}
-      </button>
-    </section>
+        <div class="flex-1 min-h-0 flex flex-col gap-4">
+          <section class="rounded-2xl border border-white/[0.1] bg-[#181a20] shadow-lg shrink-0" aria-label="Keadaan pengiriman">
+            <div class="px-5 py-5 min-h-[104px] flex flex-wrap items-center gap-x-4 gap-y-3">
+              {#key status.tone}
+                <span in:pop class="w-14 h-14 rounded-2xl border flex items-center justify-center shrink-0 {TONE[status.tone].box}">
+                  {@render icon(TONE[status.tone].icon, status.tone === "busy" ? "w-7 h-7 motion-safe:animate-pulse" : "w-7 h-7", 2.5)}
+                </span>
+              {/key}
+              <div class="flex-1 min-w-[260px]">
+                <p role="status" class="text-2xl font-black text-white tracking-tight leading-tight text-balance break-words">{status.title}</p>
+                {#if status.detail || nextTry}
+                  <p class="mt-1 text-sm text-zinc-300 break-words select-text tabular-nums">
+                    {[status.detail, nextTry && `dicoba lagi dalam ${nextTry} detik`].filter(Boolean).join(" • ")}
+                  </p>
+                {/if}
+              </div>
+              {#if status.action}
+                {@const action = status.action}
+                <button type="button" onclick={() => act(action)} disabled={!!busy && busy !== "send"} aria-busy={busy === "send"} class="{PRIMARY} !h-12 !px-6 !text-base {busy === 'send' ? 'working' : ''}">
+                  {#key status.button}<span in:pop class="relative">{busy === "send" ? "Mengirim…" : status.button}</span>{/key}
+                </button>
+              {/if}
+            </div>
 
-    <!-- 3. Live sync -->
-    <section class="bg-[#181a20] rounded-2xl border border-white/[0.08] p-4 flex flex-col gap-3" aria-labelledby="sync-live-title">
-      <div class="flex items-center gap-2">
-        <span class="w-5 h-5 rounded-full bg-white/[0.08] text-[11px] font-bold text-zinc-300 flex items-center justify-center">3</span>
-        <h3 id="sync-live-title" class="text-sm font-bold text-white">Live sync</h3>
-      </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={liveOn}
-        aria-label="Kirim skor langsung ke web"
-        onclick={handleToggleLiveSync}
-        disabled={isTogglingLive || !activeEvent}
-        class="flex items-center justify-between gap-3 w-full rounded-xl border px-3 py-2.5 text-left transition-colors cursor-pointer disabled:opacity-50 {liveOn ? 'border-emerald-500/40 bg-emerald-500/[0.06]' : 'border-white/[0.08] bg-[#111215] hover:border-white/20'}"
-      >
-        <span class="text-xs font-semibold {liveOn ? 'text-emerald-200' : 'text-zinc-300'}">Kirim skor langsung</span>
-        <span class="relative inline-block w-9 h-5 rounded-full transition shrink-0 {liveOn ? 'bg-emerald-500' : 'bg-zinc-600'}">
-          <span class="absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all {liveOn ? 'left-4.5' : 'left-0.5'}"></span>
-        </span>
-      </button>
-      <p class="text-xs text-zinc-400">
-        {liveOn
-          ? "Status dan hasil partai dikirim ke web saat pertandingan berjalan."
-          : "Mati. Pertandingan tetap berjalan di komputer ini tanpa dikirim ke web."}
-      </p>
-      {#if isLinked && unsentLabel(unsent)}
-        <div class="text-xs text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-2 leading-snug flex items-center justify-between gap-3" role="status">
-          <span class="min-w-0"><strong>{unsentLabel(unsent)}</strong> dari saat live sync mati belum ada di web.</span>
-          {#if liveOn}
-            <button
-              type="button"
-              onclick={askSendUnsent}
-              disabled={isForceSyncing}
-              class="h-9 px-3 shrink-0 rounded-lg border border-amber-500/40 text-xs font-semibold text-amber-100 hover:bg-amber-500/15 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400 disabled:opacity-50 cursor-pointer"
-            >
-              Kirim…
-            </button>
-          {/if}
+            {#if !realWeb}
+              <div class="{LINE} text-amber-200">
+                {@render icon(ROW.stuck.icon)}
+                <span class="flex-1 min-w-[220px] text-sm font-semibold">Dikirim ke web percobaan, bukan ke {WEB}</span>
+                <button type="button" onclick={() => setTarget("production")} disabled={!!busy} class={SECONDARY}>Pakai {WEB}</button>
+              </div>
+            {/if}
+
+            {#each others as head (head.item_id)}
+              <div class="{LINE} text-amber-200">
+                {@render icon(ROW.stuck.icon)}
+                <span class="flex-1 min-w-[220px] text-sm break-words select-text">
+                  <strong class="font-semibold">{head.event_name || "Data tanpa event"} tertahan:</strong>
+                  {reasonText(head.last_error)} • {number.format(head.waiting)} data menunggu
+                </span>
+                {#if head.event_id !== null}
+                  <button type="button" onclick={() => stopOther(head)} disabled={!!busy} class={SECONDARY}>Matikan pengiriman event itu</button>
+                {/if}
+              </div>
+            {/each}
+
+            <div class={LINE}>
+              <span class="text-sm text-zinc-400 shrink-0">Event di web</span>
+              {#if linked}
+                <span class="text-[15px] font-bold text-white truncate min-w-0 select-text" title={d.mapping.hosted_event_name}>{d.mapping.hosted_event_name}</span>
+                {#if d.mapping.is_mismatch}
+                  <span class="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-200 text-[13px] font-semibold">Namanya beda dengan event ini</span>
+                {/if}
+                <button type="button" onclick={openLink} disabled={!!busy} class={SECONDARY}>Ganti</button>
+              {:else}
+                <span class="text-[15px] font-bold text-amber-200">Belum dipilih</span>
+                {#if status.action !== "link"}<button type="button" onclick={openLink} disabled={!!busy} class={SECONDARY}>Pilih</button>{/if}
+              {/if}
+              <span class="ml-auto"><Switch label="Kirim skor selama pertandingan" on={live} busy={busy === "live"} disabled={!activeEvent || (!!busy && busy !== "live")} onflip={flipLive} /></span>
+            </div>
+          </section>
+
+          <div class="flex-1 lg:min-h-[320px] grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_300px] gap-4">
+            <section class="min-h-[280px] lg:min-h-0 rounded-2xl border border-white/[0.08] bg-[#181a20] shadow-lg flex flex-col overflow-hidden" aria-label="Data yang dikirim">
+              {#if d.stats.total_count === 0}
+                <PageNote icon={CLOUD} title="Belum ada yang dikirim ke web" />
+              {:else}
+                <div class="relative p-3 border-b border-white/[0.08] shrink-0">
+                  <span class="absolute left-6 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none">{@render icon("M21 21l-5-5m2-5a7 7 0 11-14 0 7 7 0 0114 0z")}</span>
+                  <input type="search" bind:value={search} placeholder="Cari tatami, pemenang, atau masalah" aria-label="Cari data yang dikirim" class="{FIELD} !pl-11" />
+                </div>
+                <div class="flex-1 min-h-0 overflow-y-auto scrollbar-thin" use:dealChildren={eventId}>
+                  {#each groups as group (group.key)}
+                    <h3 class="sticky top-0 z-10 px-4 py-2 bg-[#111215] border-b border-white/[0.08] text-sm font-bold text-zinc-200 flex items-center gap-2">
+                      {group.label}
+                      <span class="tabular-nums text-zinc-400">{number.format(group.count)}</span>
+                    </h3>
+                    <ul>
+                      {#each group.rows as item (item.id)}
+                        {@const state = rowState(item.status, item.last_error)}
+                        {@const detail = rowDetail(item)}
+                        <li class="flex items-center border-b border-white/[0.05] pr-2">
+                          <button type="button" onclick={() => openRow(item)} class="flex-1 min-w-0 min-h-12 px-4 py-2 flex items-center gap-3 text-left cursor-pointer hover:bg-white/[0.04] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/50">
+                            <span class={ROW[state.key].color}>{@render icon(ROW[state.key].icon)}</span>
+                            <span class="flex-1 min-w-0">
+                              <span class="block text-sm truncate"><strong class="font-semibold text-white">{rowTitle(item)}</strong>{#if detail}<span class="text-zinc-300">{` • ${detail}`}</span>{/if}</span>
+                              {#if state.key === "stuck" || state.key === "refused"}<span class="block text-[13px] text-rose-200 truncate">{reasonText(item.last_error)}</span>{/if}
+                            </span>
+                            <span class={state.key === "skipped" || state.key === "refused" ? `text-[13px] shrink-0 ${ROW[state.key].color}` : "sr-only"}>{state.label}</span>
+                            <span class="w-14 text-right text-[13px] text-zinc-400 tabular-nums shrink-0">{stamp(item.updated_at ?? item.created_at)}</span>
+                          </button>
+                          {#if state.key === "stuck" || state.key === "refused"}
+                            <button
+                              type="button"
+                              onclick={() => {
+                                row = item;
+                                show("skip");
+                              }}
+                              class={SECONDARY}
+                            >
+                              Lewati
+                            </button>
+                          {/if}
+                        </li>
+                      {/each}
+                    </ul>
+                  {:else}
+                    <PageNote icon="M21 21l-5-5m2-5a7 7 0 11-14 0 7 7 0 0114 0z" title="Tidak ada yang cocok">
+                      <button type="button" onclick={() => (search = "")} class={PRIMARY}>Tampilkan semua</button>
+                    </PageNote>
+                  {/each}
+                </div>
+              {/if}
+            </section>
+
+            <div class="flex flex-col gap-2.5">
+              {@render bulk("Ambil atlet dari web", "M12 4v12m0 0l-5-5m5 5l5-5M5 20h14", () => needsLink(() => show("pull")))}
+              {@render bulk("Kirim bagan", "M4 6h5v5h6M4 18h5v-5m6-2h5", () => needsLink(openBagan))}
+              {@render bulk("Kirim jadwal", "M8 3v4m8-4v4M4 10h16M5 5h14a1 1 0 011 1v13a1 1 0 01-1 1H5a1 1 0 01-1-1V6a1 1 0 011-1z", () => needsLink(sendRoster), "roster")}
+              {@render bulk("Kirim semua hasil", "M12 20V8m0 0l-5 5m5-5l5 5M5 4h14", () => needsLink(() => show("results")))}
+              <button type="button" onclick={openTech} class="mt-auto h-10 px-3 rounded-xl text-sm font-semibold text-zinc-400 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40">Info untuk teknisi</button>
+            </div>
+          </div>
         </div>
       {/if}
-      {#if liveOn && !autoSend}
-        <p class="text-[11px] text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5 leading-snug" role="status">
-          <strong>Kirim otomatis sedang mati.</strong> Data baru masuk antrean saja hingga Anda klik <strong>Kirim sekarang</strong> atau aktifkan kembali <strong>Kirim otomatis</strong>.
-        </p>
-      {/if}
-    </section>
-  </div>
-
-  <!-- Bulk transfer -->
-  <section class="mt-3 bg-[#181a20] rounded-2xl border border-white/[0.08] p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 shrink-0" aria-labelledby="sync-bulk-title">
-    <div class="min-w-0">
-      <h3 id="sync-bulk-title" class="text-sm font-bold text-white">Kirim dan tarik data</h3>
-      <p class="text-xs text-zinc-400 mt-0.5">
-        {isLinked ? `${bagans.length} bagan di event ini` : "Hubungkan event web dulu."}
-      </p>
     </div>
-    <div class="flex flex-wrap items-center gap-2">
-      <button
-        type="button"
-        onclick={handlePullAthletes}
-        disabled={isPulling}
-        class="h-9 px-3.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 font-semibold text-xs rounded-xl border border-white/[0.1] transition-colors flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-      >
-        <svg class="w-3.5 h-3.5 text-sky-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
-        <span>{isPulling ? "Menarik…" : "Tarik atlet"}</span>
-      </button>
-      <button
-        type="button"
-        onclick={() => (isLinked ? (showPushBaganModal = true) : openLinkEventModal())}
-        class="h-9 px-3.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 font-semibold text-xs rounded-xl border border-white/[0.1] transition-colors flex items-center gap-1.5 cursor-pointer"
-      >
-        <svg class="w-3.5 h-3.5 text-amber-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" /></svg>
-        <span>Kirim bagan</span>
-      </button>
-      <button
-        type="button"
-        onclick={handlePushRoster}
-        disabled={isPushingRoster}
-        title="Jadwal (roster) dan status live tatami ke halaman detail event di web"
-        class="h-9 px-3.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 font-semibold text-xs rounded-xl border border-white/[0.1] transition-colors flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-      >
-        <svg class="w-3.5 h-3.5 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M8 7V3m8 4V3M4 11h16M5 5h14a1 1 0 011 1v13a1 1 0 01-1 1H5a1 1 0 01-1-1V6a1 1 0 011-1z" /></svg>
-        <span>{isPushingRoster ? "Mengirim…" : "Kirim roster"}</span>
-      </button>
-      <button
-        type="button"
-        onclick={() => (isLinked ? (showForceSyncModal = true) : openLinkEventModal())}
-        class="h-9 px-3.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 font-semibold text-xs rounded-xl border border-white/[0.1] transition-colors flex items-center gap-1.5 cursor-pointer"
-      >
-        <svg class="w-3.5 h-3.5 text-rose-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
-        <span>Kirim ulang semua hasil</span>
-      </button>
-    </div>
-  </section>
-
-  <!-- Queue -->
-  <div class="flex flex-wrap items-center gap-2.5 mt-6 shrink-0">
-    <h3 class="text-sm font-bold text-white">Antrean kirim</h3>
-    <span class="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-white/[0.06] text-zinc-300 border border-white/[0.1] tabular-nums">{queueStats.total_count}</span>
-    <div class="ml-auto flex items-center gap-2">
-      <button
-        type="button"
-        role="switch"
-        aria-checked={autoSend}
-        onclick={handleToggleAutoSend}
-        disabled={isTogglingAutoSend}
-        class="h-9 px-3.5 font-semibold text-xs rounded-xl border transition-colors flex items-center gap-2 cursor-pointer disabled:opacity-50 {autoSend ? 'bg-emerald-500/[0.06] text-emerald-200 border-emerald-500/40' : 'bg-white/[0.04] text-zinc-300 border-white/[0.1] hover:bg-white/[0.08]'}"
-      >
-        <span class="relative inline-block w-7 h-4 rounded-full transition {autoSend ? 'bg-emerald-500' : 'bg-zinc-600'}">
-          <span class="absolute top-0.5 w-3 h-3 rounded-full bg-white transition-all {autoSend ? 'left-3.5' : 'left-0.5'}"></span>
-        </span>
-        <span>Kirim otomatis</span>
-      </button>
-      {#if unsentCount > 0}
-        <button
-          type="button"
-          onclick={handleSendNow}
-          disabled={isSendingNow}
-          class="h-9 px-4 bg-white text-black hover:bg-zinc-200 font-bold text-xs rounded-xl shadow-md transition-colors disabled:opacity-50 cursor-pointer"
-        >
-          {isSendingNow ? "Mengirim…" : "Kirim sekarang"}
-        </button>
-      {/if}
-    </div>
-  </div>
-
-  <!-- One line: what the sender is doing now -->
-  <div class="mt-2 text-xs flex flex-wrap items-center gap-x-2 gap-y-1 shrink-0" role="status" aria-live="polite">
-    {#if !autoSend}
-      <span class="text-amber-300">Kirim otomatis mati.</span>
-      <span class="text-zinc-400">{unsentCount > 0 ? `${unsentCount} item menunggu "Kirim sekarang".` : "Tidak ada yang menunggu."}</span>
-    {:else if heldRow}
-      <span class="text-rose-300 min-w-0">
-        Antrean tertahan di #{heldRow.id} /{heldRow.endpoint}{heldRow.last_error ? `: ${heldRow.last_error}` : ""}
-      </span>
-      {#if thisHead?.paused_until && thisHead.paused_until > nowSecs}
-        <span class="text-zinc-400 tabular-nums">· event ini dijeda {thisHead.paused_until - nowSecs} detik</span>
-      {:else if retryAt > nowSecs}<span class="text-zinc-400 tabular-nums">· coba lagi dalam {retryAt - nowSecs} detik</span>{/if}
-      {#if heldRow.last_error?.includes("404") && isLinked}
-        <button type="button" onclick={() => (showPushBaganModal = true)} class="h-7 px-2.5 bg-white/[0.06] hover:bg-white/[0.12] text-white font-semibold rounded-lg transition-colors cursor-pointer">Kirim bagan</button>
-      {/if}
-    {:else if unsentCount > 0}
-      <span class="text-amber-300">Mengirim {unsentCount} item…</span>
-    {:else}
-      <span class="text-emerald-300">{isLinked && unsentLabel(unsent) ? "Antrean kosong." : "Semua terkirim."}</span>
-    {/if}
-  </div>
-
-  <!-- Other events held by the web (they do not hold this event's rows) -->
-  {#each otherHeads as head (head.item_id)}
-    <div class="mt-1.5 text-xs flex flex-wrap items-center gap-x-2 gap-y-1 shrink-0" role="status">
-      <span class="text-amber-300 min-w-0 select-text break-words">
-        Event lain tertahan: <span class="font-semibold">{head.event_name || "tanpa event"}</span> di #{head.item_id} /{head.endpoint}{head.last_error ? `: ${head.last_error}` : ""}
-      </span>
-      <span class="text-zinc-400 tabular-nums">· {head.waiting} item menunggu</span>
-      {#if head.event_id != null}
-        <button
-          type="button"
-          onclick={() => disableLiveFor(head)}
-          disabled={disablingLiveFor === head.event_id}
-          class="h-7 px-2.5 bg-white/[0.06] hover:bg-white/[0.12] text-white font-semibold rounded-lg transition-colors cursor-pointer disabled:opacity-50"
-        >
-          Matikan live sync event itu
-        </button>
-      {/if}
-    </div>
-  {/each}
-
-  <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 my-3 shrink-0" role="radiogroup" aria-label="Filter antrean">
-    {#each statusTabs as tab (tab.key)}
-      {@const selected = statusFilter === tab.key}
-      <button
-        type="button"
-        role="radio"
-        aria-checked={selected}
-        onclick={() => (statusFilter = tab.key)}
-        class="text-left rounded-xl px-3 py-2.5 border transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 {selected
-          ? 'bg-white/[0.08] border-white/50'
-          : tab.warn
-            ? 'bg-[#181a20] border-rose-500/35 hover:border-rose-500/55'
-            : 'bg-[#181a20] border-white/[0.08] hover:border-white/20'}"
-      >
-        <span class="flex items-center gap-1.5 text-xs font-semibold {tab.warn ? 'text-rose-300' : 'text-zinc-400'}">
-          {#if tab.dot}<span class="w-2 h-2 rounded-full {tab.dot}" aria-hidden="true"></span>{/if}
-          {tab.label}
-        </span>
-        <span class="block mt-1 text-2xl font-black font-mono tabular-nums {tab.warn ? 'text-rose-300' : 'text-white'}">{tab.count}</span>
-      </button>
-    {/each}
-  </div>
-
-  <div class="flex flex-wrap items-center gap-2 mb-3 shrink-0">
-    <div class="relative flex-1 min-w-[220px]">
-      <svg class="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
-      <input
-        type="text"
-        bind:value={searchKeyword}
-        placeholder="Cari nomor item, endpoint, pemenang, atau error"
-        aria-label="Cari antrean"
-        class="w-full h-9 bg-[#181a20] text-sm text-white pl-9 pr-9 rounded-xl border border-white/[0.1] focus:border-white outline-none transition-colors placeholder-zinc-500 select-text"
-      />
-      {#if searchKeyword}
-        <button
-          type="button"
-          onclick={() => (searchKeyword = "")}
-          aria-label="Hapus pencarian"
-          class="absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] cursor-pointer"
-        >
-          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
-        </button>
-      {/if}
-    </div>
-    {#if queueStats.synced_count > 0}
-      <button
-        type="button"
-        onclick={handleClearSynced}
-        class="h-9 px-3.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 font-semibold text-xs rounded-xl border border-white/[0.1] transition-colors cursor-pointer"
-      >
-        Bersihkan yang terkirim
-      </button>
-    {/if}
-  </div>
-
-  <div class="rounded-2xl border border-white/[0.08] bg-[#181a20] overflow-x-auto shrink-0">
-    <table class="w-full text-left text-sm">
-      <thead class="bg-[#111215] text-zinc-400 text-xs font-semibold border-b border-white/[0.08]">
-        <tr>
-          <th scope="col" class="px-4 py-2.5 w-16">No.</th>
-          <th scope="col" class="px-4 py-2.5">Data</th>
-          <th scope="col" class="px-4 py-2.5 w-28">Status</th>
-          <th scope="col" class="px-4 py-2.5 w-24">Percobaan</th>
-          <th scope="col" class="px-4 py-2.5">Error</th>
-          <th scope="col" class="px-4 py-2.5 w-48 text-right">Aksi</th>
-        </tr>
-      </thead>
-      <tbody class="divide-y divide-white/[0.04] select-text">
-        {#if filteredQueue.length === 0}
-          <tr>
-            <td colspan="6" class="py-10 text-center text-zinc-500 text-sm">
-              {searchKeyword.trim() ? "Tidak ada item yang cocok." : statusFilter === "all" ? "Antrean kosong." : "Tidak ada item dengan status ini."}
-            </td>
-          </tr>
-        {:else}
-          {#each filteredQueue as item (item.id)}
-            {@const st = statusInfo(item.status)}
-            <tr class="hover:bg-white/[0.02] transition-colors align-top">
-              <td class="px-4 py-2.5 font-mono text-xs text-zinc-500 tabular-nums">#{item.id}</td>
-              <td class="px-4 py-2.5">
-                <span class="font-mono text-xs text-zinc-200">/{item.endpoint}</span>
-                {#if item.ring || (item.round && item.urutan) || item.score || item.winner}
-                  <span class="block text-xs text-zinc-400 mt-0.5">
-                    {[item.ring ? `Tatami ${item.ring}` : "", item.round && item.urutan ? `Babak ${item.round} partai ${item.urutan}` : "", item.score || ""].filter(Boolean).join(" · ")}
-                    {#if item.winner}<span class="text-zinc-200"> · {item.winner}</span>{/if}
-                  </span>
-                {/if}
-              </td>
-              <td class="px-4 py-2.5">
-                <span class="inline-flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap {st.cls}">
-                  <span class="w-2 h-2 rounded-full shrink-0 {st.dot}" aria-hidden="true"></span>
-                  {st.label}
-                </span>
-              </td>
-              <td class="px-4 py-2.5 font-mono text-xs text-zinc-400 tabular-nums">{item.retry_count > 0 ? `${item.retry_count}×` : "–"}</td>
-              <td class="px-4 py-2.5 text-xs font-mono text-rose-300 max-w-xs">
-                <span class="block truncate" title={item.last_error || ""}>{item.last_error || ""}</span>
-                {#if !item.last_error}<span class="text-zinc-600">–</span>{/if}
-              </td>
-              <td class="px-4 py-2 select-none">
-                <div class="flex items-center justify-end gap-1">
-                  {#if item.status === "failed" || item.status === "pending" || item.status === "abandoned"}
-                    <button
-                      type="button"
-                      onclick={() => handleMarkSynced(item)}
-                      aria-label={`Lewati item #${item.id}`}
-                      title="Tandai terkirim tanpa mengirim"
-                      class="h-8 px-2.5 text-zinc-400 hover:text-white hover:bg-white/[0.08] font-semibold text-xs rounded-lg transition-colors cursor-pointer"
-                    >
-                      Lewati
-                    </button>
-                  {/if}
-                  <button
-                    type="button"
-                    onclick={() => openPayloadModal(item)}
-                    aria-label={`Lihat data item #${item.id}`}
-                    title="Lihat data (JSON)"
-                    class="w-9 h-9 flex items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"
-                  >
-                    <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" /></svg>
-                  </button>
-                </div>
-              </td>
-            </tr>
-          {/each}
-        {/if}
-      </tbody>
-    </table>
-  </div>
   {/if}
 </div>
 
-<!-- ================= MODALS ================= -->
-
-<!-- Modal Link Event -->
-{#if showLinkModal}
-  <div
-    class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-    role="presentation"
-    onmousedown={(e) => { if (e.target === e.currentTarget && !isLoadingHostedEvents) showLinkModal = false; }}
-  >
-    <div role="dialog" aria-modal="true" class="bg-[#181a20] rounded-2xl border border-white/[0.12] w-full max-w-md shadow-2xl p-6 space-y-4">
-      <div class="flex items-center justify-between pb-3 border-b border-white/[0.08]">
-        <h3 class="text-base font-bold text-white">Hubungkan event web</h3>
-        <button type="button" onclick={() => (showLinkModal = false)} aria-label="Tutup" class="w-9 h-9 -m-2 flex items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"><svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg></button>
+{#if open === "link"}
+  <Dialog title="Pilih event di web" submit="Hubungkan" submitting="Menghubungkan…" busy={busy === "link"} disabled={hostedState !== "ready" || !hostedId} error={dialogError} onclose={close} onsubmit={link}>
+    {#if hostedState === "loading"}
+      <div class="bones" aria-busy="true" aria-label="Mengambil daftar event dari web"><div class="bone h-11 rounded-xl"></div></div>
+    {:else if hostedState === "failed"}
+      <button type="button" onclick={openLink} class={SECONDARY}>Coba lagi</button>
+    {:else if hosted.length === 0}
+      <p class="text-sm text-amber-200 leading-relaxed">Belum ada event web untuk lisensi ini. Minta admin Ambrilindo menambahkannya.</p>
+    {:else}
+      <div in:arrive={{ y: 8 }}>
+        <label for="hosted-event" class={LABEL}>{activeEvent?.nama_event ?? "Event ini"} dikirim ke</label>
+        <FuzzySelect id="hosted-event" items={hostedOptions} bind:value={hostedId} placeholder="Pilih event" class="w-full" />
       </div>
-
-      <div class="space-y-3">
-        <div class="bg-[#111215] p-3 rounded-xl border border-white/[0.06] text-xs space-y-1">
-          <div class="flex justify-between">
-            <span class="text-zinc-500">Server</span>
-            <span class="text-zinc-200 font-bold">{syncConfig.label}</span>
-          </div>
-          <div class="flex justify-between">
-            <span class="text-zinc-500">Event lokal</span>
-            <span class="text-zinc-200 font-bold">{activeEvent?.nama_event}</span>
-          </div>
-        </div>
-
-        {#if isLoadingHostedEvents}
-          <div class="py-4 text-center text-xs text-zinc-500">Mengambil daftar event dari web…</div>
-        {:else if hostedEvents.length === 0 && authStatus.mode === "license"}
-          <p class="text-xs text-amber-200 bg-amber-500/[0.06] border border-amber-500/30 rounded-xl p-3 leading-relaxed">
-            Belum ada event web yang diizinkan untuk lisensi ini. Minta admin Ambrilindo menambahkan event di halaman Lisensi Desktop, lalu buka dialog ini lagi.
-          </p>
-        {:else}
-          <div>
-            <div class="text-xs font-semibold text-zinc-300 mb-1">Event di web</div>
-            <FuzzySelect
-              items={hostedEventOptions}
-              bind:value={selectedHostedId}
-              placeholder="Pilih event"
-              allowClear={true}
-              clearLabel="Kosongkan pilihan"
-              clearValue={null}
-              class="w-full"
-            />
-          </div>
-        {/if}
-      </div>
-
-      <div class="flex items-center justify-end gap-2 pt-3 border-t border-white/[0.08]">
-        <button type="button" onclick={() => (showLinkModal = false)} class="px-4 py-2 text-xs font-semibold text-zinc-400 hover:text-white cursor-pointer">Batal</button>
-        <button
-          type="button"
-          onclick={handleSaveEventMapping}
-          disabled={!selectedHostedId || isLoadingHostedEvents}
-          class="bg-white text-black font-bold text-xs px-4 py-2 rounded-xl transition hover:bg-zinc-200 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-        >
-          Hubungkan
-        </button>
-      </div>
-    </div>
-  </div>
-{/if}
-
-<!-- Modal Push Bagan -->
-{#if showPushBaganModal}
-  <div
-    class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-    role="presentation"
-    onmousedown={(e) => { if (e.target === e.currentTarget && !isPushing) showPushBaganModal = false; }}
-  >
-    <div role="dialog" aria-modal="true" class="bg-[#181a20] rounded-2xl border border-white/[0.12] w-full max-w-md shadow-2xl p-6 space-y-4">
-      <div class="flex items-center justify-between pb-3 border-b border-white/[0.08]">
-        <h3 class="text-base font-bold text-white">Kirim bagan ke web</h3>
-        <button type="button" onclick={() => (showPushBaganModal = false)} disabled={isPushing} aria-label="Tutup" class="w-9 h-9 -m-2 flex items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer disabled:opacity-40"><svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg></button>
-      </div>
-
-      <div class="space-y-3">
-        <label class="p-3 rounded-xl border border-white/[0.08] bg-[#111215] flex items-center gap-3 cursor-pointer has-[:checked]:border-white/40">
-          <input type="radio" name="push_scope" value="all" bind:group={pushScope} class="accent-white cursor-pointer" />
-          <div>
-            <div class="text-xs font-bold text-white">Semua bagan ({bagans.length})</div>
-          </div>
-        </label>
-
-        <label class="p-3 rounded-xl border border-white/[0.08] bg-[#111215] flex items-center gap-3 cursor-pointer has-[:checked]:border-white/40">
-          <input type="radio" name="push_scope" value="selected" bind:group={pushScope} class="accent-white cursor-pointer" />
-          <div>
-            <div class="text-xs font-bold text-white">Pilih bagan</div>
-          </div>
-        </label>
-
-        {#if pushScope === "selected"}
-          <div class="max-h-48 overflow-y-auto space-y-1 p-2 bg-[#111215] rounded-xl border border-white/[0.06] scrollbar-thin">
-            {#each bagans as b}
-              <label class="flex items-center gap-2 p-1.5 hover:bg-white/[0.04] rounded-lg text-xs cursor-pointer">
-                <input type="checkbox" value={b.id} bind:group={selectedBaganIds} class="accent-white rounded cursor-pointer" />
-                <span class="text-zinc-300 font-medium">{b.nama_bagan || `Bagan #${b.id}`}</span>
-              </label>
+    {/if}
+  </Dialog>
+{:else if open === "pull"}
+  <Dialog title="Ambil atlet dari web?" submit="Ambil atlet" submitting="Mengambil…" busy={busy === "pull"} error={dialogError} onclose={close} onsubmit={pull}>
+    <ul class="space-y-2.5 text-sm text-zinc-200">
+      <li class="flex gap-2.5"><span class="text-emerald-400">{@render icon(TONE.good.icon, "w-5 h-5", 2.5)}</span>Atlet baru dari {d.mapping.hosted_event_name} ditambahkan</li>
+      <li class="flex gap-2.5"><span class="text-emerald-400">{@render icon(TONE.good.icon, "w-5 h-5", 2.5)}</span>Atlet yang sudah ada disamakan dengan web</li>
+      <li class="flex gap-2.5"><span class="text-emerald-400">{@render icon(TONE.good.icon, "w-5 h-5", 2.5)}</span>Tidak ada atlet yang dihapus</li>
+    </ul>
+  </Dialog>
+{:else if open === "bagan"}
+  <Dialog title="Kirim bagan ke web" submit={everyBagan ? "Kirim semua bagan" : `Kirim ${chosenBagans.length} bagan`} submitting="Mengirim…" busy={busy === "bagan"} disabled={d.bagans.length === 0 || (!everyBagan && chosenBagans.length === 0)} error={dialogError} onclose={close} onsubmit={sendBagans}>
+    {#if d.bagans.length === 0}
+      <p class="text-sm text-amber-200">Event ini belum punya bagan.</p>
+    {:else}
+      <Segmented label="Bagan yang dikirim" options={[{ value: true, label: "Semua", count: d.bagans.length }, { value: false, label: "Pilih sendiri" }]} value={everyBagan} onpick={(v) => (everyBagan = v)} />
+      {#if !everyBagan}
+        <div in:arrive={{ y: 8 }} class="mt-3">
+          <input type="search" bind:value={baganSearch} placeholder="Cari bagan" aria-label="Cari bagan" class={FIELD} />
+          <div class="mt-2 h-60 overflow-y-auto rounded-xl border border-white/[0.1] bg-[#111215] p-1 scrollbar-thin">
+            {#each foundBagans as b (b.id)}
+              {@const on = chosenBagans.includes(b.id)}
+              <button type="button" role="checkbox" aria-checked={on} onclick={() => (chosenBagans = on ? chosenBagans.filter((id) => id !== b.id) : [...chosenBagans, b.id])} class="w-full min-h-10 px-3 py-2 rounded-lg flex items-center gap-3 text-sm text-left text-zinc-200 hover:bg-white/[0.06] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/50">
+                <Tick {on} />{baganName(b)}
+              </button>
+            {:else}
+              <p class="p-3 text-sm text-zinc-400">Tidak ada yang cocok</p>
             {/each}
           </div>
-        {/if}
-      </div>
-
-      <div class="flex items-center justify-end gap-2 pt-3 border-t border-white/[0.08]">
-        <button type="button" onclick={() => (showPushBaganModal = false)} disabled={isPushing} class="px-4 py-2 text-xs font-semibold text-zinc-400 hover:text-white disabled:opacity-40 cursor-pointer">Batal</button>
-        <button
-          type="button"
-          onclick={handleConfirmPushBagan}
-          disabled={isPushing || (pushScope === "selected" && selectedBaganIds.length === 0)}
-          class="bg-white text-black font-bold text-xs px-5 py-2 rounded-xl transition hover:bg-zinc-200 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-        >
-          {isPushing ? "Mengirim…" : "Kirim bagan"}
-        </button>
-      </div>
-    </div>
-  </div>
-{/if}
-
-<!-- Modal Force Sync -->
-{#if showForceSyncModal}
-  <div
-    class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-    role="presentation"
-    onmousedown={(e) => { if (e.target === e.currentTarget && !isForceSyncing) showForceSyncModal = false; }}
-  >
-    <div role="dialog" aria-modal="true" class="bg-[#181a20] rounded-2xl border border-white/[0.12] w-full max-w-sm shadow-2xl p-6 space-y-4">
-      <div class="flex items-center justify-between pb-3 border-b border-white/[0.08]">
-        <h3 class="text-base font-bold text-white">Kirim ulang semua hasil?</h3>
-        <button type="button" onclick={() => (showForceSyncModal = false)} disabled={isForceSyncing} aria-label="Tutup" class="w-9 h-9 -m-2 flex items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer disabled:opacity-40"><svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg></button>
-      </div>
-      <p class="text-xs text-zinc-300 leading-relaxed">
-        Semua hasil partai yang sudah selesai di komputer ini dikirim lagi ke web. Dipakai bila hasil di web tertinggal atau berbeda.
-      </p>
-      <div class="flex items-center justify-end gap-2 pt-3 border-t border-white/[0.08]">
-        <button type="button" onclick={() => (showForceSyncModal = false)} disabled={isForceSyncing} class="px-4 py-2 text-xs font-semibold text-zinc-400 hover:text-white disabled:opacity-40 cursor-pointer">Batal</button>
-        <button type="button" onclick={handleConfirmForceSync} disabled={isForceSyncing} class="bg-white text-black hover:bg-zinc-200 font-bold text-xs px-5 py-2 rounded-xl transition disabled:opacity-50 cursor-pointer">
-          {isForceSyncing ? "Mengirim…" : "Kirim ulang hasil"}
-        </button>
-      </div>
-    </div>
-  </div>
-{/if}
-
-<!-- Modal Payload JSON -->
-{#if showPayloadModal}
-  <div
-    class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-    role="presentation"
-    onmousedown={(e) => { if (e.target === e.currentTarget) showPayloadModal = false; }}
-  >
-    <div role="dialog" aria-modal="true" class="bg-[#181a20] rounded-2xl border border-white/[0.12] w-full max-w-lg shadow-2xl p-6 space-y-4">
-      <div class="flex items-center justify-between pb-3 border-b border-white/[0.08]">
-        <h3 class="text-base font-bold text-white">Data item #{selectedPayloadId}</h3>
-        <button type="button" onclick={() => (showPayloadModal = false)} aria-label="Tutup" class="w-9 h-9 -m-2 flex items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"><svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg></button>
-      </div>
-      <pre class="bg-[#111215] p-3 rounded-xl border border-white/[0.08] font-mono text-xs text-zinc-200 overflow-auto max-h-80 select-text whitespace-pre-wrap">{selectedPayloadJson}</pre>
-      <div class="flex items-center justify-end gap-2 pt-3 border-t border-white/[0.08]">
-        <button type="button" onclick={copyPayloadJson} class="bg-zinc-800 hover:bg-zinc-700 text-white font-bold text-xs px-3 py-1.5 rounded-lg border border-white/[0.08] transition cursor-pointer">
-          Salin
-        </button>
-        <button type="button" onclick={() => (showPayloadModal = false)} class="bg-white text-black font-bold text-xs px-4 py-1.5 rounded-xl transition hover:bg-zinc-200 cursor-pointer">
-          Tutup
-        </button>
-      </div>
-    </div>
-  </div>
-{/if}
-
-<!-- Modal Custom URL -->
-{#if showCustomUrlModal}
-  <div
-    class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-    role="presentation"
-    onmousedown={(e) => { if (e.target === e.currentTarget) showCustomUrlModal = false; }}
-  >
-    <div role="dialog" aria-modal="true" class="bg-[#181a20] rounded-2xl border border-white/[0.12] w-full max-w-sm shadow-2xl p-6 space-y-4">
-      <div class="flex items-center justify-between pb-3 border-b border-white/[0.08]">
-        <h3 class="text-base font-bold text-white">Server kustom</h3>
-        <button type="button" onclick={() => (showCustomUrlModal = false)} aria-label="Tutup" class="w-9 h-9 -m-2 flex items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"><svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg></button>
-      </div>
-      <form
-        onsubmit={(e) => {
-          e.preventDefault();
-          const trimmed = customUrlInput.trim();
-          if (!trimmed) return;
-          showCustomUrlModal = false;
-          handleSetTarget("custom", trimmed);
-        }}
-        class="space-y-4"
-      >
-        <input
-          type="text"
-          bind:value={customUrlInput}
-          placeholder="http://192.168.1.100:8001"
-          class="w-full bg-[#111215] text-xs text-white p-2.5 rounded-xl border border-white/[0.08] focus:border-white outline-none font-mono select-text"
-        />
-        <div class="flex items-center justify-end gap-2 pt-3 border-t border-white/[0.08]">
-          <button type="button" onclick={() => (showCustomUrlModal = false)} class="px-4 py-2 text-xs font-semibold text-zinc-400 hover:text-white cursor-pointer">Batal</button>
-          <button
-            type="submit"
-            disabled={!customUrlInput.trim()}
-            class="bg-white text-black font-bold text-xs px-4 py-2 rounded-xl transition hover:bg-zinc-200 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-          >
-            Terapkan
-          </button>
         </div>
-      </form>
+      {/if}
+    {/if}
+  </Dialog>
+{:else if open === "results" || open === "missed"}
+  <Dialog title={open === "missed" ? "Kirim yang tertinggal?" : "Kirim semua hasil ke web?"} submit="Kirim sekarang" submitting="Mengirim…" cancelLabel={open === "missed" ? "Nanti saja" : "Batal"} busy={busy === "results"} error={dialogError} onclose={close} onsubmit={sendResults}>
+    <ul class="space-y-2.5 text-sm">
+      {#if open === "missed"}<li class="flex gap-2.5 text-white font-semibold"><span class="text-amber-300">{@render icon(ROW.stuck.icon)}</span>{missedLabel(d.missed)} belum ada di web</li>{/if}
+      <li class="flex gap-2.5 text-zinc-200"><span class="text-emerald-400">{@render icon(TONE.good.icon, "w-5 h-5", 2.5)}</span>Semua bagan dan hasil di web dibuat sama persis dengan laptop ini</li>
+      <li class="flex gap-2.5 text-amber-200"><span class="text-amber-300">{@render icon(ROW.stuck.icon)}</span>Jangan dikirim kalau hasil di web lebih baru</li>
+    </ul>
+  </Dialog>
+{:else if open === "skip" && row}
+  <Dialog title="Lewati {rowTitle(row).toLowerCase()} ini?" submit="Lewati" submitting="Melewati…" danger busy={busy === "skip"} error={dialogError} onclose={close} onsubmit={skip}>
+    <ul class="space-y-2.5 text-sm">
+      {#if rowDetail(row)}<li class="text-white font-semibold">{rowDetail(row)}</li>{/if}
+      <li class="flex gap-2.5 text-rose-200"><span class="text-rose-400">{@render icon(TONE.bad.icon, "w-5 h-5", 2.5)}</span>Data ini tidak dikirim ke web</li>
+      <li class="flex gap-2.5 text-zinc-300"><span class="text-emerald-400">{@render icon(TONE.good.icon, "w-5 h-5", 2.5)}</span>Hasil di laptop ini tetap ada, dan bisa disusulkan dengan "Kirim semua hasil"</li>
+    </ul>
+  </Dialog>
+{:else if open === "row" && row}
+  {@const item = row}
+  {@const state = rowState(item.status, item.last_error)}
+  <Dialog title={rowTitle(item)} width="max-w-lg" onclose={close}>
+    <div class="space-y-4">
+      {#if rowDetail(item)}<p class="text-[15px] text-white font-semibold">{rowDetail(item)}</p>{/if}
+      <p class="flex items-center gap-2.5 text-sm {ROW[state.key].color}">{@render icon(ROW[state.key].icon)}{state.label}, {stamp(item.updated_at ?? item.created_at)}</p>
+      {#if item.last_error && state.key !== "sent"}<p class="text-sm text-rose-200">{reasonText(item.last_error)}</p>{/if}
+      <details class="text-sm text-zinc-300 rounded-xl border border-white/[0.1] bg-[#111215]">
+        <summary class="px-3.5 py-3 cursor-pointer font-semibold hover:text-white rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40">Info untuk teknisi</summary>
+        <div class="px-3.5 pb-3.5 space-y-2 font-mono text-xs select-text break-words">
+          <p>#{item.id} /{item.endpoint}, {item.retry_count} percobaan</p>
+          {#if item.kode_realtime}<p>{item.kode_realtime}</p>{/if}
+          {#if item.last_error}<p class="text-rose-200">{item.last_error}</p>{/if}
+          <pre class="max-h-52 overflow-auto whitespace-pre-wrap scrollbar-thin">{pretty(item.payload)}</pre>
+          <button type="button" onclick={copyRow} class="{SECONDARY} font-sans">Salin data</button>
+        </div>
+      </details>
+      <div class="flex flex-wrap justify-end gap-2">
+        {#if state.key !== "sent" && state.key !== "skipped"}<button type="button" onclick={() => show("skip")} class={SECONDARY}>Lewati</button>{/if}
+        <button type="button" data-cancel onclick={close} class={PRIMARY}>Tutup</button>
+      </div>
     </div>
-  </div>
-{/if}
+  </Dialog>
+{:else if open === "tech"}
+  <Dialog title="Info untuk teknisi" width="max-w-xl" error={dialogError} busy={busy === "target"} onclose={close} onsubmit={() => target === "custom" && address.trim() && setTarget("custom")}>
+    <div class="space-y-5">
+      <div>
+        <p class={LABEL}>Server tujuan</p>
+        <Segmented label="Server tujuan" options={[{ value: "production", label: WEB }, { value: "local", label: "Percobaan di laptop ini" }, { value: "custom", label: "Alamat lain" }]} value={target} onpick={pickTarget} />
+        {#if target === "custom"}
+          <div in:arrive={{ y: 8 }} class="mt-2 flex gap-2">
+            <input type="text" bind:value={address} aria-label="Alamat server" placeholder="http://192.168.1.100:8001" class="{FIELD} font-mono" />
+            <button type="submit" disabled={!address.trim() || !!busy} class="{PRIMARY} !h-11">Pakai</button>
+          </div>
+        {/if}
+        <div class="mt-3 flex flex-wrap items-center gap-3">
+          <button type="button" onclick={testWeb} disabled={!!busy} class={SECONDARY}>{busy === "ping" ? "Mengetes…" : "Tes koneksi"}</button>
+          {#if ping}
+            <p in:pop role="status" class="flex-1 min-w-0 text-sm break-words select-text {ping.success ? 'text-emerald-300' : 'text-rose-300'}">{ping.success ? `Tersambung, ${ping.latency_ms} ms` : ping.message}</p>
+          {:else}
+            <p class="flex-1 min-w-0 text-sm font-mono text-zinc-400 truncate select-text">{d.config.url}</p>
+          {/if}
+        </div>
+      </div>
 
-<!-- Reusable Bulletproof Confirmation Modal (Zero Browser confirm()) -->
-<ConfirmModal
-  open={confirmModalConfig.open}
-  title={confirmModalConfig.title}
-  message={confirmModalConfig.message}
-  confirmText={confirmModalConfig.confirmText}
-  cancelText={confirmModalConfig.cancelText}
-  isDestructive={confirmModalConfig.isDestructive}
-  isLoading={confirmModalConfig.isLoading}
-  onConfirm={confirmModalConfig.onConfirm}
-  onCancel={closeConfirmModal}
-/>
+      <div class="flex flex-wrap items-center gap-2">
+        <Switch label="Kirim otomatis" on={d.auto} busy={busy === "auto"} onflip={flipAuto} />
+        <button type="button" onclick={clearSent} disabled={!!busy || d.stats.synced_count === 0} class="{SECONDARY} !h-11">Bersihkan {number.format(d.stats.synced_count)} catatan terkirim</button>
+      </div>
+
+      <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm">
+        <dt class="text-zinc-400">Event di web</dt>
+        <dd class="select-text">{d.mapping.hosted_event_id ? `ID ${d.mapping.hosted_event_id}` : "Belum dipilih"}</dd>
+        <dt class="text-zinc-400">Izin</dt>
+        <dd class={d.auth.mode === "license" ? "" : "text-amber-200"}>{d.auth.mode === "license" ? "Lisensi" : d.auth.mode === "legacy" ? "Token lama, aktifkan lisensi sebelum token ini dimatikan" : d.auth.message || "Belum ada lisensi"}</dd>
+      </dl>
+    </div>
+  </Dialog>
+{/if}

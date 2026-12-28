@@ -8,6 +8,8 @@
   import "@fontsource/oswald/700.css";
   import "@fontsource/roboto/900.css";
   import "@fontsource/inter/600.css";
+  import type { PictureBox } from "$lib/cover_settings";
+  import { piece } from "$lib/print_design/fields";
   import { DEFAULT_COVER_BACKGROUND } from "$lib/cover_settings";
 
   interface Props {
@@ -21,8 +23,13 @@
     /** Resolved image URL for the logo card, or null for no card. */
     logoUrl: string | null;
     backgroundUrl?: string | null;
+    /** Place of the background on the sheet; null = fills it. */
+    backgroundBox?: PictureBox | null;
     /** keep the title on one line (shrinks the text to fit), e.g. "BAGAN: DAY 1 - TATAMI 1" */
     judulOneLine?: boolean;
+    /** Names of the fields the title and the line below it come from. */
+    judulField?: string;
+    tempatField?: string;
   }
 
   let {
@@ -35,7 +42,10 @@
     showSupportedBy,
     logoUrl,
     backgroundUrl = null,
+    backgroundBox = null,
     judulOneLine = false,
+    judulField = "judul_sampul",
+    tempatField = "gedung_sampul",
   }: Props = $props();
 
   // One-line title: the text column is 405 units wide; Roboto 900 caps run ~0.64 em per character
@@ -44,42 +54,51 @@
 
 <div class="cover-sheet">
   <div class="cover-grid">
-    <img class="cover-bg" src={backgroundUrl || DEFAULT_COVER_BACKGROUND} alt="" />
+    <img
+      class="cover-bg"
+      {...piece("latar", "Gambar latar")}
+      data-src={backgroundUrl ? "" : "img:sampul"}
+      data-locked
+      src={backgroundUrl || DEFAULT_COVER_BACKGROUND}
+      alt=""
+      style={backgroundUrl && backgroundBox ? `inset: auto; left: ${backgroundBox.x}%; top: ${backgroundBox.y}%; width: ${backgroundBox.w}%; height: ${backgroundBox.h}%;` : undefined}
+    />
 
     {#if federasi}
-      <div class="cover-federasi">{federasi}</div>
+      <div class="cover-federasi" {...piece("federasi", "Tulisan atas", "{tulisan_atas}")}>{federasi}</div>
     {/if}
 
     {#if logoUrl}
-      <div class="cover-logo-card">
+      <div class="cover-logo-card" {...piece("logo", "Logo")} data-image data-src="field:logo_sampul">
         <img src={logoUrl} alt="Logo event" />
       </div>
     {/if}
 
     <div class="cover-text">
       {#if badge}
-        <div class="cover-badge">{badge}</div>
+        <div class="cover-badge" {...piece("label", "Label", "{label_sampul}")}>{badge}</div>
       {/if}
       {#if judul}
         <div
           class="cover-judul"
+          {...piece("judul", "Judul", `{${judulField}}`)}
           class:one-line={judulOneLine}
           style={judulOneLine ? `font-size: calc(${judulSize} * var(--u)); line-height: calc(${judulSize * 1.1} * var(--u));` : undefined}
         >{judul}</div>
       {/if}
       {#if namaEvent}
-        <div class="cover-event">{namaEvent}</div>
+        <div class="cover-event" {...piece("event", "Nama event", "{nama_event_sampul}")}>{namaEvent}</div>
       {/if}
       {#if tempat || tanggal}
         <div class="cover-meta">
-          {#if tempat}<div>{tempat}</div>{/if}
-          {#if tanggal}<div>{tanggal}</div>{/if}
+          {#if tempat}<div {...piece("tempat", "Tempat", `{${tempatField}}`)}>{tempat}</div>{/if}
+          {#if tanggal}<div {...piece("tanggal", "Tanggal", "{tanggal_sampul}")}>{tanggal}</div>{/if}
         </div>
       {/if}
     </div>
 
     {#if showSupportedBy}
-      <div class="cover-supported">SUPPORTED BY:</div>
+      <div class="cover-supported" {...piece("supported", "Supported by")}>SUPPORTED BY:</div>
     {/if}
   </div>
 </div>
@@ -109,6 +128,8 @@
     inset: 0;
     width: 100%;
     height: 100%;
+    /* wider than the sheet when somebody made it bigger */
+    max-width: none;
     object-fit: cover;
     display: block;
   }

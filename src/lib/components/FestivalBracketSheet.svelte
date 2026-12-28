@@ -18,6 +18,8 @@
     interactive?: boolean;
     isDarkMode?: boolean;
     onMatchClick?: (m: DetailBaganItem) => void;
+    /** A final was clicked whose athletes are not known yet. */
+    onNotReady?: () => void;
   }
 
   let {
@@ -35,6 +37,7 @@
     interactive = false,
     isDarkMode = false,
     onMatchClick = () => {},
+    onNotReady = () => {},
   }: Props = $props();
 
   let derivedDiscipline = $derived.by(() => {
@@ -76,11 +79,14 @@
     return result;
   });
 
+  const athletesIn = (g: { semi1: DetailBaganItem | null; semi2: DetailBaganItem | null; final: DetailBaganItem | null }) =>
+    new Set([g.semi1, g.semi2, g.final].flatMap((m) => [m?.atlet1_id, m?.atlet2_id]).filter(Boolean)).size;
+
   let totalSlots = $derived(groups.length <= 4 ? 4 : 6);
   let effectiveLayout = $derived(layoutTemplate === "bands" ? "bands" : "quadrant");
 </script>
 
-<div class="festival-sheet-container w-full h-full flex flex-col justify-between {isDarkMode ? 'dark-mode text-white' : 'text-slate-900'}">
+<div class="festival-sheet-container {interactive ? 'on-screen' : ''} w-full h-full flex flex-col justify-between {isDarkMode ? 'dark-mode text-white' : 'text-slate-900'}">
   {#if showHeader}
     <!-- Top Tournament Header Banner (Exact match to BaganView) -->
     <div class="bracket-banner relative flex items-center justify-center pb-2 pt-1 border-b-2 {isDarkMode ? 'border-white/[0.15]' : 'border-slate-900'} mb-1.5 shrink-0">
@@ -130,10 +136,10 @@
                 </span>
               </div>
               <div class="flex items-center space-x-2">
-                <span class="text-[9px] font-mono font-bold text-slate-500">4 ATLET</span>
+                <span class="text-[9px] font-mono font-bold text-slate-500">{athletesIn(grp.matches)} ATLET</span>
                 {#if grp.isCompleted}
                   <span class="no-print px-1.5 py-px rounded font-mono font-bold text-[8px] uppercase bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1">
-                    <span>🏆</span>
+                    <svg class="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
                     <span>SELESAI</span>
                   </span>
                 {/if}
@@ -208,10 +214,10 @@
                   </div>
 
                   <div class="flex items-center space-x-2">
-                    <span class="text-[9px] font-mono font-bold text-slate-500">4 ATLET</span>
+                    <span class="text-[9px] font-mono font-bold text-slate-500">{athletesIn(grp.matches)} ATLET</span>
                     {#if grp.isCompleted}
                       <span class="no-print px-1.5 py-px rounded font-mono font-bold text-[8px] uppercase bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1">
-                        <span>🏆</span>
+                        <svg class="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
                         <span>SELESAI</span>
                       </span>
                     {/if}
@@ -277,6 +283,9 @@
               </div>
             {:else}
               <!-- Clean Empty Quadrant Slot with official text -->
+              {#if interactive}
+              <div class="flex items-center justify-center p-4 {isDarkMode ? 'bg-[#12141a]' : 'bg-slate-50/80'} flex-1 h-full w-full"><span class="text-xs font-semibold {isDarkMode ? 'text-zinc-400' : 'text-slate-400'}">Grup {gNum} tidak dipakai</span></div>
+              {:else}
               <div class="group-quadrant group-quadrant-empty flex flex-col items-center justify-center p-4 {isDarkMode ? 'bg-[#12141a]' : 'bg-slate-50/80'} flex-1 h-full w-full overflow-hidden border border-slate-300">
                 <div class="flex flex-col items-center justify-center text-center w-full">
                   <span class="empty-group-badge w-7 h-7 rounded-full border-2 {isDarkMode ? 'border-zinc-400 text-white bg-zinc-800' : 'border-slate-800 text-slate-950 bg-slate-200'} flex items-center justify-center font-mono font-black text-xs mb-1.5 shadow-xs">
@@ -290,6 +299,7 @@
                   </p>
                 </div>
               </div>
+              {/if}
             {/if}
           {/each}
         </div>
@@ -309,7 +319,7 @@
       onclick={() => {
         if (!interactive) return;
         if (isWaitingFinalists) {
-          alert('Pertandingan final belum dapat dibuka karena pemenang semifinal belum ditentukan.');
+          onNotReady();
           return;
         }
         if (!isByeMatch) {
@@ -317,7 +327,7 @@
         }
       }}
       class="match-card festival-match-card w-full {interactive ? (isWaitingFinalists ? 'cursor-not-allowed opacity-85' : isByeMatch ? 'cursor-default' : 'cursor-pointer hover:ring-2 hover:ring-amber-500/80') : 'cursor-default'} transition-all {isDarkMode ? 'bg-[#181a20] border-zinc-700 hover:border-zinc-500' : 'bg-white border-slate-400/90 hover:border-slate-800'} border rounded-md overflow-hidden shadow-xs relative z-10 {isFinal ? (isDarkMode ? 'border-amber-500/80 shadow-[0_0_10px_rgba(245,158,11,0.15)]' : 'border-amber-500 shadow-xs') : ''}"
-      title={interactive ? (isWaitingFinalists ? 'Menunggu pemenang semifinal' : isByeMatch ? 'Partai BYE (Lolos Otomatis)' : 'Klik untuk membuka Kontrol Pertandingan (Control Panel & Scoreboard)') : ''}
+      title={interactive ? (isWaitingFinalists ? 'Menunggu pemenang semifinal' : isByeMatch ? 'Tanpa lawan, langsung ke final' : 'Klik untuk mulai partai ini') : ''}
     >
       <!-- Header bar -->
       <div class="card-header-bar px-1.5 py-[1px] {isDarkMode ? 'bg-white/[0.04] border-zinc-700' : 'bg-slate-100 border-slate-300'} border-b flex items-center justify-between text-[7.5px] font-mono font-bold {isDarkMode ? 'text-zinc-400' : 'text-slate-700'}">
@@ -338,7 +348,7 @@
             <span class="player-name-text truncate block text-[8.5px] font-black {isDarkMode ? 'text-white' : 'text-black'}">
               {m.atlet1_nama || (m.atlet1_id ? `Atlet #${m.atlet1_id}` : (isFinal ? '...' : 'BYE'))}
             </span>
-            <div class="player-sub-text truncate min-w-0 text-[7px] font-bold {isDarkMode ? 'text-zinc-400' : 'text-slate-800'}">
+            <div title={interactive ? m.atlet1_kontingen : undefined} class="player-sub-text truncate min-w-0 text-[7px] font-bold {isDarkMode ? 'text-zinc-400' : 'text-slate-800'}">
               {m.atlet1_kontingen || '-'}
             </div>
           </div>
@@ -361,7 +371,7 @@
             <span class="player-name-text truncate block text-[8.5px] font-black {isDarkMode ? 'text-white' : 'text-black'}">
               {m.atlet2_nama || (m.atlet2_id ? `Atlet #${m.atlet2_id}` : (isFinal ? '...' : 'BYE'))}
             </span>
-            <div class="player-sub-text truncate min-w-0 text-[7px] font-bold {isDarkMode ? 'text-zinc-400' : 'text-slate-800'}">
+            <div title={interactive ? m.atlet2_kontingen : undefined} class="player-sub-text truncate min-w-0 text-[7px] font-bold {isDarkMode ? 'text-zinc-400' : 'text-slate-800'}">
               {m.atlet2_kontingen || '-'}
             </div>
           </div>
@@ -505,6 +515,47 @@
   .connector-spine-track {
     top: 25%;
     bottom: 25%;
+  }
+
+  /* The paper needs tiny letters; the screen has room for readable ones. */
+  @media screen {
+    .on-screen .col-wrap {
+      min-width: 0;
+      flex-shrink: 1;
+    }
+    .on-screen .festival-match-card {
+      flex-shrink: 0;
+    }
+    .on-screen .player-name-text {
+      font-size: 12px;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    .on-screen .player-sub-text {
+      font-size: 11px;
+    }
+    .on-screen .card-header-bar,
+    .on-screen .side-pill-aka,
+    .on-screen .side-pill-ao,
+    .on-screen .forfeit-tag {
+      font-size: 10px;
+    }
+    .on-screen .side-pill-aka,
+    .on-screen .side-pill-ao {
+      width: 30px;
+    }
+    .on-screen .score-box {
+      min-width: 26px;
+      height: 20px;
+      font-size: 12px;
+    }
+    .on-screen .group-header-title,
+    .on-screen .group-header-line span {
+      font-size: 11px;
+    }
+    .on-screen .stage-header-title {
+      font-size: 10.5px;
+    }
   }
 
   /* Print Styles - High Contrast A4 Landscape (100% Fill, Zero Overflow) */

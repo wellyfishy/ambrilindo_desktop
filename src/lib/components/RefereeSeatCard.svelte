@@ -57,15 +57,15 @@
   style="min-height: {photo + 144}px"
 >
   <div class="flex items-center justify-between flex-wrap gap-1 pb-1.5 mb-2 border-b border-white/[0.07]">
-    <span class="max-w-full truncate px-2 py-0.5 rounded text-[10.5px] font-mono font-black uppercase tracking-wide text-white border {badgeClass(seat.key)}">
+    <span class="max-w-full truncate px-2 py-0.5 rounded text-[13px] leading-4 font-black text-white border {badgeClass(seat.key)}">
       {seat.short === "WASIT" ? "Wasit" : seat.label}
     </span>
     {#if busy}
-      <span class="px-1.5 py-0.5 rounded text-[9.5px] font-black bg-orange-600 border border-orange-400 text-white">⛔ BENTROK</span>
+      <span class="px-1.5 py-0.5 rounded text-[13px] leading-4 font-black bg-orange-600 border border-orange-400 text-white">Bentrok</span>
     {:else if conflict}
-      <span class="px-1.5 py-0.5 rounded text-[9.5px] font-black bg-yellow-400 border border-yellow-300 text-black">⚠ KONFLIK</span>
+      <span class="px-1.5 py-0.5 rounded text-[13px] leading-4 font-black bg-yellow-400 border border-yellow-300 text-black">Konflik</span>
     {:else if holder}
-      <span class="px-1.5 py-0.5 rounded text-[9.5px] font-black bg-emerald-600 border border-emerald-400 text-white">✓ OK</span>
+      <span class="px-1.5 py-0.5 rounded text-[13px] leading-4 font-black bg-emerald-600 border border-emerald-400 text-white">Siap</span>
     {/if}
   </div>
 
@@ -73,7 +73,7 @@
     <div class="relative mb-1.5 {holder ? '' : 'opacity-40 grayscale group-hover:opacity-80'}">
       <RefereeAvatar foto={holder?.foto} nama={holder?.nama_wasit ?? seat.short} size={photo} rounded="rounded-[14px]" />
       {#if holder && !readonly}
-        <div class="absolute inset-0 rounded-[14px] bg-black/75 text-white text-xs font-bold flex items-center justify-center opacity-0 group-hover:opacity-100 transition pointer-events-none">
+        <div class="absolute inset-0 rounded-[14px] bg-black/75 text-white text-sm font-bold flex items-center justify-center opacity-0 group-hover:opacity-100 transition pointer-events-none">
           Ganti
         </div>
       {:else if !holder && !readonly}
@@ -81,25 +81,24 @@
       {/if}
     </div>
     {#if holder}
-      <div class="w-full text-[13.5px] font-bold text-white leading-tight line-clamp-2" title={holder.nama_wasit}>{holder.nama_wasit}</div>
-      <div class="w-full text-xs font-semibold text-zinc-400 leading-tight">
+      <div class="w-full text-[15px] font-bold text-white leading-5 line-clamp-2" title={holder.nama_wasit}>{holder.nama_wasit}</div>
+      <div class="w-full text-[13px] font-semibold text-zinc-400 leading-4">
         <span class="text-sky-300 font-bold">{holder.nama_perguruan || "PB / Umum"}</span>{#if holder.kab_kota}<span class="text-zinc-600 mx-1">•</span><span class="text-zinc-200">{holder.kab_kota}</span>{/if}
       </div>
       {#if busy}
-        <div class="w-full text-[10px] font-bold text-orange-300 leading-tight">⛔ {busy}</div>
+        <div class="w-full text-[13px] font-bold text-orange-300 leading-4"><svg class="w-3.5 h-3.5 shrink-0 inline-block align-[-2px]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z" /></svg> {busy}</div>
       {/if}
       {#if conflict}
-        <div class="w-full text-[10px] font-bold text-yellow-300 leading-tight">⚠ {conflict}</div>
+        <div class="w-full text-[13px] font-bold text-yellow-300 leading-4"><svg class="w-3.5 h-3.5 shrink-0 inline-block align-[-2px]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z" /></svg> {conflict}</div>
       {/if}
     {:else}
-      <div class="text-[13px] font-bold {readonly ? 'text-zinc-500' : 'text-white'}">{readonly ? "Belum diisi" : "+ Pilih Wasit"}</div>
+      <div class="text-sm font-bold {readonly ? 'text-zinc-400' : 'text-white'}">{readonly ? "Belum diisi" : "Pilih wasit"}</div>
     {/if}
   </div>
 
   {#if !readonly}
     <div class="mt-2 pt-2 border-t border-white/[0.08] flex items-center justify-between gap-1.5">
       {#if holder}
-        <span class="text-[11px] font-semibold text-zinc-400"><span class="text-emerald-400">●</span> Aktif</span>
         <button
           type="button"
           {disabled}
@@ -107,12 +106,12 @@
             e.stopPropagation();
             onRelease?.();
           }}
-          class="px-2 py-1 rounded-md text-[11px] font-bold bg-red-500/10 border border-red-500/30 text-red-300 hover:bg-red-600 hover:text-white transition"
+          class="w-full h-11 rounded-lg text-sm font-bold bg-red-500/10 border border-red-500/30 text-red-300 hover:bg-red-600 hover:text-white transition"
         >
-          Lepas
+          Kosongkan
         </button>
       {:else}
-        <span class="w-full text-center text-[10.5px] font-semibold text-zinc-500">Kosong</span>
+        <span class="w-full h-11 flex items-center justify-center text-sm font-semibold text-zinc-400">Kosong</span>
       {/if}
     </div>
   {/if}

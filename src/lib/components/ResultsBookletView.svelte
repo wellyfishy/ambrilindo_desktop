@@ -1,7 +1,13 @@
 <script lang="ts">
-  import { readStartTime } from "$lib/timetable_helpers";
-  import { tick, type Snippet } from "svelte";
+  import { dayName, readStartTime } from "$lib/timetable_helpers";
+  import { tick, untrack, type Snippet } from "svelte";
+  import { reason } from "$lib/eventData.svelte";
+  import { bonesOut, isCalm, pop } from "$lib/motion";
+  import PageNote from "$lib/components/PageNote.svelte";
+  import PageMenu from "$lib/components/PageMenu.svelte";
+  import { PRIMARY, SECONDARY } from "$lib/components/ListPage.svelte";
   import { apiCall, getConnectionConfig } from "$lib/api_client";
+  import { subscribeBracketUpdates } from "$lib/liveSync";
   import type { BaganDaysResult } from "$lib/types";
   import type {
     BracketGroup,
@@ -15,22 +21,30 @@
   import { loadRosterData } from "$lib/roster_data";
   import { readRosterSettings } from "$lib/roster_settings";
   import { validateSchedule } from "$lib/roster_scheduler";
+  import { daysTitle } from "$lib/roster_sheet";
   import { parseTimeToMinutes } from "$lib/auto_schedule";
-  import { printWithOrientation } from "$lib/print_helper";
   import { resolveMediaLogos } from "$lib/media_helper";
+  import { venueFromAlamat } from "$lib/venue";
   import { FORKI_LOGO_DATA_URL, AMBRILINDO_LOGO_DATA_URL } from "$lib/assets_base64";
   import DaftarJuaraPrintSheet from "$lib/components/DaftarJuaraPrintSheet.svelte";
   import KlasemenMedaliPrintSheet from "$lib/components/KlasemenMedaliPrintSheet.svelte";
   import ResultCoverSheet from "$lib/components/ResultCoverSheet.svelte";
+  import DesignSheet from "$lib/components/print_design/DesignSheet.svelte";
+  import { piece, type SheetFields } from "$lib/print_design/fields";
+  import { BOOK_PRINT_CSS } from "$lib/print_design/print_css";
+  import { DesignStore } from "$lib/print_design/store.svelte";
+  import { partOf, sizeName, type BlockStyle, type DataElement, type DesignPage } from "$lib/print_design/types";
+  import { KIND_NAMES } from "$lib/print_design/types";
   import BracketPaperPage from "$lib/components/BracketPaperPage.svelte";
   import { computePodium, deriveBracketMeta, isFestivalName, winnersToPodium } from "$lib/bracket_layout";
   import { formatTanggalIndonesia, loadCoverSettings, resolveCoverText, signatureOf, type CoverSettings } from "$lib/cover_settings";
   import {
     buildBookletJumpItems,
     computeBookletPreviewScale,
-    widestVisibleSheetPx,
+    A4_PORTRAIT_WIDTH_PX,
+    CSS_PX_PER_MM,
     type BookletJumpItem,
-    type BookletZoomMode,
+    type BookletPart,
   } from "$lib/bookletPreview";
 
   interface Props {
@@ -40,13 +54,28 @@
     /** Cover settings being edited live (from the #cetak channel). */
     coverSettings?: CoverSettings | null;
     /** Reports the event data the cover falls back to (for form placeholders). */
-    onCoverDefaults?: (d: { namaEvent: string; tempat: string; tanggalRaw: string; hasEventLogo: boolean }) => void;
     /**
      * "hasil" = results booklet; "roster_bagan" = cover, the event roster and the brackets of
      * one Jadwal day + tatami (`rosterSelection`).
      */
     mode?: "hasil" | "roster_bagan";
     rosterSelection?: { dayId: number; tatamiId: number } | null;
+    /** Results booklet: the whole book, only the results, or only the roster and the brackets. */
+    part?: BookletPart;
+    /** Kop surat while it is being edited: shown at once, before it is saved. */
+    kop?: { nama: string; alamat: string; kontak: string; logoUrl: string | null } | null;
+    /** Points out where the kop surat is printed. */
+    markKop?: boolean;
+    onShowToast?: (msg: string) => void;
+    onOpenSchedule?: () => void;
+    /** Design that is being edited; without one the saved design of this event is used. */
+    design?: DesignStore | null;
+    /** Drawn over the sheets: the hands of the editor. */
+    overlay?: Snippet<[{ canvas: HTMLElement; scale: number; fields: SheetFields }]>;
+    /** Above the sheets, under the toolbar */
+    contextBar?: Snippet;
+    /** Buttons at the left of the toolbar */
+    tools?: Snippet;
   }
 
   let {
@@ -54,9 +83,17 @@
     eventName = "",
     hostAddress = "",
     coverSettings = null,
-    onCoverDefaults,
     mode = "hasil",
     rosterSelection = null,
+    part = "all",
+    kop = null,
+    markKop = false,
+    onShowToast,
+    onOpenSchedule,
+    design = null,
+    overlay,
+    contextBar,
+    tools,
   }: Props = $props();
 
   // Jadwal: the roster page and the Day -> Tatami order of the bracket attachment
@@ -71,14 +108,16 @@
   let rosterSchedules = $derived(
     timetable
       ? timetable.days
-          .filter((d) => d.rows.length > 0)
+          // "Roster Bagan" is for one day: its schedule is that day's
+          .filter((d) => d.rows.length > 0 && (mode !== "roster_bagan" || !rosterSelection || d.id === rosterSelection.dayId))
           .map((d) => readSchedule(d, timetable!.tatamis, timetable!.categories, parseTimeToMinutes(readStartTime(eventId)), parseTimeToMinutes(rosterSettings.targetEnd)))
       : []
   );
   let rosterProblems = $derived(validateSchedule(rosterSchedules, { sameCohortRestBufferMin: rosterSettings.restMin }).checks.filter((c) => !c.ok));
   let rosterMerged = $derived(new Map((timetable?.categories ?? []).flatMap((c) => (c.merged_names ? [[c.id, c.merged_names] as const] : []))));
-  let rosterHasDays = $derived(!!timetable && timetable.days.some((d) => d.rows.length > 0));
+  let rosterHasDays = $derived(rosterSchedules.length > 0);
   let rosterKopLogo = $derived.by(() => {
+    if (kop) return kop.logoUrl;
     const path = timetable?.kop_surat?.logo;
     if (!path) return null;
     return logoMap[path] || (path.startsWith("data:") || path.startsWith("http") || path.startsWith("/img/") ? path : null);
@@ -147,26 +186,19 @@
   let bookletData = $state<ResultsBookletData | null>(null);
   let isLoading = $state(true);
   let errorMessage = $state<string | null>(null);
-  let isEditing = $state(false);
   let logoMap = $state<Record<string, string>>({});
 
-  // Print Mode & In-App View Filter state
-  let printMode = $state<"combined" | "portrait" | "landscape">("combined");
-  let viewFilter = $state<"all" | "portrait" | "landscape">("all");
-  let zoomLevel = $state<BookletZoomMode>("fit");
+  /** Roster Bagan has no results pages of its own. */
+  let viewFilter = $derived<BookletPart>(mode === "roster_bagan" ? "all" : part);
+  /** Zoom somebody chose; until then the sheets fit the window. */
+  let userZoom = $state<number | null>(null);
   let canvasEl = $state<HTMLDivElement | null>(null);
   let canvasWidth = $state<number>(0);
-  let isJumpMenuOpen = $state(false);
+  /** The page that is in view. */
+  let currentId = $state("");
   let isExportingPdf = $state(false);
   let exportSuccessMessage = $state<string | null>(null);
   let exportErrorMessage = $state<string | null>(null);
-
-  // Roster Bagan has no portrait recap pages: always keep viewFilter on "all" in that mode.
-  $effect(() => {
-    if (mode === "roster_bagan" && viewFilter !== "all") {
-      viewFilter = "all";
-    }
-  });
 
   // Measure the preview scroll canvas so "Fit" scales physical mm sheets cleanly without clipping.
   $effect(() => {
@@ -182,11 +214,10 @@
   });
 
   // Event metadata overrides for header & covers
-  let editableOrganisasi = $state("FEDERASI OLAHRAGA KARATE-DO INDONESIA KALIMANTAN TIMUR");
   let editableEventName = $state("");
-  let editableTempat = $state("");
+  let savedTempat = $state("");
+  let editableTempat = $derived(kop ? venueFromAlamat(kop.alamat) : savedTempat);
   let editableTanggal = $state("");
-  let editableKota = $state("");
 
   // Cover: settings come from the #cetak channel when embedded there; otherwise the
   // ones saved for this event (or the defaults) are used.
@@ -209,27 +240,13 @@
       judul: cover.judul ?? (g ? `BAGAN: ${groupTitle(g)}` : "BAGAN PERTANDINGAN"),
     };
   });
-  $effect(() => {
-    if (!bookletData || !onCoverDefaults) return;
-    onCoverDefaults({
-      namaEvent: editableEventName || bookletData.event_info?.nama_event || eventName,
-      tempat: editableTempat,
-      tanggalRaw: editableTanggal,
-      hasEventLogo: !!bookletData.event_info?.logo,
-    });
-  });
-
-  let coverLogoUrl = $derived.by(() => {
-    if (cover.logoMode === "none") return null;
-    if (cover.logoMode === "custom") return cover.customLogo;
+  let eventLogoUrl = $derived.by(() => {
+    if (kop) return kop.logoUrl;
     const path = bookletData?.event_info?.logo;
     if (!path) return null;
     return logoMap[path] || (path.startsWith("data:") || path.startsWith("http") || path.startsWith("/img/") ? path : null);
   });
-
-  let topKontingen = $derived(bookletData?.standings_kontingen?.[0]);
-  let topPerguruan = $derived(bookletData?.standings_perguruan?.[0]);
-  let totalKategori = $derived(bookletData?.category_winners?.length || 0);
+  let coverLogoUrl = $derived(cover.logoMode === "none" ? null : cover.logoMode === "custom" ? cover.customLogo : eventLogoUrl);
 
   // Juara per bagan follows the day choice of "Lampiran resmi": with Day 1 only, only the
   // classes played on Day 1 are listed (a class on no Jadwal day counts as "Belum terjadwal").
@@ -250,33 +267,45 @@
       return [...ds].some((d) => days.includes(d));
     });
   });
-  let top3Kontingen = $derived(bookletData?.standings_kontingen?.slice(0, 3) || []);
-  let top3Perguruan = $derived(bookletData?.standings_perguruan?.slice(0, 3) || []);
-  let totalMedaliEmas = $derived(bookletData?.standings_kontingen?.reduce((acc, k) => acc + (k.gold || 0), 0) || 0);
-  let totalMedaliPerak = $derived(bookletData?.standings_kontingen?.reduce((acc, k) => acc + (k.silver || 0), 0) || 0);
-  let totalMedaliPerunggu = $derived(bookletData?.standings_kontingen?.reduce((acc, k) => acc + (k.bronze || 0), 0) || 0);
 
-$effect(() => {
-    if (eventId) {
-      loadData();
-    }
+  $effect(() => {
+    void eventId;
+    untrack(() => {
+      bookletData = null;
+      void loadData();
+    });
   });
 
+  // A result or the Jadwal changed on any laptop: never print an old book.
+  $effect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refresh = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => (isExportingPdf ? refresh() : void loadData()), 600);
+    };
+    const stop = subscribeBracketUpdates(refresh);
+    return () => {
+      stop();
+      clearTimeout(timer);
+    };
+  });
+
+  let asked = 0;
   async function loadData() {
     if (!eventId) return;
-    isLoading = true;
+    const mine = ++asked;
+    isLoading = !bookletData;
     errorMessage = null;
     try {
       const res = await apiCall<ResultsBookletData>("get_results_booklet_data", {
         eventId,
         event_id: eventId,
       });
+      if (mine !== asked) return;
       bookletData = res;
-      editableOrganisasi = "FEDERASI OLAHRAGA KARATE-DO INDONESIA KALIMANTAN TIMUR";
       editableEventName = res.event_info.nama_event;
-      editableTempat = res.event_info.tempat;
+      savedTempat = res.event_info.tempat;
       editableTanggal = res.event_info.tanggal;
-      editableKota = res.event_info.kota;
 
       // Resolve event logo, contingent logos, perguruan logos, category winners logos, and bracket match logos
       const allLogos: string[] = [];
@@ -315,6 +344,7 @@ $effect(() => {
         apiCall<BracketGroup[]>("get_bracket_groups", { eventId }).catch(() => []),
         apiCall<BaganDaysResult>("get_bagan_days", { eventId }).catch(() => null),
       ]);
+      if (mine !== asked) return;
       timetable = tt;
       bracketGroups = groups || [];
       baganDays = days;
@@ -328,33 +358,23 @@ $effect(() => {
       }
     } catch (err: any) {
       console.error("Gagal memuat data buku hasil:", err);
-      errorMessage = err?.message || String(err);
+      if (mine === asked) errorMessage = reason(err);
     } finally {
-      isLoading = false;
+      if (mine === asked) isLoading = false;
     }
   }
 
   
 
-  function printCombined() {
-    printMode = "combined";
-    setTimeout(() => {
-      printWithOrientation("combined", "8mm");
-    }, 80);
-  }
-
-  function printPortrait() {
-    printMode = "portrait";
-    setTimeout(() => {
-      printWithOrientation("portrait", "8mm");
-    }, 80);
-  }
-
-  function printLandscape() {
-    printMode = "landscape";
-    setTimeout(() => {
-      printWithOrientation("landscape", "6mm");
-    }, 80);
+  /** The paper of the book, only for as long as it is being printed. */
+  function printBook() {
+    document.getElementById("print-page-orientation-style")?.remove();
+    const paper = document.createElement("style");
+    paper.id = "print-page-orientation-style";
+    paper.textContent = BOOK_PRINT_CSS;
+    document.head.appendChild(paper);
+    window.addEventListener("afterprint", () => paper.remove(), { once: true });
+    window.print();
   }
 
   /**
@@ -396,9 +416,7 @@ $effect(() => {
    * a booklet shows the same contingent logos hundreds of times, and inlining each copy made
    * one HTML of hundreds of MB that froze the app. The work yields to the UI between images.
    */
-  async function preparePrintHtml(
-    mode: "combined" | "portrait" | "landscape"
-  ): Promise<{ html: string; assets: Record<string, string> }> {
+  async function preparePrintHtml(): Promise<{ html: string; assets: Record<string, string> }> {
     const container = document.querySelector(".booklet-workspace-container");
     if (!container) return { html: "", assets: {} };
     const cloned = container.cloneNode(true) as HTMLElement;
@@ -480,41 +498,8 @@ $effect(() => {
   <title>${editableEventName || "Buku Hasil Turnamen"}</title>
   <style>
 ${inlinedCss}
-
-    @page {
-      margin: 0;
-    }
-    @page cover-sheet {
-      size: 297mm 167.0625mm;
-      margin: 0;
-    }
-    .booklet-page-cover {
-      page: cover-sheet !important;
-      break-after: page !important;
-      page-break-after: always !important;
-      display: block !important;
-      width: 100% !important;
-      margin: 0 !important;
-      padding: 0 !important;
-      /* The 16:9 sheet is 167.06 mm tall; a hair over the page height spills a blank page. */
-      height: 167mm !important;
-      max-height: 167mm !important;
-      overflow: hidden !important;
-    }
-    .paper-sheet-cover {
-      width: 100% !important;
-      max-width: none !important;
-      box-shadow: none !important;
-      margin: 0 !important;
-    }
-    @page portrait-sheet {
-      size: A4 portrait;
-      margin: 8mm;
-    }
-    @page landscape-sheet {
-      size: A4 landscape;
-      margin: 6mm;
-    }
+    @page { margin: 0; }
+    ${BOOK_PRINT_CSS}
     body {
       background: #ffffff !important;
       color: #000000 !important;
@@ -524,80 +509,10 @@ ${inlinedCss}
       -webkit-print-color-adjust: exact !important;
       print-color-adjust: exact !important;
     }
-    img {
-      max-width: 100%;
-    }
-    .booklet-page {
-      box-shadow: none !important;
-      border: none !important;
-      margin: 0 !important;
-      border-radius: 0 !important;
-      width: 100% !important;
-    }
-    .booklet-page-portrait, .paper-sheet-portrait {
-      page: portrait-sheet !important;
-      break-after: page !important;
-      page-break-after: always !important;
-      width: 100% !important;
-      min-height: 275mm !important;
-      box-shadow: none !important;
-      border: none !important;
-      margin: 0 !important;
-      padding: 0 !important;
-    }
-    /* Prevent double page breaks on nested paper-sheet-portrait */
-    .booklet-page-portrait .paper-sheet-portrait {
-      break-after: auto !important;
-      page-break-after: auto !important;
-      min-height: 0 !important;
-      width: 100% !important;
-      max-width: 210mm !important;
-      box-shadow: none !important;
-      border: none !important;
-      margin: 0 !important;
-      padding: 0 !important;
-    }
-    /* Full-page sheets (Cover and Lembar Penutup) must fill 280mm exact printable A4 height */
-    .sheet-full-portrait {
-      height: 280mm !important;
-      min-height: 280mm !important;
-      max-height: 280mm !important;
-      box-sizing: border-box !important;
-    }
-    .booklet-page-landscape {
-      page: landscape-sheet !important;
-      break-after: page !important;
-      page-break-after: always !important;
-      width: 100% !important;
-      min-height: 195mm !important;
-      box-shadow: none !important;
-      border: none !important;
-      margin: 0 !important;
-      padding: 0 !important;
-    }
-    /* Prevent double page breaks on nested paper-sheet-landscape */
-    .booklet-page-landscape .paper-sheet-landscape {
-      break-after: auto !important;
-      page-break-after: auto !important;
-      width: 100% !important;
-      max-width: 285mm !important;
-      box-shadow: none !important;
-      border: none !important;
-      margin: 0 !important;
-      padding: 0 !important;
-    }
-    /* Nothing follows the last page of the active section: a forced break there spills a blank sheet. */
-    .booklet-section-landscape > .booklet-page-landscape:last-of-type,
-    .is-printing-portrait .booklet-section-portrait > .booklet-page:last-of-type {
-      break-after: auto !important;
-      page-break-after: auto !important;
-    }
-    ${mode === "portrait" ? ".booklet-section-landscape, .booklet-page-landscape, .paper-sheet-landscape { display: none !important; }" : ""}
-    ${mode === "landscape" ? ".booklet-section-portrait, .booklet-page-portrait, .paper-sheet-portrait, .booklet-page-cover { display: none !important; }" : ""}
   </style>
 </head>
 <body class="bg-white text-black">
-  <main class="booklet-workspace-container ${mode === 'portrait' ? 'is-printing-portrait' : mode === 'landscape' ? 'is-printing-landscape' : 'is-printing-combined'}">
+  <main class="booklet-workspace-container">
     ${cloned.innerHTML}
   </main>
 </body>
@@ -605,13 +520,18 @@ ${inlinedCss}
     return { html, assets };
   }
 
+  function saved(message: string) {
+    if (onShowToast) return onShowToast(message);
+    exportSuccessMessage = message;
+    setTimeout(() => (exportSuccessMessage = null), 6000);
+  }
+
   async function handleExportPdf() {
-    if (!bookletData) return;
+    if (!bookletData || isExportingPdf) return;
     isExportingPdf = true;
-    exportSuccessMessage = null;
+    exportErrorMessage = null;
 
     try {
-      const printPart = viewFilter === "portrait" ? "portrait" : viewFilter === "landscape" ? "landscape" : "combined";
       const cleanEventName = (editableEventName || "Turnamen").replace(/[^a-zA-Z0-9]/g, "_");
       const suggestedFilename =
         mode === "roster_bagan" && selectedGroup
@@ -630,7 +550,7 @@ ${inlinedCss}
           suggested_filename: suggestedFilename,
         });
         if (!targetPath) return;
-        const { html: htmlContent, assets } = await preparePrintHtml(printPart);
+        const { html: htmlContent, assets } = await preparePrintHtml();
         const savedPath = await apiCall<string | null>("export_html_to_pdf", {
           htmlContent,
           html_content: htmlContent,
@@ -642,11 +562,10 @@ ${inlinedCss}
         });
 
         if (savedPath) {
-          exportSuccessMessage = `PDF berhasil disimpan: ${savedPath}`;
-          setTimeout(() => { exportSuccessMessage = null; }, 6000);
+          saved(`PDF tersimpan: ${savedPath}`);
         }
       } else {
-        const { html: htmlContent, assets } = await preparePrintHtml(printPart);
+        const { html: htmlContent, assets } = await preparePrintHtml();
         const host = hostAddress || getConnectionConfig().hostUrl || window.location.origin;
         const res = await fetch(`${host.replace(/\/$/, "")}/api/export/html-to-pdf`, {
           method: "POST",
@@ -667,34 +586,213 @@ ${inlinedCss}
         a.click();
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
-        exportSuccessMessage = `PDF berhasil diunduh: ${suggestedFilename}`;
-        setTimeout(() => { exportSuccessMessage = null; }, 6000);
+        saved(`PDF terunduh: ${suggestedFilename}`);
       }
     } catch (err: any) {
       console.error("Gagal export PDF:", err);
-      exportErrorMessage = "Gagal menyimpan PDF: " + (err?.message || err);
-      setTimeout(() => { exportErrorMessage = null; }, 8000);
+      exportErrorMessage = reason(err);
     } finally {
       isExportingPdf = false;
     }
   }
 
-  async function scrollToTarget(target: BookletJumpItem) {
-    isJumpMenuOpen = false;
-    if (mode === "hasil" && viewFilter !== "all" && viewFilter !== target.section) {
-      viewFilter = "all";
-      await tick();
+  let ownDesign = $state.raw<DesignStore | null>(null);
+  $effect(() => {
+    if (design) return;
+    const mine = new DesignStore(eventId, mode, hiddenCovers);
+    ownDesign = mine;
+    void mine.load();
+  });
+  /** Covers that were switched off before there was an editor */
+  let hiddenCovers = $derived([...(cover.enabled ? [] : ["cover" as const]), ...(cover.penutupEnabled ? [] : ["back" as const])]);
+  let store = $derived(design ?? ownDesign);
+
+  /** The pages that are in this document now, in their order. An own page goes along with the one before it. */
+  let bookPages = $derived.by((): DesignPage[] => {
+    const all = store?.design.pages ?? [];
+    let part: BookletPart | null = null;
+    const list: DesignPage[] = [];
+    for (const [i, p] of all.entries()) {
+      part = partOf(p.kind) ?? part ?? all.slice(i).map((q) => partOf(q.kind)).find(Boolean) ?? "portrait";
+      if (p.hidden || (viewFilter !== "all" && part !== viewFilter)) continue;
+      if (p.kind === "roster" && !(timetable && rosterHasDays)) continue;
+      // In front of the brackets of a day and tatami, wherever these are
+      if (p.kind !== "day-cover") list.push(p);
     }
-    const el = document.getElementById(target.id);
+    return list;
+  });
+  let dayCover = $derived(store?.design.pages.find((p) => p.kind === "day-cover" && !p.hidden));
+  let bracketItems = $derived(dayCover ? lampiranItems : lampiranItems.filter((i) => i.kind === "bracket"));
+
+  /** How many sheets a page takes; the lists tell it once they are drawn. */
+  let listCounts = $state<Record<string, number>>({});
+  const sheetCount = (p: DesignPage) => (p.kind === "bracket" ? bracketItems.length : (listCounts[p.id] ?? 1));
+  let firstSheet = $derived.by(() => {
+    let n = 1;
+    return new Map(bookPages.map((p) => { const at = n; n += sheetCount(p); return [p.id, at]; }));
+  });
+  let sheetTotal = $derived(bookPages.reduce((n, p) => n + sheetCount(p), 0));
+  let lastPageId = $derived(bookPages.findLast((p) => sheetCount(p) > 0)?.id);
+  /** Sheets a page takes, for the editor */
+  export function sheetsOf(id: string): number {
+    if (id === "day-cover") return lampiranItems.filter((i) => i.kind === "cover").length;
+    if (id === "bracket") return lampiranItems.filter((i) => i.kind === "bracket").length;
+    const p = bookPages.find((q) => q.id === id);
+    return p ? sheetCount(p) : 0;
+  }
+
+  let kopNow = $derived({
+    nama: (kop ? kop.nama : timetable?.kop_surat?.nama_organisasi) || "",
+    alamat: (kop ? kop.alamat : timetable?.kop_surat?.alamat) || "",
+    kontak: (kop ? kop.kontak : timetable?.kop_surat?.kontak) || "",
+  });
+  /** What the fields say on every sheet */
+  let eventFields = $derived.by((): SheetFields => {
+    const top = bookletData?.standings_kontingen ?? [];
+    const medals = (i: number) => (top[i] ? `${top[i].gold} emas, ${top[i].silver} perak, ${top[i].bronze} perunggu` : "");
+    const t = coverText;
+    const one = (x: string) => x.replace(/\s*\n\s*/g, ", ");
+    return {
+      text: {
+        tulisan_atas: t.federasi,
+        label_sampul: t.badge,
+        judul_sampul: t.judul,
+        judul_penutup: t.penutupJudul,
+        nama_event_sampul: t.namaEvent,
+        gedung_sampul: t.tempat,
+        tanggal_sampul: t.tanggal,
+        ucapan: t.penutupPesan,
+        nama_event: editableEventName || eventName,
+        tanggal: formatTanggalIndonesia(editableTanggal),
+        gedung: editableTempat,
+        alamat: one(kopNow.alamat),
+        penyelenggara: kopNow.nama,
+        kontak: kopNow.kontak,
+        alamat_kontak: [one(kopNow.alamat), kopNow.kontak].filter(Boolean).join(" • "),
+        event_lengkap: [editableEventName, editableTempat?.trim(), editableTanggal?.trim()].filter(Boolean).join(" • "),
+        event_rapi: [editableEventName || eventName, editableTempat?.trim(), formatTanggalIndonesia(editableTanggal)].filter(Boolean).join(" • "),
+        event_bagan: [editableEventName, editableTempat, editableTanggal].filter((x) => x && x.trim()).join(" • "),
+        juara_umum_1: top[0]?.nama ?? "",
+        juara_umum_2: top[1]?.nama ?? "",
+        juara_umum_3: top[2]?.nama ?? "",
+        medali_juara_1: medals(0),
+        medali_juara_2: medals(1),
+        medali_juara_3: medals(2),
+        jumlah_kontingen: String(top.length),
+        jumlah_kelas: String(bookletData?.category_winners?.length ?? 0),
+        jumlah_medali: String(bookletData?.grand_total ?? 0),
+        jumlah_halaman: String(sheetTotal),
+      },
+      image: {
+        logo_sampul: coverLogoUrl,
+        logo_event: rosterKopLogo ?? eventLogoUrl,
+        logo_roster: rosterKopLogo ?? FORKI_LOGO_DATA_URL,
+        logo_juara_1: (top[0]?.logo && logoMap[top[0].logo]) || null,
+        logo_juara_2: (top[1]?.logo && logoMap[top[1].logo]) || null,
+        logo_juara_3: (top[2]?.logo && logoMap[top[2].logo]) || null,
+      },
+    };
+  });
+  /** The same with what differs on this sheet */
+  function fieldsOf(p: DesignPage, i: number, more: Record<string, string> = {}): SheetFields {
+    const n = sheetCount(p);
+    return { ...eventFields, text: { ...eventFields.text, halaman: String((firstSheet.get(p.id) ?? 1) + i), urutan_lembar: n > 1 ? ` (${i + 1}/${n})` : "", ...more } };
+  }
+  /** Example of the fields, for pictures of a design */
+  export function sampleFields(): SheetFields {
+    const g = lampiranItems.find((i) => i.kind === "cover") as { group: BracketGroup } | undefined;
+    const b = activeBrackets[0];
+    const day = rosterSchedules[0];
+    return {
+      ...eventFields,
+      text: {
+        ...eventFields.text,
+        halaman: "1",
+        urutan_lembar: "",
+        judul_bagan: b ? bracketTitle(b) : "(001) KUMITE -60 KG PUTRA",
+        judul_pembatas: g ? groupTitle(g.group) : "DAY 1 - TATAMI 1",
+        tanggal_pembatas: g?.group.day_date ? formatTanggalIndonesia(g.group.day_date) : "",
+        judul_hari: day ? daysTitle(rosterSchedules) : "HARI 1",
+        jam_mulai: "",
+      },
+    };
+  }
+  $effect(() => {
+    void [eventFields.text, eventFields.image];
+    untrack(() => store?.dropTaken());
+  });
+  const bracketTitle = (b: TatamiBookletCategory) => `${b.bagan_kode ? `(${b.bagan_kode}) ` : ""}${b.bagan_nama || b.category_name}`;
+
+  const listOf = (p: DesignPage) => store?.settled(p)?.find((e): e is DataElement => e.type === "data") ?? null;
+  const boxOf = (e: DataElement | null) => (e ? { w: e.w, h: e.h, scale: e.style?.scale ?? 1 } : null);
+  const lookOf = (e: DataElement | null): BlockStyle | null => e?.style ?? null;
+
+  const PAGE_IDS: Partial<Record<DesignPage["kind"], string>> = { cover: "page-cover", back: "page-back-cover", "klasemen-kontingen": "page-klasemen", "klasemen-perguruan": "page-klasemen-perguruan", juara: "page-daftar-juara", roster: "page-roster" };
+  const pageDomId = (p: DesignPage) => PAGE_IDS[p.kind] ?? `page-${p.id}`;
+  /** Shows the first sheet of a page of the design. */
+  export function showPage(id: string): boolean {
+    const el = document.querySelector<HTMLElement>(`[data-sheet^="${id}:"]`)?.closest<HTMLElement>(".booklet-page");
+    return !!el && goTo(el.id);
+  }
+
+  /** Shows this page (id of the sheet). False when it is not in the document. */
+  export function goTo(id: string): boolean {
+    const el = document.getElementById(id);
+    if (!el || !canvasEl) return false;
+    const top = canvasEl.scrollTop + el.getBoundingClientRect().top - canvasEl.getBoundingClientRect().top - 16;
+    // Far away: straight there, or everything in between has to be drawn.
+    const far = Math.abs(top - canvasEl.scrollTop) > canvasEl.clientHeight * 4;
+    canvasEl.scrollTo({ top: Math.max(0, top), behavior: far || isCalm() ? "auto" : "smooth" });
+    return true;
+  }
+
+  let looking = 0;
+  /** Which page is in view, for the name on the page menu. */
+  function look() {
+    cancelAnimationFrame(looking);
+    looking = requestAnimationFrame(() => {
+      if (!canvasEl) return;
+      const line = canvasEl.getBoundingClientRect().top + canvasEl.clientHeight * 0.35;
+      let found = jumpItems[0]?.id ?? "";
+      for (const item of jumpItems) {
+        const el = document.getElementById(item.id);
+        if (!el) continue;
+        if (el.getBoundingClientRect().top > line) break;
+        found = item.id;
+      }
+      currentId = found;
+    });
+  }
+  $effect(() => {
+    void [jumpItems, previewScale, isLoading];
+    look();
+  });
+
+  /** Ctrl and the wheel: around the pointer, as in other programs */
+  $effect(() => {
+    const el = canvasEl;
     if (!el) return;
-    if (canvasEl) {
-      const canvasRect = canvasEl.getBoundingClientRect();
-      const targetRect = el.getBoundingClientRect();
-      const nextTop = Math.max(0, canvasEl.scrollTop + (targetRect.top - canvasRect.top) - 16);
-      canvasEl.scrollTo({ top: nextTop, behavior: "smooth" });
-    } else {
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
+    const onwheel = async (e: WheelEvent) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      const c = el.getBoundingClientRect(), from = previewScale;
+      const x = e.clientX - c.left + el.scrollLeft, y = e.clientY - c.top + el.scrollTop;
+      userZoom = Math.max(0.25, Math.min(3, Math.round(from * (e.deltaY < 0 ? 1.1 : 1 / 1.1) * 100) / 100));
+      await tick();
+      const k = previewScale / from;
+      el.scrollLeft = x * k - (e.clientX - c.left);
+      el.scrollTop = y * k - (e.clientY - c.top);
+    };
+    el.addEventListener("wheel", onwheel, { passive: false });
+    return () => el.removeEventListener("wheel", onwheel);
+  });
+
+  /** Zooms and keeps the same place of the book in view. */
+  async function zoomTo(next: number | null) {
+    const at = canvasEl ? canvasEl.scrollTop / Math.max(1, canvasEl.scrollHeight) : 0;
+    userZoom = next === null ? null : Math.max(0.25, Math.min(3, Math.round(next * 20) / 20));
+    await tick();
+    if (canvasEl) canvasEl.scrollTop = at * canvasEl.scrollHeight;
   }
 
   // Filtered brackets that actually have matches
@@ -702,555 +800,316 @@ ${inlinedCss}
     lampiranItems.filter((i) => i.kind === "bracket").map((i) => (i as { b: TatamiBookletCategory }).b)
   );
 
-  let widestSheetPx = $derived(
-    widestVisibleSheetPx({
-      mode,
-      viewFilter,
-      coverEnabled: cover.enabled,
-      penutupEnabled: mode === "hasil" && cover.penutupEnabled,
-    })
-  );
+  let widestSheetPx = $derived(Math.max(A4_PORTRAIT_WIDTH_PX, ...bookPages.map((p) => p.w * CSS_PX_PER_MM)));
 
   let previewScale = $derived(
-    computeBookletPreviewScale({
+    userZoom ?? computeBookletPreviewScale({
       canvasWidthPx: canvasWidth,
-      zoomMode: zoomLevel,
       widestSheetPx,
-      horizontalPaddingPx: 52,
+      horizontalPaddingPx: 64,
     })
   );
 
   let jumpItems = $derived(
-    buildBookletJumpItems({
-      mode,
-      coverEnabled: cover.enabled,
-      penutupEnabled: cover.penutupEnabled,
-      hasRoster: !!(timetable && rosterHasDays),
-      lampiran: lampiranItems.map((item) =>
+    buildBookletJumpItems(
+      bookPages.map((p) => ({ id: pageDomId(p), kind: p.kind, name: p.name })),
+      bracketItems.map((item) =>
         item.kind === "cover"
-          ? { kind: "cover", key: item.key, title: groupTitle(item.group) }
-          : {
-              kind: "bracket",
-              id: `page-bagan-${item.b.bagan_id ?? item.b.category_id}`,
-              label: `${item.b.bagan_kode ? `(${item.b.bagan_kode}) ` : ""}${item.b.bagan_nama || item.b.category_name}`,
-            }
-      ),
-    })
+          ? { id: `page-${item.key}`, label: `${dayName(item.group.day_label)}, Tatami ${item.group.tatami_number}`, isGroup: true }
+          : { id: `page-bagan-${item.b.bagan_id ?? item.b.category_id}`, label: `${item.b.bagan_kode ? `${item.b.bagan_kode} ` : ""}${item.b.bagan_nama || item.b.category_name}` }
+      )
+    )
   );
+
+  /** Roster Bagan: this tatami has no bagan that day. */
+  let nothingHere = $derived(mode === "roster_bagan" && lampiranItems.length === 0 && !bookPages.some((p) => p.kind === "custom"));
+  let ready = $derived(!!bookletData && !isLoading && !nothingHere && jumpItems.length > 0 && !!store && store.loading !== "loading");
 </script>
 
+<!-- One sheet of the document. `plain` = how it looks without a design of its own. -->
+{#snippet sheet(p: DesignPage, i: number, o: { id: string; name: string; fields: SheetFields; last: boolean; plain?: Snippet; block?: Snippet<[DataElement]> })}
+  <section id={o.id} class="booklet-page size-{sizeName(p)}" class:last={o.last}>
+    <div class="no-print mx-auto text-sm font-semibold text-zinc-300" style="width: {p.w}mm; padding-bottom: {8 / previewScale}px">
+      <span style="font-size: {13 / previewScale}px; line-height: 1.4">{o.name}</span>
+    </div>
+    <DesignSheet page={p} elements={store?.elements(p, i) ?? null} fields={o.fields} stored={store?.pictures} sheet="{p.id}:{i}" plain={o.plain} block={o.block} typing={store?.active?.page === p.id && store.active.index === i ? store.typing : null} editing={!!design} />
+  </section>
+{/snippet}
 
+{#snippet coverPage(p: DesignPage, last: boolean)}
+  {#snippet plain()}
+    <ResultCoverSheet
+      federasi={coverText.federasi}
+      badge={coverText.badge}
+      judul={p.kind === "back" ? coverText.penutupJudul : coverText.judul}
+      judulOneLine={mode === "roster_bagan"}
+      judulField={p.kind === "back" ? "judul_penutup" : undefined}
+      namaEvent={coverText.namaEvent}
+      tempat={p.kind === "back" ? coverText.penutupPesan : coverText.tempat}
+      tempatField={p.kind === "back" ? "ucapan" : undefined}
+      tanggal={coverText.tanggal}
+      showSupportedBy={cover.showSupportedBy}
+      logoUrl={coverLogoUrl}
+      backgroundUrl={cover.customBackground}
+      backgroundBox={cover.backgroundBox}
+    />
+  {/snippet}
+  {@render sheet(p, 0, { id: pageDomId(p), name: KIND_NAMES[p.kind], fields: fieldsOf(p, 0), last, plain })}
+{/snippet}
+
+<!-- Page of a list: the list fills as many sheets as it needs -->
+{#snippet listSheet(p: DesignPage, content: Snippet, i: number, count: number, more?: Record<string, string>)}
+  {#snippet block(_: DataElement)}{@render content()}{/snippet}
+  {@render sheet(p, i, {
+    id: i === 0 ? pageDomId(p) : `${pageDomId(p)}-${i + 1}`,
+    name: count > 1 ? `${KIND_NAMES[p.kind]}, halaman ${i + 1} dari ${count}` : KIND_NAMES[p.kind],
+    fields: fieldsOf(p, i, more),
+    last: p.id === lastPageId && i === count - 1,
+    plain: content,
+    block,
+  })}
+{/snippet}
+
+{#snippet klasemenPage(p: DesignPage, data: ResultsBookletData)}
+  {@const list = listOf(p)}
+  {#snippet paper(content: Snippet, i: number, count: number)}{@render listSheet(p, content, i, count)}{/snippet}
+  <KlasemenMedaliPrintSheet
+    {paper}
+    only={p.kind === "klasemen-perguruan" ? "perguruan" : "kontingen"}
+    box={boxOf(list)}
+    look={lookOf(list)}
+    oncount={(n) => (listCounts[p.id] = n)}
+    standingsKontingen={data.standings_kontingen}
+    standingsPerguruan={data.standings_perguruan}
+    totalGold={data.total_gold}
+    totalSilver={data.total_silver}
+    totalBronze={data.total_bronze}
+    grandTotal={data.grand_total}
+    eventName={editableEventName}
+    subTitle={[editableTempat?.trim(), editableTanggal?.trim()].filter(Boolean).join(" • ")}
+    pageLabelKontingen="Halaman 2 • Rekapitulasi Medali Kontingen"
+    pageLabelPerguruan="Halaman 2B • Rekapitulasi Medali Perguruan"
+    {logoMap}
+    {signature}
+  />
+{/snippet}
+
+{#snippet juaraPage(p: DesignPage)}
+  {@const list = listOf(p)}
+  {#snippet frame(content: Snippet, i: number, count: number)}{@render listSheet(p, content, i, count)}{/snippet}
+  <DaftarJuaraPrintSheet
+    {frame}
+    box={boxOf(list)}
+    look={lookOf(list)}
+    oncount={(n) => (listCounts[p.id] = n)}
+    bagans={juaraBagans}
+    {baganDays}
+    eventName={editableEventName}
+    pageLabel="Halaman 3 • Rekapan Podium Seluruh Kategori"
+    {logoMap}
+    {signature}
+  />
+{/snippet}
+
+{#snippet rosterPage(p: DesignPage, tt: TimetableEditorData)}
+  {@const list = listOf(p)}
+  {@const box = boxOf(list)}
+  <!-- The same sheets as Jadwal's print -->
+  {#snippet frame(content: Snippet, i: number, count: number, day: { title: string; start: string })}
+    {#snippet paper()}
+      {#if box}
+        <div style:zoom={box.scale === 1 ? undefined : box.scale}><div style="width: {box.w / box.scale}mm; height: {box.h / box.scale}mm;">{@render content()}</div></div>
+      {:else}
+        <div class="roster-paper-box">{@render content()}</div>
+      {/if}
+    {/snippet}
+    {@render listSheet(p, paper, i, count, { judul_hari: day.title, jam_mulai: day.start })}
+  {/snippet}
+  <RosterSheet
+    days={rosterSchedules}
+    notPlayed={notPlayed(tt.categories)}
+    merged={rosterMerged}
+    timezone={rosterSettings.timezoneLabel}
+    eventName={editableEventName || eventName}
+    kopNama={kopNow.nama}
+    kopAlamat={kopNow.alamat}
+    kopKontak={kopNow.kontak}
+    kopLogo={rosterKopLogo}
+    {box}
+    look={lookOf(list)}
+    oncount={(n) => (listCounts[p.id] = n)}
+    {frame}
+  />
+{/snippet}
+
+{#snippet dayCoverPage(p: DesignPage, group: BracketGroup, key: string, i: number)}
+  {#snippet plain()}
+    <div class="group-cover">
+      <div class="group-cover-label" {...piece("label", "Label")}>BAGAN:</div>
+      <div class="group-cover-title" {...piece("judul", "Judul", "{judul_pembatas}")}>{groupTitle(group)}</div>
+      <div class="group-cover-event" {...piece("event", "Nama event", "{nama_event}")}>{editableEventName || eventName}</div>
+      {#if group.day_date}
+        <div class="group-cover-date" {...piece("tanggal", "Tanggal", "{tanggal_pembatas}")}>{formatTanggalIndonesia(group.day_date)}</div>
+      {/if}
+    </div>
+  {/snippet}
+  {@render sheet(p, i, {
+    id: `page-${key}`,
+    name: `${dayName(group.day_label)}, Tatami ${group.tatami_number}`,
+    fields: fieldsOf(p, i, { judul_pembatas: groupTitle(group), tanggal_pembatas: formatTanggalIndonesia(group.day_date), halaman: "" }),
+    last: false,
+    plain,
+  })}
+{/snippet}
+
+{#snippet bracketPage(p: DesignPage, b: TatamiBookletCategory, i: number)}
+  {@const name = b.bagan_nama || b.category_name}
+  {@const meta = deriveBracketMeta(name, b.bagan_pool)}
+  <!-- Same page as printing from the bagan channel (BracketPaperPage). -->
+  {#snippet tree(widthMm: number, heightMm: number, bare: boolean)}
+    <BracketPaperPage
+      kind={isFestivalName(name) ? "festival" : "elim"}
+      matches={b.matches}
+      categoryName={name}
+      baganKode={b.bagan_kode}
+      eventName={editableEventName}
+      eventVenue={editableTempat}
+      eventDate={editableTanggal}
+      {logoMap}
+      {meta}
+      podium={computePodium(b.matches, meta, winnersToPodium(b.winners), hasRepechage(name))}
+      festivalGroupCount={b.bagan_pool ?? 0}
+      festivalLayout={b.bagan_layout_type}
+      {widthMm}
+      {heightMm}
+      {bare}
+    />
+  {/snippet}
+  {#snippet plain()}{@render tree(281, 194, false)}{/snippet}
+  {#snippet block(e: DataElement)}{@render tree(e.w, e.h, true)}{/snippet}
+  {@render sheet(p, i, {
+    id: `page-bagan-${b.bagan_id ?? b.category_id}`,
+    name: `${b.bagan_kode ? `${b.bagan_kode} ` : ""}${name}`,
+    fields: fieldsOf(p, i, { judul_bagan: bracketTitle(b), ...(isFestivalName(name) ? { event_bagan: "" } : {}) }),
+    last: p.id === lastPageId && i === bracketItems.length - 1,
+    plain,
+    block,
+  })}
+{/snippet}
 
 <svelte:head>
-  <style>
-    @page {
-      margin: 0;
-    }
-    @page portrait-sheet {
-      size: A4 portrait;
-      margin: 8mm;
-    }
-    @page landscape-sheet {
-      size: A4 landscape;
-      margin: 6mm;
-    }
-    @page cover-sheet {
-      size: 297mm 167.0625mm;
-      margin: 0;
-    }
-    .booklet-page-cover {
-      page: cover-sheet;
-      break-after: page;
-      page-break-after: always;
-    }
-    .booklet-page-portrait {
-      page: portrait-sheet;
-      break-after: page;
-      page-break-after: always;
-    }
-    .booklet-page-landscape {
-      page: landscape-sheet;
-      break-after: page;
-      page-break-after: always;
-    }
-  </style>
+  {@html `<style>${BOOK_PRINT_CSS}</style>`}
 </svelte:head>
 
-<div class="h-full flex flex-col bg-[#0b0d13] text-zinc-100 font-sans overflow-hidden select-none print-view-root {printMode === 'portrait' ? 'is-printing-portrait' : printMode === 'landscape' ? 'is-printing-landscape' : 'is-printing-combined'}">
-  <!-- ================= IN-APP STICKY HEADER TOOLBAR ================= -->
-  <header class="no-print bg-[#12151d] border-b border-white/[0.08] px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0 shadow-lg z-20">
-    <!-- Left: Identity, Title & Jump Menu -->
-    <div class="flex items-center space-x-3 min-w-0">
-      <div class="w-8 h-8 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-400 font-black font-mono text-xs flex items-center justify-center shrink-0">
-        {mode === "roster_bagan" ? "RB" : "BH"}
-      </div>
-      <div class="min-w-0">
-        <div class="flex items-center space-x-2">
-          <span class="text-xs font-black text-white tracking-tight uppercase truncate">
-            {mode === "roster_bagan" ? `Roster Bagan${selectedGroup ? ` • ${groupTitle(selectedGroup)}` : ""}` : "Buku Hasil Turnamen"}
-          </span>
-          <span class="text-[10px] font-mono px-1.5 py-px rounded bg-amber-500/10 text-amber-300 border border-amber-500/20">
-            OFFICIAL
-          </span>
-        </div>
-        <p class="text-[11px] text-zinc-400 truncate">
-          {[editableEventName || "Memuat event...", editableKota?.trim()].filter(Boolean).join(" • ")}
-        </p>
-      </div>
-
-      <!-- Quick Jump Navigator Dropdown -->
-      <div class="relative ml-2">
-        <button
-          type="button"
-          onclick={() => (isJumpMenuOpen = !isJumpMenuOpen)}
-          class="px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-zinc-300 text-xs font-semibold flex items-center space-x-1.5 transition cursor-pointer"
-        >
-          <span>📑</span>
-          <span>Lompat Halaman</span>
-          <span class="text-[9px] text-zinc-500">▼</span>
-        </button>
-
-        {#if isJumpMenuOpen}
-          <button
-            type="button"
-            class="fixed inset-0 z-40 cursor-default bg-transparent"
-            onclick={() => (isJumpMenuOpen = false)}
-            aria-label="Tutup menu lompat halaman"
-            tabindex="-1"
-          ></button>
-          <div
-            class="absolute left-0 mt-1.5 w-80 max-w-[calc(100vw-24px)] max-h-[380px] overflow-y-auto bg-[#181a22] border border-white/[0.14] rounded-xl shadow-2xl py-1.5 z-50 text-xs text-zinc-200 divide-y divide-white/[0.06]"
-          >
-            <div class="py-1">
-              {#each jumpItems.filter((i) => !i.isBracket) as item (item.id)}
-                <button
-                  type="button"
-                  onclick={() => scrollToTarget(item)}
-                  class="w-full text-left px-3 py-1.5 hover:bg-white/[0.08] flex items-center justify-between gap-2 cursor-pointer"
-                >
-                  <span class="truncate">{item.label}</span>
-                  <span class="text-[9px] font-mono shrink-0 {item.badge === 'LANDSCAPE' ? 'text-sky-400' : 'text-amber-400/90'}">{item.badge}</span>
-                </button>
-              {/each}
-            </div>
-            {#if jumpItems.some((i) => i.isBracket)}
-              <div class="py-1">
-                <div class="px-3 py-1 text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-500">
-                  Lampiran Bagan ({activeBrackets.length} Kategori)
-                </div>
-                {#each jumpItems.filter((i) => i.isBracket) as item (item.id)}
-                  <button
-                    type="button"
-                    onclick={() => scrollToTarget(item)}
-                    class="w-full text-left px-3 py-1.5 hover:bg-white/[0.08] flex items-center justify-between gap-2 cursor-pointer {item.id.startsWith('page-g-') ? 'text-sky-300 font-bold' : 'text-zinc-300'}"
-                  >
-                    <span class="truncate">{item.label}</span>
-                    <span class="text-[9px] font-mono text-sky-400/80 shrink-0">{item.badge}</span>
-                  </button>
-                {/each}
-              </div>
-            {/if}
-          </div>
-        {/if}
-      </div>
-    </div>
-
-    <!-- Center: View Filter Tabs & Zoom Controls -->
-    <div class="flex items-center space-x-2">
-      <!-- Section Filters (only relevant for Buku Hasil which mixes Portrait and Landscape) -->
-      {#if mode === "hasil"}
-        <div class="flex items-center bg-[#181a22] p-1 rounded-xl border border-white/[0.08] text-xs">
-          <button
-            type="button"
-            onclick={() => (viewFilter = "all")}
-            class="px-2.5 py-1 rounded-lg font-bold transition cursor-pointer {viewFilter === 'all' ? 'bg-white text-slate-950 shadow-sm' : 'text-zinc-400 hover:text-white hover:bg-white/[0.06]'}"
-            title="Tampilkan seluruh lembar gabungan (Portrait + Landscape berurutan)"
-          >
-            Semua
-          </button>
-          <button
-            type="button"
-            onclick={() => (viewFilter = "portrait")}
-            class="px-2.5 py-1 rounded-lg font-bold transition cursor-pointer {viewFilter === 'portrait' ? 'bg-amber-500 text-slate-950 shadow-sm' : 'text-zinc-400 hover:text-amber-300 hover:bg-white/[0.06]'}"
-            title="Tampilkan hanya lembar dokumen hasil (A4 Portrait & Sampul)"
-          >
-            Portrait
-          </button>
-          <button
-            type="button"
-            onclick={() => (viewFilter = "landscape")}
-            class="px-2.5 py-1 rounded-lg font-bold transition cursor-pointer {viewFilter === 'landscape' ? 'bg-sky-500 text-white shadow-sm' : 'text-zinc-400 hover:text-sky-300 hover:bg-white/[0.06]'}"
-            title="Tampilkan hanya lembar lampiran bagan pertandingan (A4 Landscape)"
-          >
-            Landscape
-          </button>
-        </div>
-      {/if}
-
-      <!-- Zoom Level Selector -->
-      <div class="flex items-center bg-[#181a22] p-1 rounded-xl border border-white/[0.08] text-[11px] font-mono text-zinc-400">
-        <button
-          type="button"
-          onclick={() => (zoomLevel = "fit")}
-          class="px-2 py-0.5 rounded font-bold transition cursor-pointer {zoomLevel === 'fit' ? 'bg-white/[0.15] text-white' : 'hover:text-white'}"
-          title="Sesuaikan otomatis ke lebar layar preview tanpa terpotong"
-        >
-          {zoomLevel === "fit" && previewScale < 0.995 ? `Fit (${Math.round(previewScale * 100)}%)` : "Fit"}
-        </button>
-        <button
-          type="button"
-          onclick={() => (zoomLevel = "75")}
-          class="px-2 py-0.5 rounded font-bold transition cursor-pointer {zoomLevel === '75' ? 'bg-white/[0.15] text-white' : 'hover:text-white'}"
-          title="Skala 75%"
-        >
-          75%
-        </button>
-        <button
-          type="button"
-          onclick={() => (zoomLevel = "85")}
-          class="px-2 py-0.5 rounded font-bold transition cursor-pointer {zoomLevel === '85' ? 'bg-white/[0.15] text-white' : 'hover:text-white'}"
-          title="Skala 85%"
-        >
-          85%
-        </button>
-        <button
-          type="button"
-          onclick={() => (zoomLevel = "100")}
-          class="px-2 py-0.5 rounded font-bold transition cursor-pointer {zoomLevel === '100' ? 'bg-white/[0.15] text-white' : 'hover:text-white'}"
-          title="Ukuran Asli 100% (1:1 mm cetak)"
-        >
-          100%
-        </button>
-      </div>
-    </div>
-
-    <!-- Right: Edit Toggle, Primary Print & Direct PDF Actions -->
-    <div class="flex items-center space-x-2 shrink-0">
-      <!-- EXPORT ACTION 1: 1-CLICK SAVE AS PDF (.pdf) -->
-      <button
-        type="button"
-        onclick={handleExportPdf}
-        disabled={isExportingPdf}
-        class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-black tracking-wide shadow-md transition flex items-center space-x-1.5 active:scale-95 cursor-pointer"
-        title="Simpan dokumen buku hasil langsung ke file PDF (.pdf) dengan orientasi gabungan Portrait dan Landscape"
-      >
-        {#if isExportingPdf}
-          <svg class="w-3.5 h-3.5 text-white animate-spin" fill="none" viewBox="0 0 24 24">
-            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
-          </svg>
-          <span>Menyimpan PDF...</span>
-        {:else}
-          <svg class="w-3.5 h-3.5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-          </svg>
-          <span>📥 Simpan PDF (.pdf)</span>
-        {/if}
+<div class="relative h-full flex flex-col bg-[#0b0d13] text-zinc-100 font-sans overflow-hidden select-none print-view-root is-printing-combined">
+  <header class="no-print relative z-20 bg-[#14161b] border-b border-white/[0.08] px-4 py-2.5 flex flex-wrap items-center gap-2 shrink-0">
+    <PageMenu items={jumpItems} current={currentId} onpick={goTo} disabled={!ready} />
+    {@render tools?.()}
+    <div class="ml-auto flex items-center gap-2">
+      <button type="button" onclick={handleExportPdf} disabled={!ready || isExportingPdf} aria-busy={isExportingPdf} class="{SECONDARY} {isExportingPdf ? 'working !opacity-100' : ''}">
+        <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v11m0 0l-4-4m4 4l4-4M4 17v1a2 2 0 002 2h12a2 2 0 002-2v-1" /></svg>
+        {isExportingPdf ? "Menyimpan PDF…" : "Simpan PDF"}
       </button>
-
-      <!-- PRINT ACTION: UNIFIED PRINT DIALOG (PORTRAIT + LANDSCAPE) -->
-      <button
-        type="button"
-        onclick={printCombined}
-        class="px-4 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black tracking-wide shadow-md transition flex items-center space-x-1.5 active:scale-95 cursor-pointer"
-        title="Buka dialog cetak Windows / WebView2 untuk mencetak seluruh buku (Portrait & Landscape otomatis)"
-      >
-        <svg class="w-3.5 h-3.5 text-slate-950" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4H7v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
-        </svg>
-        <span>🖨️ Cetak Buku (Dialog)</span>
+      <button type="button" onclick={printBook} disabled={!ready} class={PRIMARY}>
+        <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4H7v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" /></svg>
+        Cetak
       </button>
     </div>
   </header>
 
   {#if exportSuccessMessage}
-    <div class="no-print bg-emerald-950/90 border-b border-emerald-500/40 px-4 py-2 flex items-center justify-between text-xs text-emerald-200 shadow-md">
-      <div class="flex items-center space-x-2">
-        <span>✅</span>
-        <span class="font-bold">{exportSuccessMessage}</span>
-      </div>
-      <button type="button" onclick={() => (exportSuccessMessage = null)} class="text-emerald-400 hover:text-white cursor-pointer">✕</button>
-    </div>
+    <p class="no-print px-4 py-2.5 bg-emerald-500/15 border-b border-emerald-500/40 text-sm text-emerald-100" role="status">{exportSuccessMessage}</p>
   {/if}
   {#if exportErrorMessage}
-    <div class="no-print bg-rose-950/90 border-b border-rose-500/40 px-4 py-2 flex items-center justify-between text-xs text-rose-200 shadow-md">
-      <div class="flex items-center space-x-2">
-        <span class="font-bold">{exportErrorMessage}</span>
-      </div>
-      <button type="button" onclick={() => (exportErrorMessage = null)} class="text-rose-400 hover:text-white cursor-pointer">✕</button>
+    <div class="no-print px-4 py-2 bg-rose-500/15 border-b border-rose-500/40 flex items-center gap-3 text-sm text-rose-50" role="alert">
+      <span class="flex-1 min-w-0 break-words"><strong>PDF gagal disimpan.</strong> {exportErrorMessage}</span>
+      <button type="button" onclick={handleExportPdf} class="h-9 px-3 rounded-lg bg-white text-black font-bold cursor-pointer shrink-0">Coba lagi</button>
+      <button type="button" onclick={() => (exportErrorMessage = null)} aria-label="Tutup" class="w-9 h-9 rounded-lg hover:bg-white/10 flex items-center justify-center cursor-pointer shrink-0"><svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" d="M6 18L18 6M6 6l12 12" /></svg></button>
+    </div>
+  {/if}
+  {#if ready && rosterHasDays && viewFilter !== "portrait" && rosterProblems.length > 0}
+    <div class="no-print px-4 py-2 bg-amber-500/10 border-b border-amber-500/40 flex items-center gap-3 text-sm text-amber-100" role="alert">
+      <svg class="w-[18px] h-[18px] shrink-0 text-amber-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z" /></svg>
+      <span class="flex-1 min-w-0 font-semibold">Jadwalnya masih ada {rosterProblems.length} masalah. Perbaiki dulu sebelum dibagikan.</span>
+      {#if onOpenSchedule}<button type="button" onclick={onOpenSchedule} class="h-9 px-3 rounded-lg bg-white text-black font-bold cursor-pointer shrink-0">Buka Jadwal</button>{/if}
     </div>
   {/if}
 
-
   <!-- ================= IN-APP DOCUMENT WORKSPACE CANVAS ================= -->
+  {@render contextBar?.()}
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div
     bind:this={canvasEl}
-    class="flex-1 overflow-auto p-4 sm:p-6 bg-[#0b0d13] print:bg-white print:p-0 select-text"
+    onscroll={look}
+    tabindex={overlay ? 0 : undefined}
+    role={overlay ? "application" : undefined}
+    aria-label={overlay ? "Lembar cetak" : undefined}
+    class="outline-none relative flex-1 min-h-0 flex flex-col overflow-auto p-4 sm:p-6 bg-[#0b0d13] print:block print:bg-white print:p-0 {overlay ? '' : 'select-text'}"
+    aria-busy={isLoading}
   >
-    {#if isLoading}
-      <div class="min-h-[500px] flex flex-col items-center justify-center text-zinc-400">
-        <svg class="w-10 h-10 text-amber-500 animate-spin mb-3" fill="none" viewBox="0 0 24 24">
-          <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
-        </svg>
-        <p class="text-xs font-mono tracking-wider uppercase text-zinc-300">
-          {mode === "roster_bagan" ? "Memuat Dokumen Roster Bagan..." : "Memuat Dokumen Buku Hasil Turnamen..."}
-        </p>
-      </div>
-    {:else if errorMessage}
-      <div class="max-w-md mx-auto my-12 bg-red-950/40 border border-red-500/30 p-6 rounded-2xl text-center">
-        <h3 class="text-sm font-bold text-red-300 mb-2">Gagal Memuat Data Buku Hasil</h3>
-        <p class="text-xs text-red-200/80 mb-4">{errorMessage}</p>
-        <button
-          type="button"
-          onclick={loadData}
-          class="px-4 py-2 bg-red-600 hover:bg-red-500 text-white text-xs font-bold rounded-xl transition"
-        >
-          Coba Lagi
-        </button>
-      </div>
+    {#if errorMessage && !bookletData}
+      <PageNote failed title="Halaman cetak gagal disiapkan" text={errorMessage}>
+        <button type="button" onclick={() => loadData()} class={PRIMARY}>Coba lagi</button>
+      </PageNote>
+    {:else if bookletData && nothingHere}
+      <PageNote title={bracketGroups.some((g) => g.bagan_ids.length > 0) ? "Tatami ini kosong di hari itu" : "Belum ada bagan di Jadwal"} icon="M8 7V3m8 4V3M4 11h16M5 5h14a1 1 0 011 1v13a1 1 0 01-1 1H5a1 1 0 01-1-1V6a1 1 0 011-1z">
+        {#if onOpenSchedule}<button type="button" onclick={onOpenSchedule} class={PRIMARY}>Buka Jadwal</button>{/if}
+      </PageNote>
     {:else if bookletData}
       <div
-        class="booklet-zoom-wrapper mx-auto"
+        class="booklet-zoom-wrapper mx-auto shrink-0"
+        class:mark-kop={markKop}
         style="width: {widestSheetPx}px; zoom: {previewScale};"
       >
       <main class="booklet-workspace-container mx-auto">
-
-        <!-- ========================================================================= -->
-        <!-- SEKSI 1: DOKUMEN BUKU HASIL (SAMPUL, MEDALI, DAFTAR JUARA, SAMPUL PENUTUP) -->
-        <!-- ========================================================================= -->
-        {#if viewFilter === "all" || viewFilter === "portrait"}
-          <div class="booklet-section-portrait">
-
-            <!-- ================= HALAMAN 1: SAMPUL (16:9 LANDSCAPE, see ResultCoverSheet) ================= -->
-            {#if cover.enabled}
-              <section id="page-cover" class="booklet-page booklet-page-cover">
-                <div class="no-print max-w-[297mm] mx-auto mb-2 flex items-center justify-between px-1 text-[11px] font-mono text-zinc-400">
-                  <span class="inline-flex items-center px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20 font-bold">
-                    SAMPUL 16:9 (297 × 167 mm)
-                  </span>
-                  <span class="text-zinc-500">Halaman 1 • Sampul</span>
-                </div>
-                <div class="paper-sheet paper-sheet-cover">
-                  <ResultCoverSheet
-                    federasi={coverText.federasi}
-                    badge={coverText.badge}
-                    judul={coverText.judul}
-                    judulOneLine={mode === "roster_bagan"}
-                    namaEvent={coverText.namaEvent}
-                    tempat={coverText.tempat}
-                    tanggal={coverText.tanggal}
-                    showSupportedBy={cover.showSupportedBy}
-                    logoUrl={coverLogoUrl}
-                    backgroundUrl={cover.customBackground}
-                  />
-                </div>
-              </section>
-            {/if}
-
-<!-- ================= HALAMAN 2: KLASEMEN MEDALI (KONTINGEN & PERGURUAN) ================= -->
-            {#if mode === "hasil"}
-            <section id="page-klasemen" class="booklet-page booklet-page-portrait">
-              <div class="no-print max-w-[210mm] mx-auto mb-2 flex items-center justify-between px-1 text-[11px] font-mono text-zinc-400">
-                <span class="inline-flex items-center space-x-1.5 px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20 font-bold">
-                  <span>📄</span> <span>A4 PORTRAIT (210 × 297 mm)</span>
-                </span>
-                <span class="text-zinc-500">Halaman 2 • Rekapitulasi Medali Kontingen & Perguruan</span>
-              </div>
-              <div class="paper-sheet paper-sheet-portrait">
-                <KlasemenMedaliPrintSheet
-                  standingsKontingen={bookletData.standings_kontingen}
-                  standingsPerguruan={bookletData.standings_perguruan}
-                  totalGold={bookletData.total_gold}
-                  totalSilver={bookletData.total_silver}
-                  totalBronze={bookletData.total_bronze}
-                  grandTotal={bookletData.grand_total}
-                  eventName={editableEventName}
-                  subTitle={[editableTempat?.trim(), editableTanggal?.trim()].filter(Boolean).join(" • ")}
-                  pageLabelKontingen="Halaman 2 • Rekapitulasi Medali Kontingen"
-                  pageLabelPerguruan="Halaman 2B • Rekapitulasi Medali Perguruan"
-                  {logoMap}
-                  {signature}
-                />
-              </div>
-            </section>
-
-            
-<!-- ================= HALAMAN 3: DAFTAR JUARA SELURUH KATEGORI ================= -->
-            <section id="page-daftar-juara" class="booklet-page booklet-page-portrait">
-              <div class="no-print max-w-[210mm] mx-auto mb-2 flex items-center justify-between px-1 text-[11px] font-mono text-zinc-400">
-                <span class="inline-flex items-center space-x-1.5 px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20 font-bold">
-                  <span>📄</span> <span>A4 PORTRAIT (210 × 297 mm)</span>
-                </span>
-                <span class="text-zinc-500">Halaman 3 • Rekapitulasi Juara Seluruh Nomor Pertandingan</span>
-              </div>
-              <div class="paper-sheet paper-sheet-portrait">
-                <DaftarJuaraPrintSheet
-                  bagans={juaraBagans}
-                  {baganDays}
-                  eventName={editableEventName}
-                  pageLabel="Halaman 3 • Rekapan Podium Seluruh Kategori"
-                  {logoMap}
-                  {signature}
-                />
-              </div>
-            </section>
-
-            <!-- ================= HALAMAN 4: SAMPUL PENUTUP (sebelum Lampiran Resmi) ================= -->
-            {#if cover.penutupEnabled}
-              <section id="page-back-cover" class="booklet-page booklet-page-cover">
-                <div class="no-print max-w-[297mm] mx-auto mb-2 flex items-center justify-between px-1 text-[11px] font-mono text-zinc-400">
-                  <span class="inline-flex items-center px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20 font-bold">
-                    SAMPUL 16:9 (297 × 167 mm)
-                  </span>
-                  <span class="text-zinc-500">Halaman 4 • Sampul Penutup</span>
-                </div>
-                <div class="paper-sheet paper-sheet-cover">
-                  <ResultCoverSheet
-                    federasi={coverText.federasi}
-                    badge={coverText.badge}
-                    judul={coverText.penutupJudul}
-                    namaEvent={coverText.namaEvent}
-                    tempat={coverText.penutupPesan}
-                    tanggal={coverText.tanggal}
-                    showSupportedBy={cover.showSupportedBy}
-                    logoUrl={coverLogoUrl}
-                    backgroundUrl={cover.customBackground}
-                  />
-                </div>
-              </section>
-            {/if}
-            {/if}
-
-          </div>
-        {/if}
-
-
-        <!-- ========================================================================= -->
-        <!-- SEKSI 2: LAMPIRAN BAGAN PERTANDINGAN (A4 LANDSCAPE SHEET SIMULATION) -->
-        <!-- ========================================================================= -->
-        {#if viewFilter === "all" || viewFilter === "landscape"}
-          <div class="booklet-section-landscape mt-8 print:mt-0">
-            <!-- Screen-Only Section Separator -->
-            <div class="no-print max-w-[297mm] mx-auto mb-6 px-4 py-3 rounded-xl bg-gradient-to-r from-sky-950/80 to-slate-900 border border-sky-500/30 flex items-center justify-between shadow-lg">
-              <div class="flex items-center space-x-3">
-                <span class="text-xl">🌿</span>
-                <div>
-                  <h4 class="text-xs font-black uppercase text-sky-300 tracking-wider">
-                    LAMPIRAN RESMI: BAGAN PERTANDINGAN (A4 LANDSCAPE)
-                  </h4>
-                  <p class="text-[11px] text-zinc-400">
-                    Seluruh bagan pohon eliminasi kategori ({activeBrackets.length} nomor tanding) dalam format A4 Landscape penuh.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onclick={printLandscape}
-                class="px-3 py-1 bg-sky-500 hover:bg-sky-400 text-white font-bold text-xs rounded-lg transition shadow flex items-center space-x-1.5 cursor-pointer"
-              >
-                <span>Cetak Lampiran Bagan</span>
-              </button>
-            </div>
-
-            <!-- The same sheets as Jadwal's print -->
-            {#if timetable && rosterHasDays}
-              {#if rosterProblems.length > 0}
-                <div class="no-print max-w-[297mm] mx-auto mb-4 px-4 py-3 rounded-xl bg-rose-500/10 border border-rose-500/50 text-sm text-rose-50" role="alert">
-                  <strong class="block">Roster di Jadwal belum lolos {rosterProblems.length} pemeriksaan. Perbaiki di Jadwal sebelum dibagikan.</strong>
-                  <ul class="list-disc pl-5">
-                    {#each rosterProblems as check}<li>{check.name}</li>{/each}
-                  </ul>
-                </div>
-              {/if}
-              {#snippet rosterPaper(content: Snippet, i: number)}
-                <section id={i === 0 ? "page-roster" : `page-roster-${i + 1}`} class="booklet-page booklet-page-landscape">
-                  <div class="paper-sheet paper-sheet-landscape">
-                    <div class="roster-paper-box">{@render content()}</div>
-                  </div>
-                </section>
-              {/snippet}
-              <RosterSheet
-                days={rosterSchedules}
-                notPlayed={notPlayed(timetable.categories)}
-                merged={rosterMerged}
-                timezone={rosterSettings.timezoneLabel}
-                eventName={editableEventName || eventName}
-                kopNama={timetable.kop_surat?.nama_organisasi || ""}
-                kopAlamat={timetable.kop_surat?.alamat || ""}
-                kopKontak={timetable.kop_surat?.kontak || ""}
-                kopLogo={rosterKopLogo}
-                frame={rosterPaper}
-              />
-            {/if}
-
+        {#each bookPages as p (p.id)}
+          {#if p.kind === "cover" || p.kind === "back"}
+            {@render coverPage(p, p.id === lastPageId)}
+          {:else if p.kind === "klasemen-kontingen" || p.kind === "klasemen-perguruan"}
+            {@render klasemenPage(p, bookletData)}
+          {:else if p.kind === "juara"}
+            {@render juaraPage(p)}
+          {:else if p.kind === "roster" && timetable}
+            {@render rosterPage(p, timetable)}
+          {:else if p.kind === "custom"}
+            {@render sheet(p, 0, { id: pageDomId(p), name: p.name || KIND_NAMES.custom, fields: fieldsOf(p, 0), last: p.id === lastPageId })}
+          {:else if p.kind === "bracket"}
             {#if activeBrackets.length === 0}
-              <div class="paper-sheet paper-sheet-landscape text-center p-12 text-slate-400 italic">
-                {mode === "roster_bagan" ? "Belum ada bagan yang dijadwalkan di hari dan tatami ini." : "Belum ada bagan pertandingan yang dibuat untuk turnamen ini."}
-              </div>
-            {:else}
-              {#each lampiranItems as item (item.key)}
-                {#if item.kind === "cover"}
-                  <section id="page-{item.key}" class="booklet-page booklet-page-landscape">
-                    <div class="no-print max-w-[297mm] mx-auto mb-2 flex items-center justify-between px-1 text-[11px] font-mono text-zinc-400">
-                      <span class="inline-flex items-center space-x-1.5 px-2 py-0.5 rounded bg-sky-500/10 text-sky-300 border border-sky-500/20 font-bold">
-                        <span>A4 LANDSCAPE (297 × 210 mm)</span>
-                      </span>
-                      <span class="text-zinc-500">Sampul grup • {groupTitle(item.group)}</span>
-                    </div>
-                    <div class="paper-sheet paper-sheet-landscape">
-                      <div class="group-cover">
-                        <div class="group-cover-label">BAGAN:</div>
-                        <div class="group-cover-title">{groupTitle(item.group)}</div>
-                        <div class="group-cover-event">{editableEventName || eventName}</div>
-                        {#if item.group.day_date}
-                          <div class="group-cover-date">{formatTanggalIndonesia(item.group.day_date)}</div>
-                        {/if}
-                      </div>
-                    </div>
-                  </section>
-                {:else}
-                {@const bCat = item.b}
-                {@const bIdx = activeBrackets.indexOf(bCat)}
-                {@const bName = bCat.bagan_nama || bCat.category_name}
-                {@const bMeta = deriveBracketMeta(bName, bCat.bagan_pool)}
-                <section id="page-bagan-{bCat.bagan_id ?? bCat.category_id}" class="booklet-page booklet-page-landscape">
-                  <div class="no-print max-w-[297mm] mx-auto mb-2 flex items-center justify-between px-1 text-[11px] font-mono text-zinc-400">
-                    <span class="inline-flex items-center space-x-1.5 px-2 py-0.5 rounded bg-sky-500/10 text-sky-300 border border-sky-500/20 font-bold">
-                      <span>🌿</span> <span>A4 LANDSCAPE (297 × 210 mm)</span>
-                    </span>
-                    <span class="text-zinc-500">Lampiran Bagan {bIdx + 1} dari {activeBrackets.length} • {bCat.category_name}</span>
-                  </div>
-                  <!-- Same page as printing from the bagan channel (BracketPaperPage). -->
-                  <div class="paper-sheet paper-sheet-landscape paper-sheet-bracket">
-                    <BracketPaperPage
-                      kind={isFestivalName(bName) ? "festival" : "elim"}
-                      matches={bCat.matches}
-                      categoryName={bName}
-                      baganKode={bCat.bagan_kode}
-                      eventName={editableEventName}
-                      eventVenue={editableTempat}
-                      eventDate={editableTanggal}
-                      {logoMap}
-                      meta={bMeta}
-                      podium={computePodium(bCat.matches, bMeta, winnersToPodium(bCat.winners), hasRepechage(bName))}
-                      festivalGroupCount={bCat.bagan_pool ?? 0}
-                      festivalLayout={bCat.bagan_layout_type}
-                      widthMm={281}
-                      heightMm={194}
-                    />
-                  </div>
-                </section>
-                {/if}
-              {/each}
+              <p class="no-print text-center text-zinc-300 font-semibold" style="font-size: {14 / previewScale}px">{coverSettings?.lampiranDays ? "Tidak ada bagan di hari yang dipilih" : "Belum ada bagan"}</p>
             {/if}
-          </div>
-        {/if}
-
+            {#each bracketItems as item, i (item.key)}
+              {#if item.kind === "cover"}
+                {#if dayCover}{@render dayCoverPage(dayCover, item.group, item.key, i)}{/if}
+              {:else}
+                {@render bracketPage(p, item.b, i)}
+              {/if}
+            {/each}
+          {/if}
+        {/each}
       </main>
       </div>
+      {#if overlay && canvasEl && ready}{@render overlay({ canvas: canvasEl, scale: previewScale, fields: eventFields })}{/if}
     {/if}
   </div>
+  <div class="no-print absolute bottom-4 right-6 z-20 flex items-center gap-0.5 h-10 px-1 rounded-xl bg-[#1b1e25] border border-white/[0.16] shadow-xl" role="group" aria-label="Ukuran pratinjau">
+    <button type="button" onclick={() => zoomTo(previewScale - 0.1)} disabled={!ready || previewScale <= 0.25} aria-label="Perkecil" title="Perkecil" class="w-9 h-8 rounded-lg flex items-center justify-center text-zinc-300 hover:text-white hover:bg-white/[0.1] transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">
+      <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" d="M5 12h14" /></svg>
+    </button>
+    <span class="w-12 text-center text-sm font-semibold text-zinc-200 tabular-nums">{Math.round(previewScale * 100)}%</span>
+    <button type="button" onclick={() => zoomTo(previewScale + 0.1)} disabled={!ready || previewScale >= 3} aria-label="Perbesar" title="Perbesar" class="w-9 h-8 rounded-lg flex items-center justify-center text-zinc-300 hover:text-white hover:bg-white/[0.1] transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">
+      <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" d="M12 5v14M5 12h14" /></svg>
+    </button>
+    {#if userZoom !== null}
+      <button in:pop type="button" onclick={() => zoomTo(null)} class="h-8 px-2.5 rounded-lg text-sm font-semibold text-zinc-200 hover:text-white hover:bg-white/[0.1] transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">Pas layar</button>
+    {/if}
+  </div>
+  {#if isLoading}
+    <div out:bonesOut class="no-print bones absolute inset-0 top-[61px] z-10 bg-[#0b0d13] flex flex-col items-center gap-8 p-6" role="status">
+      <span class="sr-only">Menyiapkan halaman cetak</span>
+      <div class="bone w-full max-w-[1120px] aspect-[16/9] shrink-0" aria-hidden="true"></div>
+      <div class="bone w-[70%] max-w-[794px] aspect-[210/297] shrink-0" aria-hidden="true"></div>
+    </div>
+  {/if}
 </div>
 
 
@@ -1303,53 +1162,18 @@ ${inlinedCss}
     color: #334155;
   }
 
-  /* ==========================================================================
-     In-App Screen Paper Simulation Styles
-     ========================================================================== */
-  .paper-sheet {
-    box-sizing: border-box;
-    transition: box-shadow 0.2s ease;
+  .booklet-page {
+    margin-bottom: 2.5rem;
   }
 
-  .paper-sheet-portrait {
-    width: 210mm;
-    min-height: 297mm;
-    margin-left: auto;
-    margin-right: auto;
-    margin-bottom: 2.5rem;
-    background-color: #ffffff;
-    color: #0f172a;
-    padding: 8mm;
-    border-radius: 2px;
-    box-shadow: 0 12px 30px -4px rgba(0, 0, 0, 0.45);
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-  }
-
-  .paper-sheet-cover {
-    width: 297mm;
-    margin-left: auto;
-    margin-right: auto;
-    margin-bottom: 2.5rem;
-    box-shadow: 0 12px 30px -4px rgba(0, 0, 0, 0.45);
-  }
-
-  .paper-sheet-landscape {
-    width: 297mm;
-    min-height: 210mm;
-    margin-left: auto;
-    margin-right: auto;
-    margin-bottom: 2.5rem;
-    background-color: #ffffff;
-    color: #0f172a;
-    padding: 8mm;
-    border-radius: 2px;
-    box-shadow: 0 12px 30px -4px rgba(0, 0, 0, 0.45);
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
+  /* Kop surat is open: this is where it is printed. Screen only. */
+  @media screen {
+    .mark-kop :global(.roster-head),
+    .mark-kop:not(:has(:global(.roster-head))) :global(#page-cover .cover-meta) {
+      outline: 3px solid #f59e0b;
+      outline-offset: 3px;
+      border-radius: 2px;
+    }
   }
 
   /* ==========================================================================
@@ -1386,106 +1210,6 @@ ${inlinedCss}
       max-width: 100% !important;
       padding: 0 !important;
       margin: 0 !important;
-    }
-
-    /* Print Mode 0: COMBINED (Default) - Shows both portrait and landscape */
-    .is-printing-combined .booklet-section-portrait {
-      display: block !important;
-    }
-    .is-printing-combined .booklet-page-portrait {
-      display: flex !important;
-      page: portrait-sheet !important;
-      break-after: page !important;
-      page-break-after: always !important;
-    }
-
-    .is-printing-combined .booklet-section-landscape {
-      display: block !important;
-    }
-    .is-printing-combined .booklet-page-landscape {
-      display: flex !important;
-      page: landscape-sheet !important;
-      break-after: page !important;
-      page-break-after: always !important;
-    }
-
-    .booklet-page-cover {
-      display: block !important;
-      page: cover-sheet !important;
-      break-after: page !important;
-      page-break-after: always !important;
-      /* The 16:9 sheet is 167.06 mm tall; a hair over the page height spills a blank page. */
-      height: 167mm !important;
-      max-height: 167mm !important;
-      overflow: hidden !important;
-    }
-    .paper-sheet-cover {
-      width: 100% !important;
-      max-width: none !important;
-      box-shadow: none !important;
-      margin: 0 !important;
-    }
-    .is-printing-landscape .booklet-page-cover {
-      display: none !important;
-    }
-
-    /* Print Mode 1: PORTRAIT ONLY */
-    .is-printing-portrait .booklet-section-landscape,
-    .is-printing-portrait .booklet-page-landscape {
-      display: none !important;
-    }
-    .is-printing-portrait .booklet-section-portrait,
-    .is-printing-portrait .booklet-page-portrait {
-      display: flex !important;
-    }
-
-    /* Print Mode 2: LANDSCAPE ONLY */
-    .is-printing-landscape .booklet-section-portrait,
-    .is-printing-landscape .booklet-page-portrait {
-      display: none !important;
-    }
-    .is-printing-landscape .booklet-section-landscape,
-    .is-printing-landscape .booklet-page-landscape {
-      display: flex !important;
-    }
-
-    .booklet-page {
-      box-shadow: none !important;
-      border: none !important;
-      margin: 0 !important;
-      border-radius: 0 !important;
-      page-break-after: always !important;
-      break-after: page !important;
-      width: 100% !important;
-    }
-
-    .paper-sheet-portrait {
-      width: 100% !important;
-      box-shadow: none !important;
-      border: none !important;
-      margin: 0 !important;
-      padding: 0 !important;
-      break-after: auto !important;
-      page-break-after: auto !important;
-    }
-
-    /* Nothing follows the last page of the active section: a forced break there spills a blank sheet. */
-    .booklet-section-landscape > .booklet-page-landscape:last-of-type,
-    .is-printing-portrait .booklet-section-portrait > .booklet-page:last-of-type {
-      break-after: auto !important;
-      page-break-after: auto !important;
-    }
-
-    .paper-sheet-landscape {
-      width: 100% !important;
-      max-width: 285mm !important;
-      min-height: 195mm !important;
-      box-shadow: none !important;
-      border: none !important;
-      margin: 0 !important;
-      padding: 0 !important;
-      break-after: auto !important;
-      page-break-after: auto !important;
     }
   }
 </style>

@@ -70,6 +70,7 @@ const LOCAL_WINDOW_COMMANDS = new Set([
   // "Simpan PDF": the save dialog and Edge run on this computer, not on the host
   "choose_pdf_save_path",
   "export_html_to_pdf",
+  "save_design_file",
 ]);
 
 export function isClientMode(): boolean {
@@ -78,12 +79,37 @@ export function isClientMode(): boolean {
   return false;
 }
 
+/** Commands that change which category plays on which day and tatami. */
+const SCHEDULE_COMMANDS = new Set([
+  "save_timetable_data",
+  "reset_timetable",
+  "add_timetable_day",
+  "delete_timetable_day",
+  "delete_tatami",
+  "update_tatami_number",
+  "reset_total_tournament",
+]);
+
 /**
- * Universal IPC & REST transport client.
+ * Universal IPC & REST transport client. A command that changes the schedule tells this window at
+ * once (`ambrilindo:timetable_updated`), whichever screen it came from; the host tells the others.
+ */
+export async function apiCall<T = any>(
+  command: string,
+  args: Record<string, any> = {}
+): Promise<T> {
+  const result = await send<T>(command, args);
+  if (SCHEDULE_COMMANDS.has(command) && typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("ambrilindo:timetable_updated"));
+  }
+  return result;
+}
+
+/**
  * In Solo / Host mode with Tauri available: invokes local Rust IPC commands.
  * In Client mode or browser mode: proxies requests over HTTP to Axum server at hostUrl.
  */
-export async function apiCall<T = any>(
+async function send<T = any>(
   command: string,
   args: Record<string, any> = {}
 ): Promise<T> {
@@ -161,6 +187,9 @@ export async function venueFetch(pathOrUrl: string, init: RequestInit = {}): Pro
   return fetch(url, { ...init, headers });
 }
 
+/** The host laptop is off, or this one is not on its Wi-Fi. */
+const HOST_AWAY = "Laptop utama tidak terhubung. Cek Wi-Fi dan laptop utamanya.";
+
 /** Calls the host's universal RPC dispatcher over HTTP with a 15-second timeout. */
 async function remoteCall<T = any>(command: string, args: Record<string, any> = {}): Promise<T> {
   const base = getHostBaseUrl();
@@ -186,9 +215,10 @@ async function remoteCall<T = any>(command: string, args: Record<string, any> = 
     });
   } catch (err: any) {
     if (err?.name === "AbortError") {
-      throw new Error(`Permintaan ke host timeout (15 dtk): ${command}`);
+      throw new Error("Laptop utama terlalu lama menjawab. Coba lagi.");
     }
-    throw err;
+    // the browser only says "Failed to fetch"
+    throw err instanceof TypeError ? new Error(HOST_AWAY) : err;
   } finally {
     clearTimeout(timer);
   }
@@ -206,7 +236,7 @@ async function remoteCall<T = any>(command: string, args: Record<string, any> = 
 
   const json = await res.json();
   if (json.status === "error") {
-    throw new Error(json.message || "Unknown remote host error");
+    throw new Error(json.message || "Laptop utama tidak bisa menjalankan ini.");
   }
 
   return json.data as T;
