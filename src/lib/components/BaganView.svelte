@@ -15,7 +15,9 @@
     RepechageInfo,
     RepechageResult,
     RoundRobinData,
+    BracketGroup,
   } from "$lib/types";
+  import { scheduledTatami } from "$lib/baganFilter";
   import ControlPanelView from "$lib/components/ControlPanelView.svelte";
   import { initLiveSync, subscribeLiveSync, subscribeBracketUpdates } from "$lib/liveSync";
   import { isLicenseError, errorText, openLicensePanel } from "$lib/license.svelte";
@@ -367,8 +369,19 @@
     return found?.tatami_number ?? 1;
   }
 
+  /** A bout not played yet has no tatami: it goes where the jadwal puts its bagan. Always "1" took
+   *  tatami 1 away from the bout running there. */
+  async function tatamiToOpen(match: DetailBaganItem): Promise<number> {
+    const eventId = baganInfo?.event_id;
+    if (match.assigned_tatami_id || !eventId) return resolveTatamiNumber(match.assigned_tatami_id);
+    const groups = await invoke<BracketGroup[]>("get_bracket_groups", { eventId }).catch(() => []);
+    return scheduledTatami(groups, match.bagan_id || baganId) ?? 1;
+  }
+
   /** The bout whose window is being opened: it lights up, so nobody clicks twice. */
   let openingMatchId = $state<number | null>(null);
+  /** The tatami of the panel opened inside this page (where no window can be opened). */
+  let controlTatami = $state(1);
 
   async function handleOpenMatchControl(match: DetailBaganItem) {
     if (openingMatchId === match.id) return;
@@ -387,8 +400,9 @@
     if (activeRole && activeRole.startsWith("admin_tatami_")) {
       targetTatamiNum = parseInt(activeRole.replace("admin_tatami_", ""), 10) || 1;
     } else {
-      targetTatamiNum = resolveTatamiNumber(match.assigned_tatami_id);
+      targetTatamiNum = await tatamiToOpen(match);
     }
+    controlTatami = targetTatamiNum;
 
     try {
       await invoke("open_control_panel_window", {
@@ -776,7 +790,7 @@
     baganInfo={currentBaganInfo}
     baganName={displayBaganName || baganName || currentBaganInfo?.nama_bagan || ""}
     eventName={eventName}
-    tatamiNumber={activeRole && activeRole.startsWith("admin_tatami_") ? (parseInt(activeRole.replace("admin_tatami_", ""), 10) || 1) : resolveTatamiNumber(activeMatchForControl.assigned_tatami_id)}
+    tatamiNumber={activeRole && activeRole.startsWith("admin_tatami_") ? (parseInt(activeRole.replace("admin_tatami_", ""), 10) || 1) : controlTatami}
     hostUrl={hostUrl}
     logoMap={logoMap}
     allMatchesInBagan={matches}

@@ -864,7 +864,7 @@
                     </div>
                   {:else}
                     <div class="space-y-1 max-h-44 overflow-y-auto pr-0.5">
-                      {#each monitors as mon (mon.id)}
+                      {#each monitors as mon, i (mon.id)}
                         <button
                           type="button"
                           onclick={() => handleLaunchScoreboard(targetTatami, mon.id)}
@@ -872,7 +872,7 @@
                         >
                           <span class="min-w-0">
                             <span class="block font-semibold text-white truncate">
-                              {mon.name} {mon.is_primary ? "(Utama)" : "(Eksternal)"}
+                              {mon.is_primary ? "Layar utama" : `Layar ${2 + monitors.slice(0, i).filter((m) => !m.is_primary).length}`}
                             </span>
                             <span class="block text-[10px] font-mono text-zinc-400">{mon.width}×{mon.height}</span>
                           </span>

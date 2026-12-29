@@ -75,7 +75,10 @@
         },
         // Ask the control panel for its current state so a freshly opened or
         // reconnected scoreboard is not blank until the next change.
-        (sock) => sock.send({ type: "request_tatami_state", tatami: tatamiNumber }),
+        (sock) => {
+          isLocalSyncConnected = true;
+          sock.send({ type: "request_tatami_state", tatami: tatamiNumber });
+        },
         () => {
           isLocalSyncConnected = false;
         },
@@ -96,6 +99,8 @@
           return;
         }
         unlistenSync = uSync;
+        // The main laptop's own window: listening is being connected, also before the first bout.
+        if (isHostUi()) isLocalSyncConnected = true;
 
         const uBuzzer = await listen("tatami_manual_buzzer", (event: any) => {
           if (event.payload && Number(event.payload.tatami) === tatamiNumber) {

@@ -138,6 +138,12 @@ export function resolveDefaultBaganFilter(
  * When a schedule filter is active, matching bagans are ordered by their timetable run order;
  * when both are "all", bagans retain their original order (including unscheduled bagans).
  */
+/** The tatami the jadwal gives a bagan (today's, when it is played on several days). */
+export function scheduledTatami(groups: BracketGroup[], baganId: number, todayIso = localTodayIso()): number | null {
+  const own = groups.filter((g) => g.bagan_ids?.includes(baganId));
+  return (own.find((g) => normalizeDayDate(g.day_date) === todayIso) ?? own[0])?.tatami_number ?? null;
+}
+
 export function filterBagansBySchedule(
   bagans: BaganItem[],
   groups: BracketGroup[],

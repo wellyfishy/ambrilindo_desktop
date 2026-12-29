@@ -263,15 +263,16 @@ async fn get_server_status() -> Result<bool, String> {
 #[tauri::command]
 async fn pick_and_mount_database(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Option<DatabaseSummary>, String> {
     use tauri_plugin_dialog::DialogExt;
 
-    let app_for_dialog = app.clone();
     let file = tauri::async_runtime::spawn_blocking(move || {
-        app_for_dialog
+        window
             .dialog()
             .file()
+            .set_parent(&window)
             .add_filter("SQLite Tournament Database", &["sqlite3", "db", "sqlite"])
             .blocking_pick_file()
     })
@@ -311,7 +312,7 @@ async fn backup_database(
 
 #[tauri::command]
 async fn backup_database_to_file(
-    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, DesktopState>,
 ) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
@@ -325,8 +326,10 @@ async fn backup_database_to_file(
     );
 
     let file = tauri::async_runtime::spawn_blocking(move || {
-        app.dialog()
+        window
+            .dialog()
             .file()
+            .set_parent(&window)
             .add_filter("SQLite Database", &["sqlite3", "db", "sqlite"])
             .set_file_name(&default_name)
             .blocking_save_file()
@@ -2851,14 +2854,17 @@ async fn notify_match_running(
     Ok(())
 }
 
-/// "Simpan PDF", step 1: the save dialog opens at once, before the (slow) page is prepared.
+/// "Simpan PDF", step 1: the save dialog opens at once, before the (slow) page is prepared. It locks
+/// the window (`set_parent`): with another document picked meanwhile, that one was saved under this name.
 #[tauri::command]
-async fn choose_pdf_save_path(app: tauri::AppHandle, suggested_filename: Option<String>) -> Result<Option<String>, String> {
+async fn choose_pdf_save_path(window: tauri::WebviewWindow, suggested_filename: Option<String>) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
     let default_name = suggested_filename.unwrap_or_else(|| "Buku_Hasil_Turnamen.pdf".to_string());
     let picked = tauri::async_runtime::spawn_blocking(move || {
-        app.dialog()
+        window
+            .dialog()
             .file()
+            .set_parent(&window)
             .add_filter("PDF Document (*.pdf)", &["pdf"])
             .set_file_name(&default_name)
             .blocking_save_file()
@@ -2873,10 +2879,10 @@ async fn choose_pdf_save_path(app: tauri::AppHandle, suggested_filename: Option<
 
 /// Cetak, "Simpan sebagai file": asks where and writes the design there. None = cancelled.
 #[tauri::command]
-async fn save_design_file(app: tauri::AppHandle, suggested_filename: String, text: String) -> Result<Option<String>, String> {
+async fn save_design_file(window: tauri::WebviewWindow, suggested_filename: String, text: String) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
     let picked = tauri::async_runtime::spawn_blocking(move || {
-        app.dialog().file().add_filter("Desain cetak (*.json)", &["json"]).set_file_name(&suggested_filename).blocking_save_file()
+        window.dialog().file().set_parent(&window).add_filter("Desain cetak (*.json)", &["json"]).set_file_name(&suggested_filename).blocking_save_file()
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -2889,7 +2895,7 @@ async fn save_design_file(app: tauri::AppHandle, suggested_filename: String, tex
 /// "Simpan PDF", step 2: renders the page to `target_path` (asked first when missing) and opens it.
 #[tauri::command]
 async fn export_html_to_pdf(
-    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     html_content: String,
     suggested_filename: Option<String>,
     target_path: Option<String>,
@@ -2897,7 +2903,7 @@ async fn export_html_to_pdf(
 ) -> Result<Option<String>, String> {
     let target = match target_path.filter(|p| !p.trim().is_empty()) {
         Some(p) => p,
-        None => match choose_pdf_save_path(app, suggested_filename).await? {
+        None => match choose_pdf_save_path(window, suggested_filename).await? {
             Some(p) => p,
             None => return Ok(None),
         },

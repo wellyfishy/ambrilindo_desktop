@@ -7,37 +7,41 @@
  * not throttled, so the worker drives the tick; plain setInterval is the fallback where
  * workers are unavailable. Callers still measure elapsed time with performance.now(),
  * so a late tick never makes the clock drift.
+ *
+ * The worker must be a real file, never a blob: the CSP in `tauri.conf.json` blocks blob
+ * workers in the built app (not in `tauri dev`), and the match clock then stood still.
  */
 export interface Ticker {
   stop(): void;
 }
 
-const WORKER_SOURCE = `
-let id = null;
-onmessage = (e) => {
-  if (id) clearInterval(id);
-  id = null;
-  if (e.data > 0) id = setInterval(() => postMessage(0), e.data);
-};`;
-
 export function startTicker(onTick: () => void, intervalMs = 40): Ticker {
-  if (typeof Worker !== "undefined" && typeof Blob !== "undefined" && typeof URL !== "undefined") {
-    try {
-      const url = URL.createObjectURL(new Blob([WORKER_SOURCE], { type: "text/javascript" }));
-      const worker = new Worker(url);
-      URL.revokeObjectURL(url);
-      worker.onmessage = () => onTick();
-      worker.postMessage(intervalMs);
-      return {
-        stop() {
-          worker.postMessage(0);
-          worker.terminate();
-        },
-      };
-    } catch {
-      // blocked by a content policy: fall back below
-    }
+  let plain: ReturnType<typeof setInterval> | undefined;
+  let worker: Worker | undefined;
+  let stopped = false;
+  // A blocked worker does not throw, it reports an error later: tick without it from then on.
+  const fallBack = () => {
+    worker?.terminate();
+    worker = undefined;
+    if (!stopped && plain === undefined) plain = setInterval(onTick, intervalMs);
+  };
+
+  try {
+    worker = new Worker(new URL("./ticker.worker.ts", import.meta.url), { type: "module" });
+    worker.onmessage = () => {
+      if (!stopped) onTick();
+    };
+    worker.onerror = fallBack;
+    worker.postMessage(intervalMs);
+  } catch {
+    fallBack();
   }
-  const id = setInterval(onTick, intervalMs);
-  return { stop: () => clearInterval(id) };
+
+  return {
+    stop() {
+      stopped = true;
+      worker?.terminate();
+      clearInterval(plain);
+    },
+  };
 }

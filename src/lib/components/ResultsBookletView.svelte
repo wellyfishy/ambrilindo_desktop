@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { absoluteFontUrls } from "$lib/print_design/font_urls";
   import { dayName, readStartTime } from "$lib/timetable_helpers";
   import { tick, untrack, type Snippet } from "svelte";
   import { reason } from "$lib/eventData.svelte";
@@ -394,8 +395,9 @@
     await Promise.all(
       [...urls].map(async (u) => {
         try {
-          const res = await fetch(new URL(u, document.baseURI).href);
-          if (!res.ok) return;
+          const res = await fetch(u);
+          // A path that does not exist answers with the app's own page.
+          if (!res.ok || res.headers.get("content-type")?.includes("text/html")) return;
           const blob = await res.blob();
           inlined[u] = await new Promise<string>((resolve) => {
             const reader = new FileReader();
@@ -482,7 +484,7 @@
               if (rule.type === CSSRule.PAGE_RULE || rule.cssText.startsWith("@page")) {
                 continue;
               }
-              inlinedCss += rule.cssText + "\n";
+              inlinedCss += absoluteFontUrls(rule.cssText, sheet.href || document.baseURI) + "\n";
             }
           } catch (_) {}
         }
