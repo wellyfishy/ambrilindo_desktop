@@ -189,7 +189,7 @@
   const sendNow = () =>
     work("send", async () => {
       const [sent, failed] = await invoke<[number, number]>("send_sync_queue_now");
-      toast(failed > 0 ? `${number.format(sent)} data terkirim, sisanya masih menunggu` : `${number.format(sent)} data terkirim`);
+      toast(failed > 0 ? t("{n} data terkirim, sisanya masih menunggu", { n: number.format(sent) }) : t("{n} data terkirim", { n: number.format(sent) }));
       await data.reload();
     });
 
@@ -215,7 +215,7 @@
   const stopOther = (head: QueueHead) =>
     work("other", async () => {
       await invoke("toggle_live_sync", { localEventId: head.event_id, enabled: false });
-      toast(`Pengiriman ${head.event_name || "event itu"} dimatikan`);
+      toast(t("Pengiriman {event} dimatikan", { event: head.event_name || t("event itu") }));
       await data.reload();
     });
 
@@ -278,7 +278,7 @@
   let chosenBagans = $state<number[]>([]);
   let baganSearch = $state("");
   const foundBagans = $derived(d.bagans.filter((b) => baganName(b).toLowerCase().includes(baganSearch.trim().toLowerCase())));
-  const baganName = (b: BaganItem) => b.nama_bagan || `Bagan ${b.id}`;
+  const baganName = (b: BaganItem) => b.nama_bagan || t("Bagan {id}", { id: b.id });
 
   function openBagan() {
     everyBagan = true;
@@ -311,8 +311,8 @@
   };
   const groups = $derived(
     [
-      { key: "unsent", label: "Belum terkirim", count: d.stats.pending_count + d.stats.failed_count, rows: d.unsent.filter(matches) },
-      { key: "sent", label: "Terkirim", count: d.stats.synced_count, rows: d.sent.filter(matches) },
+      { key: "unsent", label: t("Belum terkirim"), count: d.stats.pending_count + d.stats.failed_count, rows: d.unsent.filter(matches) },
+      { key: "sent", label: t("Terkirim"), count: d.stats.synced_count, rows: d.sent.filter(matches) },
     ].filter((g) => g.rows.length > 0),
   );
 
@@ -343,16 +343,16 @@
     if (!row) return;
     try {
       await navigator.clipboard.writeText(pretty(row.payload));
-      toast("Disalin");
+      toast(t("Disalin"));
     } catch {
-      toast("Gagal menyalin");
+      toast(t("Belum bisa disalin"));
     }
   }
 
   const clearSent = () =>
     work("clear", async () => {
       const count = await invoke<number>("clear_synced_items", { eventId });
-      toast(`${number.format(count)} catatan terkirim dibersihkan`);
+      toast(t("{n} catatan terkirim dibersihkan", { n: number.format(count) }));
       await data.reload();
     });
 
@@ -416,21 +416,21 @@
 {#snippet bulk(label: string, d: string, run: () => void, what: Work | null = null)}
   <button type="button" onclick={run} disabled={!!busy} aria-busy={what !== null && busy === what} class="{SECONDARY} !h-12 w-full !text-[15px]">
     {@render icon(d, "w-5 h-5 text-zinc-400")}
-    {what !== null && busy === what ? "Mengirim…" : label}
+    {what !== null && busy === what ? t("Mengirim…") : label}
   </button>
 {/snippet}
 
 <div class="h-full flex flex-col px-6 py-5 select-none bg-[#14161b] text-zinc-200 font-sans gap-4 overflow-y-auto">
   {#if client}
-    <PageNote icon={CLOUD} title="Sinkronisasi web dibuka dari laptop utama" />
+    <PageNote icon={CLOUD} title={t("Sinkronisasi web dibuka dari laptop utama")} />
   {:else if data.error}
-    <PageNote failed title="Sinkronisasi web gagal dibuka" text={data.error}>
-      <button type="button" onclick={() => data.start()} class={PRIMARY}>Coba lagi</button>
+    <PageNote failed title={t("Sinkronisasi web belum bisa dibuka")} text={data.error}>
+      <button type="button" onclick={() => data.start()} class={PRIMARY}>{t("Coba lagi")}</button>
     </PageNote>
   {:else}
     <div class="relative flex-1 min-h-0 flex flex-col">
       {#if !data.loaded}
-        <div out:bonesOut class="bones absolute inset-0 flex flex-col gap-4" aria-busy="true" aria-label="Memuat sinkronisasi web">
+        <div out:bonesOut class="bones absolute inset-0 flex flex-col gap-4" aria-busy="true" aria-label={t("Memuat sinkronisasi web")}>
           <div class="bone h-48 rounded-2xl"></div>
           <div class="flex-1 min-h-0 grid lg:grid-cols-[1fr_300px] gap-4">
             <div class="bone rounded-2xl"></div>
@@ -439,7 +439,7 @@
         </div>
       {:else}
         <div class="flex-1 min-h-0 flex flex-col gap-4">
-          <section class="rounded-2xl border border-white/[0.1] bg-[#181a20] shadow-lg shrink-0" aria-label="Keadaan pengiriman">
+          <section class="rounded-2xl border border-white/[0.1] bg-[#181a20] shadow-lg shrink-0" aria-label={t("Keadaan pengiriman")}>
             <div class="px-5 py-5 min-h-[104px] flex flex-wrap items-center gap-x-4 gap-y-3">
               {#key status.tone}
                 <span in:pop class="w-14 h-14 rounded-2xl border flex items-center justify-center shrink-0 {TONE[status.tone].box}">
@@ -450,14 +450,14 @@
                 <p role="status" class="text-2xl font-black text-white tracking-tight leading-tight text-balance break-words">{status.title}</p>
                 {#if status.detail || nextTry}
                   <p class="mt-1 text-sm text-zinc-300 break-words select-text tabular-nums">
-                    {[status.detail, nextTry && `dicoba lagi dalam ${nextTry} detik`].filter(Boolean).join(" • ")}
+                    {[status.detail, nextTry && t("dicoba lagi dalam {n} detik", { n: nextTry })].filter(Boolean).join(" • ")}
                   </p>
                 {/if}
               </div>
               {#if status.action}
                 {@const action = status.action}
                 <button type="button" onclick={() => act(action)} disabled={!!busy && busy !== "send"} aria-busy={busy === "send"} class="{PRIMARY} !h-12 !px-6 !text-base {busy === 'send' ? 'working' : ''}">
-                  {#key status.button}<span in:pop class="relative">{busy === "send" ? "Mengirim…" : status.button}</span>{/key}
+                  {#key status.button}<span in:pop class="relative">{busy === "send" ? t("Mengirim…") : status.button}</span>{/key}
                 </button>
               {/if}
             </div>
@@ -465,8 +465,8 @@
             {#if !realWeb}
               <div class="{LINE} text-amber-200">
                 {@render icon(ROW.stuck.icon)}
-                <span class="flex-1 min-w-[220px] text-sm font-semibold">Dikirim ke web percobaan, bukan ke {WEB}</span>
-                <button type="button" onclick={() => setTarget("production")} disabled={!!busy} class={SECONDARY}>Pakai {WEB}</button>
+                <span class="flex-1 min-w-[220px] text-sm font-semibold">{t("Dikirim ke web percobaan, bukan ke {web}", { web: WEB })}</span>
+                <button type="button" onclick={() => setTarget("production")} disabled={!!busy} class={SECONDARY}>{t("Pakai {web}", { web: WEB })}</button>
               </div>
             {/if}
 
@@ -474,39 +474,39 @@
               <div class="{LINE} text-amber-200">
                 {@render icon(ROW.stuck.icon)}
                 <span class="flex-1 min-w-[220px] text-sm break-words select-text">
-                  <strong class="font-semibold">{head.event_name || "Data tanpa event"} tertahan:</strong>
-                  {reasonText(head.last_error)} • {number.format(head.waiting)} data menunggu
+                  <strong class="font-semibold">{t("{event} tertahan:", { event: head.event_name || t("Data tanpa event") })}</strong>
+                  {t("{why} • {n} data menunggu", { why: reasonText(head.last_error), n: number.format(head.waiting) })}
                 </span>
                 {#if head.event_id !== null}
-                  <button type="button" onclick={() => stopOther(head)} disabled={!!busy} class={SECONDARY}>Matikan pengiriman event itu</button>
+                  <button type="button" onclick={() => stopOther(head)} disabled={!!busy} class={SECONDARY}>{t("Matikan pengiriman event itu")}</button>
                 {/if}
               </div>
             {/each}
 
             <div class={LINE}>
-              <span class="text-sm text-zinc-400 shrink-0">Event di web</span>
+              <span class="text-sm text-zinc-400 shrink-0">{t("Event di web")}</span>
               {#if linked}
                 <span class="text-[15px] font-bold text-white truncate min-w-0 select-text" title={d.mapping.hosted_event_name}>{d.mapping.hosted_event_name}</span>
                 {#if d.mapping.is_mismatch}
-                  <span class="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-200 text-[13px] font-semibold">Namanya beda dengan event ini</span>
+                  <span class="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-200 text-[13px] font-semibold">{t("Namanya beda dengan event ini")}</span>
                 {/if}
-                <button type="button" onclick={openLink} disabled={!!busy} class={SECONDARY}>Ganti</button>
+                <button type="button" onclick={openLink} disabled={!!busy} class={SECONDARY}>{t("Ganti")}</button>
               {:else}
-                <span class="text-[15px] font-bold text-amber-200">Belum dipilih</span>
-                {#if status.action !== "link"}<button type="button" onclick={openLink} disabled={!!busy} class={SECONDARY}>Pilih</button>{/if}
+                <span class="text-[15px] font-bold text-amber-200">{t("Belum dipilih")}</span>
+                {#if status.action !== "link"}<button type="button" onclick={openLink} disabled={!!busy} class={SECONDARY}>{t("Pilih")}</button>{/if}
               {/if}
-              <span class="ml-auto"><Switch label="Kirim skor selama pertandingan" on={live} busy={busy === "live"} disabled={!activeEvent || (!!busy && busy !== "live")} onflip={flipLive} /></span>
+              <span class="ml-auto"><Switch label={t("Kirim skor selama pertandingan")} on={live} busy={busy === "live"} disabled={!activeEvent || (!!busy && busy !== "live")} onflip={flipLive} /></span>
             </div>
           </section>
 
           <div class="flex-1 lg:min-h-[320px] grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_300px] gap-4">
-            <section class="min-h-[280px] lg:min-h-0 rounded-2xl border border-white/[0.08] bg-[#181a20] shadow-lg flex flex-col overflow-hidden" aria-label="Data yang dikirim">
+            <section class="min-h-[280px] lg:min-h-0 rounded-2xl border border-white/[0.08] bg-[#181a20] shadow-lg flex flex-col overflow-hidden" aria-label={t("Data yang dikirim")}>
               {#if d.stats.total_count === 0}
-                <PageNote icon={CLOUD} title="Belum ada yang dikirim ke web" />
+                <PageNote icon={CLOUD} title={t("Belum ada yang dikirim ke web")} />
               {:else}
                 <div class="relative p-3 border-b border-white/[0.08] shrink-0">
                   <span class="absolute left-6 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none">{@render icon("M21 21l-5-5m2-5a7 7 0 11-14 0 7 7 0 0114 0z")}</span>
-                  <input type="search" bind:value={search} placeholder="Cari tatami, pemenang, atau masalah" aria-label="Cari data yang dikirim" class="{FIELD} !pl-11" />
+                  <input type="search" bind:value={search} placeholder={t("Cari tatami, pemenang, atau masalah")} aria-label={t("Cari data yang dikirim")} class="{FIELD} !pl-11" />
                 </div>
                 <div class="flex-1 min-h-0 overflow-y-auto scrollbar-thin" use:dealChildren={eventId}>
                   {#each groups as group (group.key)}
@@ -537,15 +537,15 @@
                               }}
                               class={SECONDARY}
                             >
-                              Lewati
+                              {t("Lewati")}
                             </button>
                           {/if}
                         </li>
                       {/each}
                     </ul>
                   {:else}
-                    <PageNote icon="M21 21l-5-5m2-5a7 7 0 11-14 0 7 7 0 0114 0z" title="Tidak ada yang cocok">
-                      <button type="button" onclick={() => (search = "")} class={PRIMARY}>Tampilkan semua</button>
+                    <PageNote icon="M21 21l-5-5m2-5a7 7 0 11-14 0 7 7 0 0114 0z" title={t("Tidak ada yang cocok")}>
+                      <button type="button" onclick={() => (search = "")} class={PRIMARY}>{t("Tampilkan semua")}</button>
                     </PageNote>
                   {/each}
                 </div>
@@ -553,11 +553,11 @@
             </section>
 
             <div class="flex flex-col gap-2.5">
-              {@render bulk("Ambil atlet dari web", "M12 4v12m0 0l-5-5m5 5l5-5M5 20h14", () => needsLink(() => show("pull")))}
-              {@render bulk("Kirim bagan", "M4 6h5v5h6M4 18h5v-5m6-2h5", () => needsLink(openBagan))}
-              {@render bulk("Kirim jadwal", "M8 3v4m8-4v4M4 10h16M5 5h14a1 1 0 011 1v13a1 1 0 01-1 1H5a1 1 0 01-1-1V6a1 1 0 011-1z", () => needsLink(sendRoster), "roster")}
-              {@render bulk("Kirim semua hasil", "M12 20V8m0 0l-5 5m5-5l5 5M5 4h14", () => needsLink(() => show("results")))}
-              <button type="button" onclick={openTech} class="mt-auto h-10 px-3 rounded-xl text-sm font-semibold text-zinc-400 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40">Info untuk teknisi</button>
+              {@render bulk(t("Ambil atlet dari web"), "M12 4v12m0 0l-5-5m5 5l5-5M5 20h14", () => needsLink(() => show("pull")))}
+              {@render bulk(t("Kirim bagan"), "M4 6h5v5h6M4 18h5v-5m6-2h5", () => needsLink(openBagan))}
+              {@render bulk(t("Kirim jadwal"), "M8 3v4m8-4v4M4 10h16M5 5h14a1 1 0 011 1v13a1 1 0 01-1 1H5a1 1 0 01-1-1V6a1 1 0 011-1z", () => needsLink(sendRoster), "roster")}
+              {@render bulk(t("Kirim semua hasil"), "M12 20V8m0 0l-5 5m5-5l5 5M5 4h14", () => needsLink(() => show("results")))}
+              <button type="button" onclick={openTech} class="mt-auto h-10 px-3 rounded-xl text-sm font-semibold text-zinc-400 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40">{t("Info untuk teknisi")}</button>
             </div>
           </div>
         </div>
@@ -567,37 +567,37 @@
 </div>
 
 {#if open === "link"}
-  <Dialog title="Pilih event di web" submit="Hubungkan" submitting="Menghubungkan…" busy={busy === "link"} disabled={hostedState !== "ready" || !hostedId} error={dialogError} onclose={close} onsubmit={link}>
+  <Dialog title={t("Pilih event di web")} submit={t("Hubungkan")} submitting={t("Menghubungkan…")} busy={busy === "link"} disabled={hostedState !== "ready" || !hostedId} error={dialogError} onclose={close} onsubmit={link}>
     {#if hostedState === "loading"}
-      <div class="bones" aria-busy="true" aria-label="Mengambil daftar event dari web"><div class="bone h-11 rounded-xl"></div></div>
+      <div class="bones" aria-busy="true" aria-label={t("Mengambil daftar event dari web")}><div class="bone h-11 rounded-xl"></div></div>
     {:else if hostedState === "failed"}
-      <button type="button" onclick={openLink} class={SECONDARY}>Coba lagi</button>
+      <button type="button" onclick={openLink} class={SECONDARY}>{t("Coba lagi")}</button>
     {:else if hosted.length === 0}
-      <p class="text-sm text-amber-200 leading-relaxed">Belum ada event web untuk lisensi ini. Minta admin Ambrilindo menambahkannya.</p>
+      <p class="text-sm text-amber-200 leading-relaxed">{t("Belum ada event web untuk lisensi ini. Minta admin Ambrilindo menambahkannya.")}</p>
     {:else}
       <div in:arrive={{ y: 8 }}>
-        <label for="hosted-event" class={LABEL}>{activeEvent?.nama_event ?? "Event ini"} dikirim ke</label>
-        <FuzzySelect id="hosted-event" items={hostedOptions} bind:value={hostedId} placeholder="Pilih event" class="w-full" />
+        <label for="hosted-event" class={LABEL}>{t("{event} dikirim ke", { event: activeEvent?.nama_event ?? t("Event ini") })}</label>
+        <FuzzySelect id="hosted-event" items={hostedOptions} bind:value={hostedId} placeholder={t("Pilih event")} class="w-full" />
       </div>
     {/if}
   </Dialog>
 {:else if open === "pull"}
-  <Dialog title="Ambil atlet dari web?" submit="Ambil atlet" submitting="Mengambil…" busy={busy === "pull"} error={dialogError} onclose={close} onsubmit={pull}>
+  <Dialog title={t("Ambil atlet dari web?")} submit={t("Ambil atlet")} submitting={t("Mengambil…")} busy={busy === "pull"} error={dialogError} onclose={close} onsubmit={pull}>
     <ul class="space-y-2.5 text-sm text-zinc-200">
-      <li class="flex gap-2.5"><span class="text-emerald-400">{@render icon(TONE.good.icon, "w-5 h-5", 2.5)}</span>Atlet baru dari {d.mapping.hosted_event_name} ditambahkan</li>
-      <li class="flex gap-2.5"><span class="text-emerald-400">{@render icon(TONE.good.icon, "w-5 h-5", 2.5)}</span>Atlet yang sudah ada disamakan dengan web</li>
-      <li class="flex gap-2.5"><span class="text-emerald-400">{@render icon(TONE.good.icon, "w-5 h-5", 2.5)}</span>Tidak ada atlet yang dihapus</li>
+      <li class="flex gap-2.5"><span class="text-emerald-400">{@render icon(TONE.good.icon, "w-5 h-5", 2.5)}</span>{t("Atlet baru dari {event} ditambahkan", { event: d.mapping.hosted_event_name })}</li>
+      <li class="flex gap-2.5"><span class="text-emerald-400">{@render icon(TONE.good.icon, "w-5 h-5", 2.5)}</span>{t("Atlet yang sudah ada disamakan dengan web")}</li>
+      <li class="flex gap-2.5"><span class="text-emerald-400">{@render icon(TONE.good.icon, "w-5 h-5", 2.5)}</span>{t("Tidak ada atlet yang dihapus")}</li>
     </ul>
   </Dialog>
 {:else if open === "bagan"}
-  <Dialog title="Kirim bagan ke web" submit={everyBagan ? "Kirim semua bagan" : `Kirim ${chosenBagans.length} bagan`} submitting="Mengirim…" busy={busy === "bagan"} disabled={d.bagans.length === 0 || (!everyBagan && chosenBagans.length === 0)} error={dialogError} onclose={close} onsubmit={sendBagans}>
+  <Dialog title={t("Kirim bagan ke web")} submit={everyBagan ? t("Kirim semua bagan") : t("Kirim {n} bagan", { n: chosenBagans.length })} submitting={t("Mengirim…")} busy={busy === "bagan"} disabled={d.bagans.length === 0 || (!everyBagan && chosenBagans.length === 0)} error={dialogError} onclose={close} onsubmit={sendBagans}>
     {#if d.bagans.length === 0}
-      <p class="text-sm text-amber-200">Event ini belum punya bagan.</p>
+      <p class="text-sm text-amber-200">{t("Event ini belum punya bagan.")}</p>
     {:else}
-      <Segmented label="Bagan yang dikirim" options={[{ value: true, label: "Semua", count: d.bagans.length }, { value: false, label: "Pilih sendiri" }]} value={everyBagan} onpick={(v) => (everyBagan = v)} />
+      <Segmented label={t("Bagan yang dikirim")} options={[{ value: true, label: t("Semua"), count: d.bagans.length }, { value: false, label: t("Pilih sendiri") }]} value={everyBagan} onpick={(v) => (everyBagan = v)} />
       {#if !everyBagan}
         <div in:arrive={{ y: 8 }} class="mt-3">
-          <input type="search" bind:value={baganSearch} placeholder="Cari bagan" aria-label="Cari bagan" class={FIELD} />
+          <input type="search" bind:value={baganSearch} placeholder={t("Cari bagan")} aria-label={t("Cari bagan")} class={FIELD} />
           <div class="mt-2 h-60 overflow-y-auto rounded-xl border border-white/[0.1] bg-[#111215] p-1 scrollbar-thin">
             {#each foundBagans as b (b.id)}
               {@const on = chosenBagans.includes(b.id)}
@@ -605,7 +605,7 @@
                 <Tick {on} />{baganName(b)}
               </button>
             {:else}
-              <p class="p-3 text-sm text-zinc-400">Tidak ada yang cocok</p>
+              <p class="p-3 text-sm text-zinc-400">{t("Tidak ada yang cocok")}</p>
             {/each}
           </div>
         </div>
@@ -613,19 +613,19 @@
     {/if}
   </Dialog>
 {:else if open === "results" || open === "missed"}
-  <Dialog title={open === "missed" ? "Kirim yang tertinggal?" : "Kirim semua hasil ke web?"} submit="Kirim sekarang" submitting="Mengirim…" cancelLabel={open === "missed" ? "Nanti saja" : "Batal"} busy={busy === "results"} error={dialogError} onclose={close} onsubmit={sendResults}>
+  <Dialog title={open === "missed" ? t("Kirim yang tertinggal?") : t("Kirim semua hasil ke web?")} submit={t("Kirim sekarang")} submitting={t("Mengirim…")} cancelLabel={open === "missed" ? t("Nanti saja") : t("Batal")} busy={busy === "results"} error={dialogError} onclose={close} onsubmit={sendResults}>
     <ul class="space-y-2.5 text-sm">
-      {#if open === "missed"}<li class="flex gap-2.5 text-white font-semibold"><span class="text-amber-300">{@render icon(ROW.stuck.icon)}</span>{missedLabel(d.missed)} belum ada di web</li>{/if}
-      <li class="flex gap-2.5 text-zinc-200"><span class="text-emerald-400">{@render icon(TONE.good.icon, "w-5 h-5", 2.5)}</span>Semua bagan dan hasil di web dibuat sama persis dengan laptop ini</li>
-      <li class="flex gap-2.5 text-amber-200"><span class="text-amber-300">{@render icon(ROW.stuck.icon)}</span>Jangan dikirim kalau hasil di web lebih baru</li>
+      {#if open === "missed"}<li class="flex gap-2.5 text-white font-semibold"><span class="text-amber-300">{@render icon(ROW.stuck.icon)}</span>{t("{missed} belum ada di web", { missed: missedLabel(d.missed) })}</li>{/if}
+      <li class="flex gap-2.5 text-zinc-200"><span class="text-emerald-400">{@render icon(TONE.good.icon, "w-5 h-5", 2.5)}</span>{t("Semua bagan dan hasil di web dibuat sama persis dengan laptop ini")}</li>
+      <li class="flex gap-2.5 text-amber-200"><span class="text-amber-300">{@render icon(ROW.stuck.icon)}</span>{t("Jangan dikirim kalau hasil di web lebih baru")}</li>
     </ul>
   </Dialog>
 {:else if open === "skip" && row}
-  <Dialog title="Lewati {rowTitle(row).toLowerCase()} ini?" submit="Lewati" submitting="Melewati…" danger busy={busy === "skip"} error={dialogError} onclose={close} onsubmit={skip}>
+  <Dialog title={t("Lewati {what} ini?", { what: rowTitle(row).toLowerCase() })} submit={t("Lewati")} submitting={t("Melewati…")} danger busy={busy === "skip"} error={dialogError} onclose={close} onsubmit={skip}>
     <ul class="space-y-2.5 text-sm">
       {#if rowDetail(row)}<li class="text-white font-semibold">{rowDetail(row)}</li>{/if}
-      <li class="flex gap-2.5 text-rose-200"><span class="text-rose-400">{@render icon(TONE.bad.icon, "w-5 h-5", 2.5)}</span>Data ini tidak dikirim ke web</li>
-      <li class="flex gap-2.5 text-zinc-300"><span class="text-emerald-400">{@render icon(TONE.good.icon, "w-5 h-5", 2.5)}</span>Hasil di laptop ini tetap ada, dan bisa disusulkan dengan "Kirim semua hasil"</li>
+      <li class="flex gap-2.5 text-rose-200"><span class="text-rose-400">{@render icon(TONE.bad.icon, "w-5 h-5", 2.5)}</span>{t("Data ini tidak dikirim ke web")}</li>
+      <li class="flex gap-2.5 text-zinc-300"><span class="text-emerald-400">{@render icon(TONE.good.icon, "w-5 h-5", 2.5)}</span>{t("Hasil di laptop ini tetap ada, dan bisa disusulkan dengan \"Kirim semua hasil\"")}</li>
     </ul>
   </Dialog>
 {:else if open === "row" && row}
@@ -637,37 +637,37 @@
       <p class="flex items-center gap-2.5 text-sm {ROW[state.key].color}">{@render icon(ROW[state.key].icon)}{state.label}, {stamp(item.updated_at ?? item.created_at)}</p>
       {#if item.last_error && state.key !== "sent"}<p class="text-sm text-rose-200">{reasonText(item.last_error)}</p>{/if}
       <details class="text-sm text-zinc-300 rounded-xl border border-white/[0.1] bg-[#111215]">
-        <summary class="px-3.5 py-3 cursor-pointer font-semibold hover:text-white rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40">Info untuk teknisi</summary>
+        <summary class="px-3.5 py-3 cursor-pointer font-semibold hover:text-white rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40">{t("Info untuk teknisi")}</summary>
         <div class="px-3.5 pb-3.5 space-y-2 font-mono text-xs select-text break-words">
-          <p>#{item.id} /{item.endpoint}, {item.retry_count} percobaan</p>
+          <p>{t("#{id} /{endpoint}, {times} percobaan", { id: item.id, endpoint: item.endpoint, times: item.retry_count })}</p>
           {#if item.kode_realtime}<p>{item.kode_realtime}</p>{/if}
           {#if item.last_error}<p class="text-rose-200">{item.last_error}</p>{/if}
           <pre class="max-h-52 overflow-auto whitespace-pre-wrap scrollbar-thin">{pretty(item.payload)}</pre>
-          <button type="button" onclick={copyRow} class="{SECONDARY} font-sans">Salin data</button>
+          <button type="button" onclick={copyRow} class="{SECONDARY} font-sans">{t("Salin data")}</button>
         </div>
       </details>
       <div class="flex flex-wrap justify-end gap-2">
-        {#if state.key !== "sent" && state.key !== "skipped"}<button type="button" onclick={() => show("skip")} class={SECONDARY}>Lewati</button>{/if}
-        <button type="button" data-cancel onclick={close} class={PRIMARY}>Tutup</button>
+        {#if state.key !== "sent" && state.key !== "skipped"}<button type="button" onclick={() => show("skip")} class={SECONDARY}>{t("Lewati")}</button>{/if}
+        <button type="button" data-cancel onclick={close} class={PRIMARY}>{t("Tutup")}</button>
       </div>
     </div>
   </Dialog>
 {:else if open === "tech"}
-  <Dialog title="Info untuk teknisi" width="max-w-xl" error={dialogError} busy={busy === "target"} onclose={close} onsubmit={() => target === "custom" && address.trim() && setTarget("custom")}>
+  <Dialog title={t("Info untuk teknisi")} width="max-w-xl" error={dialogError} busy={busy === "target"} onclose={close} onsubmit={() => target === "custom" && address.trim() && setTarget("custom")}>
     <div class="space-y-5">
       <div>
-        <p class={LABEL}>Server tujuan</p>
-        <Segmented label="Server tujuan" options={[{ value: "production", label: WEB }, { value: "local", label: "Percobaan di laptop ini" }, { value: "custom", label: "Alamat lain" }]} value={target} onpick={pickTarget} />
+        <p class={LABEL}>{t("Server tujuan")}</p>
+        <Segmented label={t("Server tujuan")} options={[{ value: "production", label: WEB }, { value: "local", label: t("Percobaan di laptop ini") }, { value: "custom", label: t("Alamat lain") }]} value={target} onpick={pickTarget} />
         {#if target === "custom"}
           <div in:arrive={{ y: 8 }} class="mt-2 flex gap-2">
-            <input type="text" bind:value={address} aria-label="Alamat server" placeholder="http://192.168.1.100:8001" class="{FIELD} font-mono" />
-            <button type="submit" disabled={!address.trim() || !!busy} class="{PRIMARY} !h-11">Pakai</button>
+            <input type="text" bind:value={address} aria-label={t("Alamat server")} placeholder="http://192.168.1.100:8001" class="{FIELD} font-mono" />
+            <button type="submit" disabled={!address.trim() || !!busy} class="{PRIMARY} !h-11">{t("Pakai")}</button>
           </div>
         {/if}
         <div class="mt-3 flex flex-wrap items-center gap-3">
-          <button type="button" onclick={testWeb} disabled={!!busy} class={SECONDARY}>{busy === "ping" ? "Mengetes…" : "Tes koneksi"}</button>
+          <button type="button" onclick={testWeb} disabled={!!busy} class={SECONDARY}>{busy === "ping" ? t("Mengetes…") : t("Tes koneksi")}</button>
           {#if ping}
-            <p in:pop role="status" class="flex-1 min-w-0 text-sm break-words select-text {ping.success ? 'text-emerald-300' : 'text-rose-300'}">{ping.success ? `Tersambung, ${ping.latency_ms} ms` : ping.message}</p>
+            <p in:pop role="status" class="flex-1 min-w-0 text-sm break-words select-text {ping.success ? 'text-emerald-300' : 'text-rose-300'}">{ping.success ? t("Tersambung, {ms} ms", { ms: ping.latency_ms }) : ping.message}</p>
           {:else}
             <p class="flex-1 min-w-0 text-sm font-mono text-zinc-400 truncate select-text">{d.config.url}</p>
           {/if}
@@ -675,15 +675,15 @@
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
-        <Switch label="Kirim otomatis" on={d.auto} busy={busy === "auto"} onflip={flipAuto} />
-        <button type="button" onclick={clearSent} disabled={!!busy || d.stats.synced_count === 0} class="{SECONDARY} !h-11">Bersihkan {number.format(d.stats.synced_count)} catatan terkirim</button>
+        <Switch label={t("Kirim otomatis")} on={d.auto} busy={busy === "auto"} onflip={flipAuto} />
+        <button type="button" onclick={clearSent} disabled={!!busy || d.stats.synced_count === 0} class="{SECONDARY} !h-11">{t("Bersihkan {n} catatan terkirim", { n: number.format(d.stats.synced_count) })}</button>
       </div>
 
       <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm">
-        <dt class="text-zinc-400">Event di web</dt>
-        <dd class="select-text">{d.mapping.hosted_event_id ? `ID ${d.mapping.hosted_event_id}` : "Belum dipilih"}</dd>
-        <dt class="text-zinc-400">Izin</dt>
-        <dd class={d.auth.mode === "license" ? "" : "text-amber-200"}>{d.auth.mode === "license" ? "Lisensi" : d.auth.mode === "legacy" ? "Token lama, aktifkan lisensi sebelum token ini dimatikan" : d.auth.message || "Belum ada lisensi"}</dd>
+        <dt class="text-zinc-400">{t("Event di web")}</dt>
+        <dd class="select-text">{d.mapping.hosted_event_id ? `ID ${d.mapping.hosted_event_id}` : t("Belum dipilih")}</dd>
+        <dt class="text-zinc-400">{t("Izin")}</dt>
+        <dd class={d.auth.mode === "license" ? "" : "text-amber-200"}>{d.auth.mode === "license" ? t("Lisensi") : d.auth.mode === "legacy" ? t("Token lama, aktifkan lisensi sebelum token ini dimatikan") : d.auth.message || t("Belum ada lisensi")}</dd>
       </dl>
     </div>
   </Dialog>

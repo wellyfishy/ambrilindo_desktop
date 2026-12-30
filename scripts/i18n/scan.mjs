@@ -20,7 +20,7 @@ const HEAD = '<script lang="ts">';
 /** Attributes that never hold text a person reads. */
 const NOT_TEXT_ATTR = /^(class|style|id|type|name|href|src|rel|target|role|for|d|fill|stroke.*|viewBox|xmlns.*|x\d?|y\d?|cx|cy|r|rx|ry|width|height|points|transform|preserveAspectRatio|autocomplete|inputmode|method|action|lang|dir|key|icon|variant|tone|size|side|align|kind|mode|accept|pattern|data-(?!text|name)[\w-]*|aria-(?!(label|description|roledescription|valuetext)$)[\w-]*|font.*|text-anchor|dominant-baseline|slot|loading|decoding|draggable|spellcheck|scope|enterkeyhint|autocapitalize|vector-effect|paint-order|letter-spacing|gradient.*|offset|stop-color|orient|marker.*|clip-.*|mask|filter|begin|dur|values|keyTimes|calcMode|attributeName|repeatCount)$/;
 /** Calls whose arguments are for the program. */
-const NOT_TEXT_CALL = /^(console\.\w+|invoke|t|getItem|setItem|removeItem|addEventListener|removeEventListener|querySelector(All)?|getElementById|closest|matches|includes|startsWith|endsWith|indexOf|split|join|replace|replaceAll|match|test|has|get|set|delete|add|remove|toggle|dispatch|dispatchEvent|createElement(NS)?|setAttribute|getAttribute|removeAttribute|hasAttribute|getPropertyValue|setProperty|removeProperty|getContext|RegExp|URL|Set|Map|CustomEvent|Event|KeyboardEvent|BroadcastChannel|WebSocket|EventSource|emit|listen|import|fetch|venueFetch|NumberFormat|DateTimeFormat|toLocale\w+|localeCompare|animate|matchMedia|play|getByLabel|insertRule|execCommand|append|postMessage|load|safeInvoke|logEvent)$/;
+const NOT_TEXT_CALL = /^(console\.\w+|invoke|t|getItem|setItem|removeItem|addEventListener|removeEventListener|querySelector(All)?|getElementById|closest|matches|includes|startsWith|endsWith|indexOf|split|join|replace|replaceAll|match|test|has|get|set|delete|add|remove|toggle|dispatch|dispatchEvent|createElement(NS)?|setAttribute|getAttribute|removeAttribute|hasAttribute|getPropertyValue|setProperty|removeProperty|getContext|RegExp|URL|Set|Map|CustomEvent|Event|KeyboardEvent|BroadcastChannel|WebSocket|EventSource|emit|listen|import|fetch|venueFetch|NumberFormat|DateTimeFormat|toLocale\w+|localeCompare|animate|matchMedia|play|getByLabel|insertRule|execCommand|append|postMessage|load|safeInvoke|many|logEvent)$/;
 
 const isWordy = (s) => /[A-Za-zÀ-ÿ]{2,}/.test(s.replace(/\{\w+\}/g, ""));
 const squeeze = (s) => s.replace(/\s+/g, " ");
@@ -125,6 +125,9 @@ export function scan(file, source = readFileSync(join(ROOT, file), "utf8")) {
     if (node.type === "Fragment") node.nodes.forEach((s) => s.type === "ConstTag" && s.declaration.declarations.forEach((d) => scopeNames(d.id, names)));
     if (names.has("t")) node.shadowsT = true;
 
+    // {@render remove("logo")}: a snippet with the name of a function that takes no text
+    if (node.type === "RenderTag") node.expression.snippet = true;
+
     const up = [...parents, node];
     if (node.type === "Fragment") {
       let group = [];
@@ -171,14 +174,14 @@ export function scan(file, source = readFileSync(join(ROOT, file), "utf8")) {
       if (parent?.type === "BinaryExpression" && /^[!=]==?$/.test(parent.operator)) return;
       if (parent?.type === "SwitchCase" && parent.test === node) return;
       if (parent?.type === "MemberExpression") return;
-      if (/^(CallExpression|NewExpression)$/.test(parent?.type) && NOT_TEXT_CALL.test(calleeName(parent.callee) ?? "")) return;
+      if (/^(CallExpression|NewExpression)$/.test(parent?.type) && NOT_TEXT_CALL.test(calleeName(parent.callee) ?? "") && !parent.snippet) return;
       // a lower-case word that is a choice, not a text: { value: "kontingen" }, $state("kontingen"), onDraw("bagan")
       const choice = (parent?.type === "Property" && /^(value|type|id|key|kind|by)$/.test(parent.key.name ?? "")) || (parent?.type === "CallExpression" && /^(\$state|onDraw|onNavigate)$/.test(calleeName(parent.callee) ?? ""));
       if (looksLikeText(node.value) || (LOWER.has(node.value.trim()) && !choice)) add("string", node, node.value, [], up.slice(0, -1), { property: parent?.type === "Property" && parent.value === node ? parent : null });
       return;
     }
     if (node.type === "TemplateLiteral") {
-      const skip = /^(CallExpression|NewExpression)$/.test(parent?.type) && NOT_TEXT_CALL.test(calleeName(parent.callee) ?? "");
+      const skip = /^(CallExpression|NewExpression)$/.test(parent?.type) && NOT_TEXT_CALL.test(calleeName(parent.callee) ?? "") && !parent.snippet;
       if (!skip && parent?.type !== "TaggedTemplateExpression") {
         const used = new Set();
         const params = node.expressions.map((e) => ({ name: paramName(e, source, used), start: e.start - shift, end: e.end - shift }));

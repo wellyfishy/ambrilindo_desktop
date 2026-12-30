@@ -1,3 +1,5 @@
+import { t } from "$lib/i18n.svelte";
+
 /**
  * Design of a printed document (channel Cetak). Every kind of sheet has one design, however many
  * sheets it takes. Places and sizes are millimetres on the whole sheet, text sizes are points.
@@ -150,9 +152,9 @@ export const PX_PER_MM = 96 / 25.4;
 export const PT_PER_PX = 0.75;
 
 export const SIZES = {
-  cover: { w: 297, h: 167.0625, label: "Layar lebar" },
-  landscape: { w: 297, h: 210, label: "A4 mendatar" },
-  portrait: { w: 210, h: 297, label: "A4 tegak" },
+  cover: { w: 297, h: 167.0625, get label() { return t("Layar lebar"); } },
+  landscape: { w: 297, h: 210, get label() { return t("A4 mendatar"); } },
+  portrait: { w: 210, h: 297, get label() { return t("A4 tegak"); } },
 } as const;
 export type SizeName = keyof typeof SIZES;
 
@@ -162,15 +164,15 @@ export function sizeName(p: Pick<DesignPage, "w" | "h">): SizeName {
 }
 
 export const KIND_NAMES: Record<PageKind, string> = {
-  cover: "Sampul depan",
-  back: "Sampul penutup",
-  "klasemen-kontingen": "Juara umum kontingen",
-  "klasemen-perguruan": "Juara umum perguruan",
-  juara: "Juara per bagan",
-  roster: "Roster",
-  "day-cover": "Pembatas hari dan tatami",
-  bracket: "Bagan",
-  custom: "Halaman baru",
+  get cover() { return t("Sampul depan"); },
+  get back() { return t("Sampul penutup"); },
+  get "klasemen-kontingen"() { return t("Juara umum kontingen"); },
+  get "klasemen-perguruan"() { return t("Juara umum perguruan"); },
+  get juara() { return t("Juara per bagan"); },
+  get roster() { return t("Roster"); },
+  get "day-cover"() { return t("Pembatas hari dan tatami"); },
+  get bracket() { return t("Bagan"); },
+  get custom() { return t("Halaman baru"); },
 };
 
 /** "Juara saja" and "Bagan saja": where a kind of page belongs. Own pages go along with the page before them. */

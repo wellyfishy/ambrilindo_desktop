@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import type { ActiveChannel, NetworkInfo } from "$lib/types";
   import ServerStatusBadge from "$lib/components/ServerStatusBadge.svelte";
   import { isClientMode } from "$lib/api_client";
@@ -23,20 +24,20 @@
     if (!license.loaded && !license.status) return null;
     const st = license.status;
     if (!st || st.state !== "active") {
-      return { expired: "Lisensi habis", clock_tampered: "Jam laptop salah", invalid: "Lisensi tidak berlaku" }[st?.state ?? ""] ?? "Belum ada lisensi";
+      return { expired: t("Lisensi habis"), clock_tampered: t("Jam laptop salah"), invalid: t("Lisensi tidak berlaku") }[st?.state ?? ""] ?? t("Belum ada lisensi");
     }
     if (st.expiresAt) {
       const daysLeft = Math.ceil((st.expiresAt - Date.now() / 1000) / 86400);
-      if (daysLeft <= 7) return daysLeft <= 0 ? "Lisensi habis hari ini" : `Lisensi ${daysLeft} hari lagi`;
+      if (daysLeft <= 7) return daysLeft <= 0 ? t("Lisensi habis hari ini") : t("Lisensi habis {n} hari lagi", { n: daysLeft });
     }
     return null;
   });
 
   async function save() {
     try {
-      if (await makeBackup()) onShowToast(`Cadangan tersimpan: ${fileName(backup.path)}`);
+      if (await makeBackup()) onShowToast(t("Cadangan tersimpan: {path}", { path: fileName(backup.path) }));
     } catch (err) {
-      onShowToast(`Cadangan gagal dibuat: ${reason(err)}`);
+      onShowToast(t("Cadangan belum bisa dibuat: {err}", { err: reason(err) }));
     }
   }
 
@@ -69,9 +70,9 @@
 
     <!-- The database is on the main computer, so only that one can copy it -->
     {#if !clientMode}
-      <button type="button" onclick={save} disabled={!!backup.busy} aria-busy={backup.busy === "here"} aria-label="Cadangkan" class="{TOOL} bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 hover:text-white border-white/[0.1] disabled:opacity-60">
+      <button type="button" onclick={save} disabled={!!backup.busy} aria-busy={backup.busy === "here"} aria-label={t("Cadangkan")} class="{TOOL} bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 hover:text-white border-white/[0.1] disabled:opacity-60">
         <svg class="w-4 h-4 shrink-0 text-emerald-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 1c0 5-3.6 8.7-9 10-5.4-1.3-9-5-9-10V6l9-3 9 3v5z" /></svg>
-        <span class="hidden md:inline">{backup.busy === "here" ? "Mencadangkan…" : "Cadangkan"}</span>
+        <span class="hidden md:inline">{backup.busy === "here" ? t("Mencadangkan…") : t("Cadangkan")}</span>
       </button>
     {/if}
 

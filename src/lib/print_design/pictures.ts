@@ -1,3 +1,5 @@
+import { t } from "$lib/i18n.svelte";
+
 /** A picture file as a data URL, not larger than paper needs. See-through parts stay. */
 export function readPicture(file: File, most = 2400): Promise<{ url: string; ratio: number }> {
   return new Promise((resolve, reject) => {
@@ -6,7 +8,7 @@ export function readPicture(file: File, most = 2400): Promise<{ url: string; rat
     const end = () => URL.revokeObjectURL(from);
     img.onerror = () => {
       end();
-      reject(new Error("Gambar ini tidak bisa dibuka. Coba gambar lain."));
+      reject(new Error(t("Gambar ini belum bisa dibuka. Coba gambar lain.")));
     };
     img.onload = () => {
       // A drawing (SVG) may have no size of its own
@@ -14,7 +16,7 @@ export function readPicture(file: File, most = 2400): Promise<{ url: string; rat
       const k = Math.min(1, most / Math.max(w0, h0));
       const c = Object.assign(document.createElement("canvas"), { width: Math.max(1, Math.round(w0 * k)), height: Math.max(1, Math.round(h0 * k)) });
       const g = c.getContext("2d");
-      if (!g) return reject(new Error("Gambar ini tidak bisa dibuka."));
+      if (!g) return reject(new Error(t("Gambar ini belum bisa dibuka.")));
       g.imageSmoothingQuality = "high";
       g.drawImage(img, 0, 0, c.width, c.height);
       end();

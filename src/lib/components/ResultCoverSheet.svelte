@@ -5,6 +5,7 @@
   printed page match at any size.
 -->
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import "@fontsource/oswald/700.css";
   import "@fontsource/roboto/900.css";
   import "@fontsource/inter/600.css";
@@ -56,7 +57,7 @@
   <div class="cover-grid">
     <img
       class="cover-bg"
-      {...piece("latar", "Gambar latar")}
+      {...piece("latar", t("Gambar latar"))}
       data-src={backgroundUrl ? "" : "img:sampul"}
       data-locked
       src={backgroundUrl || DEFAULT_COVER_BACKGROUND}
@@ -65,40 +66,40 @@
     />
 
     {#if federasi}
-      <div class="cover-federasi" {...piece("federasi", "Tulisan atas", "{tulisan_atas}")}>{federasi}</div>
+      <div class="cover-federasi" {...piece("federasi", t("Tulisan atas"), "{tulisan_atas}")}>{federasi}</div>
     {/if}
 
     {#if logoUrl}
-      <div class="cover-logo-card" {...piece("logo", "Logo")} data-image data-src="field:logo_sampul">
-        <img src={logoUrl} alt="Logo event" />
+      <div class="cover-logo-card" {...piece("logo", t("Logo"))} data-image data-src="field:logo_sampul">
+        <img src={logoUrl} alt={t("Logo event")} />
       </div>
     {/if}
 
     <div class="cover-text">
       {#if badge}
-        <div class="cover-badge" {...piece("label", "Label", "{label_sampul}")}>{badge}</div>
+        <div class="cover-badge" {...piece("label", t("Label"), "{label_sampul}")}>{badge}</div>
       {/if}
       {#if judul}
         <div
           class="cover-judul"
-          {...piece("judul", "Judul", `{${judulField}}`)}
+          {...piece("judul", t("Judul"), `{${judulField}}`)}
           class:one-line={judulOneLine}
           style={judulOneLine ? `font-size: calc(${judulSize} * var(--u)); line-height: calc(${judulSize * 1.1} * var(--u));` : undefined}
         >{judul}</div>
       {/if}
       {#if namaEvent}
-        <div class="cover-event" {...piece("event", "Nama event", "{nama_event_sampul}")}>{namaEvent}</div>
+        <div class="cover-event" {...piece("event", t("Nama event"), "{nama_event_sampul}")}>{namaEvent}</div>
       {/if}
       {#if tempat || tanggal}
         <div class="cover-meta">
-          {#if tempat}<div {...piece("tempat", "Tempat", `{${tempatField}}`)}>{tempat}</div>{/if}
-          {#if tanggal}<div {...piece("tanggal", "Tanggal", "{tanggal_sampul}")}>{tanggal}</div>{/if}
+          {#if tempat}<div {...piece("tempat", t("Tempat"), `{${tempatField}}`)}>{tempat}</div>{/if}
+          {#if tanggal}<div {...piece("tanggal", t("Tanggal"), "{tanggal_sampul}")}>{tanggal}</div>{/if}
         </div>
       {/if}
     </div>
 
     {#if showSupportedBy}
-      <div class="cover-supported" {...piece("supported", "Supported by")}>SUPPORTED BY:</div>
+      <div class="cover-supported" {...piece("supported", t("Supported by"))}>{t("SUPPORTED BY:")}</div>
     {/if}
   </div>
 </div>

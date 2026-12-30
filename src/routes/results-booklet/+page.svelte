@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { page } from "$app/stores";
   import ResultsBookletView from "$lib/components/ResultsBookletView.svelte";
 
@@ -17,7 +18,7 @@
 </script>
 
 <svelte:head>
-  <title>{mode === "roster_bagan" ? "Roster Bagan" : "Buku Hasil Turnamen"}</title>
+  <title>{mode === "roster_bagan" ? t("Roster bagan") : t("Buku hasil turnamen")}</title>
 </svelte:head>
 
 <div class="h-screen w-screen overflow-hidden">

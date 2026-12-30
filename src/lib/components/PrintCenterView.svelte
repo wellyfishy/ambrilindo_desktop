@@ -4,6 +4,7 @@
   one Jadwal day and tatami. The kop surat (organisation, venue, contact) is set here too.
 -->
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { onDestroy, tick, untrack } from "svelte";
   import Dialog, { FIELD, LABEL } from "$lib/components/Dialog.svelte";
   import { SECONDARY } from "$lib/components/ListPage.svelte";
@@ -275,7 +276,7 @@
   });
   onDestroy(
     registerUnsavedGuard({
-      label: "Halaman cetak",
+      label: t("Halaman cetak"),
       isDirty: () => !!kopError || Object.values(stores).some(unsaved),
       save: async () => {
         const kopOk = !kopError || (await flushKop());
@@ -298,15 +299,15 @@
   // Panels
   type Panel = "isi" | "templat" | "teks" | "gambar" | "bentuk" | "halaman" | "lapisan" | "tabel";
   let panel = $state<Panel | null>("isi");
-  const RAIL: { id: Panel; label: string; icon: IconName }[] = [
-    { id: "isi", label: "Isi", icon: "settings" },
-    { id: "templat", label: "Templat", icon: "template" },
-    { id: "teks", label: "Teks", icon: "text" },
-    { id: "gambar", label: "Gambar", icon: "image" },
-    { id: "bentuk", label: "Bentuk", icon: "shapes" },
-    { id: "halaman", label: "Halaman", icon: "pages" },
-    { id: "lapisan", label: "Lapisan", icon: "layers" },
-  ];
+  const RAIL: { id: Panel; label: string; icon: IconName }[] = $derived([
+    { id: "isi", label: t("Isi"), icon: "settings" },
+    { id: "templat", label: t("Templat"), icon: "template" },
+    { id: "teks", label: t("Teks"), icon: "text" },
+    { id: "gambar", label: t("Gambar"), icon: "image" },
+    { id: "bentuk", label: t("Bentuk"), icon: "shapes" },
+    { id: "halaman", label: t("Halaman", { ctx: "panel" }), icon: "pages" },
+    { id: "lapisan", label: t("Lapisan"), icon: "layers" },
+  ]);
   // The look of a table belongs to that table
   $effect(() => {
     if (panel === "tabel" && !store.here.some((e) => e.type === "data")) panel = "isi";
@@ -318,7 +319,7 @@
   let replacing: string | null = null;
   let logoFor = $state<"kop" | "sheet" | null>(null);
   async function addPictures(files: File[], at?: { x: number; y: number }) {
-    if (!files.length) return onShowToast?.("Itu bukan gambar. Pakai file PNG atau JPG.");
+    if (!files.length) return onShowToast?.(t("Itu bukan gambar. Pakai file PNG atau JPG."));
     taking = true;
     const mine = store;
     try {
@@ -353,7 +354,7 @@
   }
   async function addLogo(path: string) {
     const url = (await resolveMediaLogos([path], hostAddress))[path];
-    if (!url) return onShowToast?.("Logo ini tidak bisa dibuka.");
+    if (!url) return onShowToast?.(t("Logo ini belum bisa dibuka."));
     const ratio = await ratioOf(url), h = Math.min(45, 80 / ratio);
     store.pictures = { ...store.pictures, [path]: url };
     put(store, [image(path, { w: h * ratio, h })]);
@@ -361,7 +362,7 @@
 
   const showPage = (id: string) => {
     if (store.page(id)?.hidden) return;
-    if (!booklet?.showPage(id)) onShowToast?.("Halaman ini belum ada isinya di pilihan sekarang.");
+    if (!booklet?.showPage(id)) onShowToast?.(t("Halaman ini belum ada isinya di pilihan sekarang."));
   };
   let pageChanged = $derived(!!store.activePage && store.activePage.kind !== "custom" && (!!store.activePage.elements || !!store.activePage.fill));
   let pristine = $derived(store.design.pages.every((p) => !p.elements && !p.fill && !p.hidden && p.kind !== "custom") && !looksChanged(settings));
@@ -409,7 +410,7 @@
   // Days of the results and the brackets
   let dayOptions = $derived([
     ...(baganDays?.days ?? []).map((d) => ({ value: String(d.id), label: dayName(d.label) })),
-    { value: "none", label: "Belum terjadwal" },
+    { value: "none", label: t("Belum terjadwal") },
   ]);
   const isDayChecked = (value: string) => !settings.lampiranDays || settings.lampiranDays.includes(value);
 
@@ -422,9 +423,9 @@
 
   let daysNow = $derived.by(() => {
     const days = settings.lampiranDays;
-    if (!days) return "Semua hari";
+    if (!days) return t("Semua hari");
     const chosen = dayOptions.filter((d) => days.includes(d.value));
-    return chosen.length === 0 ? "Pilih hari dulu" : chosen.map((d) => d.label.split(",")[0]).join(", ");
+    return chosen.length === 0 ? t("Pilih hari dulu") : chosen.map((d) => d.label.split(",")[0]).join(", ");
   });
 
   /** Reads an image file and scales it down so it stays small enough to remember. */
@@ -434,7 +435,7 @@
       reader.onerror = () => reject(reader.error);
       reader.onload = () => {
         const img = new Image();
-        img.onerror = () => reject(new Error("Gambar tidak bisa dibaca."));
+        img.onerror = () => reject(new Error(t("Gambar belum bisa dibaca.")));
         img.onload = () => {
           const scale = Math.min(1, maxWidth / img.naturalWidth);
           const canvas = document.createElement("canvas");
@@ -460,7 +461,7 @@
       try {
         use(await readImage(file, maxWidth, type));
       } catch {
-        onShowToast?.("Gambar ini tidak bisa dibuka. Coba gambar lain.");
+        onShowToast?.(t("Gambar ini belum bisa dibuka. Coba gambar lain."));
       } finally {
         input.value = "";
       }
@@ -478,7 +479,7 @@
     store.deselect();
     store.apply(() => store.plain());
     resetOpen = false;
-    onShowToast?.("Desain kembali seperti awal");
+    onShowToast?.(t("Desain kembali seperti awal"));
   }
 </script>
 
@@ -490,7 +491,7 @@
 {/snippet}
 
 {#snippet remove(what: string, run: () => void)}
-  <button type="button" onclick={run} aria-label="Hapus {what}" title="Hapus" class="w-10 h-10 shrink-0 rounded-xl text-rose-300 hover:bg-rose-500/15 flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300">
+  <button type="button" onclick={run} aria-label={t("Hapus {what}", { what })} title={t("Hapus", { ctx: "buang" })} class="w-10 h-10 shrink-0 rounded-xl text-rose-300 hover:bg-rose-500/15 flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300">
     <svg class="w-[18px] h-[18px]" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 7h14M10 11v6m4-6v6M6 7l1 12a2 2 0 002 2h6a2 2 0 002-2l1-12M9 7V4h6v3" /></svg>
   </button>
 {/snippet}
@@ -506,7 +507,7 @@
         <input type="text" value={value ?? ""} oninput={(e) => set(e.currentTarget.value || null)} placeholder={standard} class="{FIELD} {value !== null ? 'pr-11' : ''}" />
       {/if}
       {#if value !== null}
-        <button in:pop out:popOut type="button" onclick={() => set(null)} aria-label="Kosongkan {label.toLowerCase()}" class="absolute right-1.5 top-1.5 w-8 h-8 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] flex items-center justify-center transition-colors cursor-pointer">
+        <button in:pop out:popOut type="button" onclick={() => set(null)} aria-label={t("Kosongkan {what}", { what: label.toLowerCase() })} class="absolute right-1.5 top-1.5 w-8 h-8 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] flex items-center justify-center transition-colors cursor-pointer">
           <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
         </button>
       {/if}
@@ -515,12 +516,12 @@
 {/snippet}
 
 {#snippet tools()}
-  <button type="button" class="bar-btn" disabled={!store.canUndo} onclick={() => store.undo()} aria-label="Urungkan" title="Urungkan (Ctrl Z)"><Icon name="undo" /></button>
-  <button type="button" class="bar-btn" disabled={!store.canRedo} onclick={() => store.redo()} aria-label="Ulangi" title="Ulangi (Ctrl Y)"><Icon name="redo" /></button>
+  <button type="button" class="bar-btn" disabled={!store.canUndo} onclick={() => store.undo()} aria-label={t("Urungkan")} title={t("Urungkan (Ctrl Z)")}><Icon name="undo" /></button>
+  <button type="button" class="bar-btn" disabled={!store.canRedo} onclick={() => store.redo()} aria-label={t("Ulangi", { ctx: "urungkan" })} title={t("Ulangi (Ctrl Y)")}><Icon name="redo" /></button>
   <span class="w-[104px] text-[13px] font-semibold whitespace-nowrap" role="status">
-    {#if store.saving === "saved"}<span in:pop class="text-emerald-300 flex items-center gap-1.5"><Icon name="check" size={16} />Tersimpan</span>
-    {:else if store.saving === "waiting" || store.saving === "saving"}<span class="text-zinc-300">Menyimpan…</span>
-    {:else if unsaved(store)}<span class="text-amber-300">Belum tersimpan</span>{/if}
+    {#if store.saving === "saved"}<span in:pop class="text-emerald-300 flex items-center gap-1.5"><Icon name="check" size={16} />{t("Tersimpan")}</span>
+    {:else if store.saving === "waiting" || store.saving === "saving"}<span class="text-zinc-300">{t("Menyimpan…")}</span>
+    {:else if unsaved(store)}<span class="text-amber-300">{t("Belum tersimpan")}</span>{/if}
   </span>
 {/snippet}
 
@@ -533,13 +534,13 @@
 
 {#snippet contextBar()}
   {#if store.loading === "failed"}
-    {@render notice("Desain gagal dibuka.", store.error, [{ label: "Coba lagi", run: () => void store.load() }])}
+    {@render notice(t("Desain belum bisa dibuka."), store.error, [{ label: t("Coba lagi"), run: () => void store.load() }])}
   {:else if store.saving === "conflict"}
-    {@render notice("Desain ini baru diubah di laptop lain.", "", [{ label: "Pakai yang di sana", run: () => void store.settle(false) }, { label: "Pakai punyaku", run: () => void store.settle(true) }])}
+    {@render notice(t("Desain ini baru diubah di laptop lain."), "", [{ label: t("Pakai yang di sana"), run: () => void store.settle(false) }, { label: t("Pakai punyaku"), run: () => void store.settle(true) }])}
   {:else if store.saving === "failed"}
-    {@render notice("Desain belum tersimpan.", store.error, [{ label: "Coba lagi", run: () => void store.flush() }])}
+    {@render notice(t("Desain belum tersimpan."), store.error, [{ label: t("Coba lagi"), run: () => void store.flush() }])}
   {:else if store.broken}
-    {@render notice("File desainnya rusak.", "Sekarang memakai tampilan awal.", [])}
+    {@render notice(t("File desainnya rusak."), t("Sekarang memakai tampilan awal."), [])}
   {/if}
   <ContextBar {store} logo={logoColors} sheets={store.active ? (booklet?.sheetsOf(store.active.page) ?? 1) : 1} changed={pageChanged} onreplace={askPicture} onblock={() => (panel = "tabel")} onresetPage={resetPage} />
 {/snippet}
@@ -549,50 +550,50 @@
 {/snippet}
 
 <svelte:window {onpagehide} />
-<input bind:this={replaceInput} type="file" accept="image/*" class="sr-only" tabindex="-1" aria-label="Ganti gambar" onchange={replacePicture} />
+<input bind:this={replaceInput} type="file" accept="image/*" class="sr-only" tabindex="-1" aria-label={t("Ganti gambar")} onchange={replacePicture} />
 
 <div class="h-full flex overflow-hidden bg-[#14161b] text-zinc-200 font-sans select-none">
-  <nav class="no-print w-[68px] shrink-0 border-r border-white/[0.08] flex flex-col items-center gap-1 py-2" aria-label="Alat desain">
+  <nav class="no-print w-[68px] shrink-0 border-r border-white/[0.08] flex flex-col items-center gap-1 py-2" aria-label={t("Alat desain")}>
     {#each RAIL as r (r.id)}
       {@const on = panel === r.id || (r.id === "isi" && panel === "tabel")}
       <button type="button" aria-pressed={on} onclick={() => (panel = panel === r.id ? null : r.id)} class="rail {on ? 'bg-white/[0.12] text-white' : 'text-zinc-300 hover:bg-white/[0.07] hover:text-white'}"><Icon name={r.icon} size={22} />{r.label}</button>
     {/each}
   </nav>
   {#if panel}
-  <aside class="no-print w-[272px] shrink-0 border-r border-white/[0.08] flex flex-col min-h-0" aria-label={RAIL.find((r) => r.id === panel)?.label ?? "Atur isi"}>
+  <aside class="no-print w-[272px] shrink-0 border-r border-white/[0.08] flex flex-col min-h-0" aria-label={RAIL.find((r) => r.id === panel)?.label ?? t("Atur isi")}>
     {#if panel === "isi"}
     <div class="px-4 py-3.5 border-b border-white/[0.08] shrink-0 space-y-3">
       <Segmented
-        label="Dokumen"
+        label={t("Dokumen")}
         value={documentKind}
         onpick={(v) => v !== documentKind && show(v, part)}
         options={[
-          { value: "hasil" as const, label: "Buku hasil" },
-          { value: "roster_bagan" as const, label: "Roster Bagan" },
+          { value: "hasil" as const, label: t("Buku hasil") },
+          { value: "roster_bagan" as const, label: t("Roster bagan") },
         ]}
       />
       {#if documentKind === "hasil"}
         <div in:pop>
           <Segmented
-            label="Yang dicetak"
+            label={t("Yang dicetak")}
             value={part}
             onpick={(v) => v !== part && show(documentKind, v)}
             options={[
-              { value: "all" as const, label: "Semua" },
-              { value: "portrait" as const, label: "Juara" },
-              { value: "landscape" as const, label: "Bagan" },
+              { value: "all" as const, label: t("Semua") },
+              { value: "portrait" as const, label: t("Juara") },
+              { value: "landscape" as const, label: t("Bagan") },
             ]}
           />
         </div>
       {:else if groups.length > 0}
         <div in:pop class="space-y-3">
           <div class="flex items-start gap-3">
-            <span class="w-14 pt-3 text-sm font-semibold text-zinc-300 shrink-0">Hari</span>
-            <Segmented label="Hari" value={rosterDayId} onpick={pickDay} options={(baganDays?.days ?? []).map((d) => ({ value: d.id, label: shortDay(d.label).replace("Hari ", ""), off: groups.some((g) => g.day_id === d.id) ? undefined : "Belum ada bagan di hari ini" }))} />
+            <span class="w-14 pt-3 text-sm font-semibold text-zinc-300 shrink-0">{t("Hari")}</span>
+            <Segmented label={t("Hari")} value={rosterDayId} onpick={pickDay} options={(baganDays?.days ?? []).map((d) => ({ value: d.id, label: shortDay(d.label).replace(/^(Hari|Day) (?=\d)/, ""), off: groups.some((g) => g.day_id === d.id) ? undefined : t("Belum ada bagan di hari ini") }))} />
           </div>
           <div class="flex items-start gap-3">
-            <span class="w-14 pt-3 text-sm font-semibold text-zinc-300 shrink-0">Tatami</span>
-            <Segmented label="Tatami" value={rosterTatamiId} onpick={(v) => (rosterTatamiId = v)} options={tatamiList.map((t) => ({ value: t.id, label: String(t.tatami_number), off: hasBagan(rosterDayId, t.id) ? undefined : "Kosong di hari ini" }))} />
+            <span class="w-14 pt-3 text-sm font-semibold text-zinc-300 shrink-0">{t("Tatami")}</span>
+            <Segmented label={t("Tatami")} value={rosterTatamiId} onpick={(v) => (rosterTatamiId = v)} options={tatamiList.map((it) => ({ value: it.id, label: String(it.tatami_number), off: hasBagan(rosterDayId, it.id) ? undefined : t("Kosong di hari ini") }))} />
           </div>
         </div>
       {/if}
@@ -600,9 +601,9 @@
 
     <div class="flex-1 overflow-y-auto scrollbar-thin">
       {#if documentKind === "hasil" && (baganDays?.days.length ?? 0) > 0}
-        <PrintSection title="Hari" now={daysNow} warn={settings.lampiranDays?.length === 0} open={section === "hari"} ontoggle={() => toggleSection("hari")}>
+        <PrintSection title={t("Hari")} now={daysNow} warn={settings.lampiranDays?.length === 0} open={section === "hari"} ontoggle={() => toggleSection("hari")}>
           <div class="-mx-2">
-            {#each [{ value: "", label: "Semua hari" }, ...dayOptions] as day (day.value)}
+            {#each [{ value: "", label: t("Semua hari") }, ...dayOptions] as day (day.value)}
               {@const on = day.value ? isDayChecked(day.value) : !settings.lampiranDays}
               <button
                 type="button"
@@ -620,37 +621,37 @@
 
       {#if documentKind === "hasil" && part !== "landscape"}
         <PrintSection
-          title="Tanda tangan"
-          now={signatureOf(settings) ? settings.ttdNama?.trim() || "Gambar tanda tangan" : "Isi nama dulu"}
+          title={t("Tanda tangan")}
+          now={signatureOf(settings) ? settings.ttdNama?.trim() || t("Gambar tanda tangan") : t("Isi nama dulu")}
           warn={!signatureOf(settings)}
           on={settings.ttdEnabled}
           onswitch={signature}
           open={section === "ttd"}
           ontoggle={() => toggleSection("ttd")}
         >
-          {@render text("Nama", settings.ttdNama, "Nama lengkap dan gelar", (v) => (settings.ttdNama = v))}
-          {@render text("Jabatan", settings.ttdJabatan, "Technical Delegate", (v) => (settings.ttdJabatan = v))}
-          {@render text("Tempat dan tanggal", settings.ttdTempatTanggal, "Tana Paser, 21 November 2026", (v) => (settings.ttdTempatTanggal = v))}
+          {@render text(t("Nama"), settings.ttdNama, t("Nama lengkap dan gelar"), (v) => (settings.ttdNama = v))}
+          {@render text(t("Jabatan"), settings.ttdJabatan, "Technical Delegate", (v) => (settings.ttdJabatan = v))}
+          {@render text(t("Tempat dan tanggal"), settings.ttdTempatTanggal, t("Tana Paser, 21 November 2026"), (v) => (settings.ttdTempatTanggal = v))}
           <div>
-            <span class={LABEL}>Gambar tanda tangan</span>
+            <span class={LABEL}>{t("Gambar tanda tangan")}</span>
             {#if settings.ttdImage}
-              <div class="mb-2 h-16 rounded-xl bg-white flex items-center justify-center overflow-hidden"><img src={settings.ttdImage} alt="Tanda tangan" class="max-h-14 max-w-full object-contain" /></div>
+              <div class="mb-2 h-16 rounded-xl bg-white flex items-center justify-center overflow-hidden"><img src={settings.ttdImage} alt={t("Tanda tangan")} class="max-h-14 max-w-full object-contain" /></div>
             {/if}
             <div class="flex items-center gap-2">
-              {@render upload(settings.ttdImage ? "Ganti gambar" : "Pilih gambar", picture(900, "image/png", (url) => (settings.ttdImage = url)), "image/png,image/jpeg,image/webp")}
-              {#if settings.ttdImage}{@render remove("tanda tangan", () => (settings.ttdImage = null))}{/if}
+              {@render upload(settings.ttdImage ? t("Ganti gambar") : t("Pilih gambar"), picture(900, "image/png", (url) => (settings.ttdImage = url)), "image/png,image/jpeg,image/webp")}
+              {#if settings.ttdImage}{@render remove(t("tanda tangan"), () => (settings.ttdImage = null))}{/if}
             </div>
           </div>
         </PrintSection>
       {/if}
 
-      <PrintSection title="Kop surat" now={kopError || kopState === "failed" ? (kopError ? "Belum tersimpan" : "Gagal dibuka") : kop.nama || kop.gedung || "Belum diisi"} warn={!!kopError || kopState === "failed"} open={section === "kop"} ontoggle={() => toggleSection("kop")}>
+      <PrintSection title={t("Kop surat")} now={kopError || kopState === "failed" ? (kopError ? t("Belum tersimpan") : t("Belum bisa dibuka")) : kop.nama || kop.gedung || t("Belum diisi")} warn={!!kopError || kopState === "failed"} open={section === "kop"} ontoggle={() => toggleSection("kop")}>
         {#if kopState === "failed"}
-          <button type="button" onclick={loadKop} class="{SECONDARY} w-full justify-center">Coba buka lagi</button>
+          <button type="button" onclick={loadKop} class="{SECONDARY} w-full justify-center">{t("Coba buka lagi")}</button>
         {:else}
           <!-- As on the roster. Always here: without a Jadwal the document has no roster to show it on. -->
           <div class="sticky top-0 z-10 -mx-5 px-5 pt-1 pb-3 bg-[#14161b]">
-            <span class={LABEL}>Dicetak di atas roster</span>
+            <span class={LABEL}>{t("Dicetak di atas roster")}</span>
             <div class="min-h-16 px-3 py-2.5 rounded-xl bg-white text-slate-900 flex items-center gap-2.5" aria-live="off">
               {#if kopLogoUrl}
                 <img src={kopLogoUrl} alt="" class="w-9 h-10 object-contain shrink-0" />
@@ -665,25 +666,25 @@
             </div>
           </div>
           <fieldset disabled={kopState !== "ready"} oninput={kopChanged} onchange={() => void flushKop()} class="space-y-3.5 min-w-0">
-            <label class="block"><span class={LABEL}>Penyelenggara</span><input type="text" bind:value={kop.nama} maxlength="200" placeholder="Contoh: Panitia Kejurda Karate 2026" class={FIELD} /></label>
-            <label class="block"><span class={LABEL}>Nama gedung</span><input type="text" bind:value={kop.gedung} maxlength="120" placeholder="Contoh: GOR Segiri" class={FIELD} /></label>
-            <label class="block"><span class={LABEL}>Alamat</span><textarea rows="2" bind:value={kop.alamat} maxlength="170" placeholder="Contoh: Jl. Kesuma Bangsa, Samarinda" class="{FIELD} !h-auto py-2.5 resize-none leading-snug"></textarea></label>
-            <label class="block"><span class={LABEL}>Kontak</span><input type="text" bind:value={kop.kontak} maxlength="200" placeholder="Contoh: 0812 3456 7890" class={FIELD} /></label>
+            <label class="block"><span class={LABEL}>{t("Penyelenggara")}</span><input type="text" bind:value={kop.nama} maxlength="200" placeholder={t("Contoh: Panitia Kejurda Karate 2026")} class={FIELD} /></label>
+            <label class="block"><span class={LABEL}>{t("Nama gedung")}</span><input type="text" bind:value={kop.gedung} maxlength="120" placeholder={t("Contoh: GOR Segiri")} class={FIELD} /></label>
+            <label class="block"><span class={LABEL}>{t("Alamat")}</span><textarea rows="2" bind:value={kop.alamat} maxlength="170" placeholder={t("Contoh: Jl. Kesuma Bangsa, Samarinda")} class="{FIELD} !h-auto py-2.5 resize-none leading-snug"></textarea></label>
+            <label class="block"><span class={LABEL}>{t("Kontak")}</span><input type="text" bind:value={kop.kontak} maxlength="200" placeholder={t("Contoh: 0812 3456 7890")} class={FIELD} /></label>
           </fieldset>
           <div>
-            <span class={LABEL}>Logo event</span>
+            <span class={LABEL}>{t("Logo event")}</span>
             <div class="flex items-center gap-2">
-              {#if kopLogoUrl}<img src={kopLogoUrl} alt="Logo event" class="w-10 h-10 object-contain rounded-lg bg-white p-1 shrink-0" />{/if}
-              {@render upload(kop.logo ? "Ganti" : "Pilih gambar", picture(900, "image/png", setKopLogo))}
-              <button type="button" onclick={() => (logoFor = "kop")} class={SECONDARY}>Perguruan</button>
-              {#if kop.logo}{@render remove("logo event", () => setKopLogo(null))}{/if}
+              {#if kopLogoUrl}<img src={kopLogoUrl} alt={t("Logo event")} class="w-10 h-10 object-contain rounded-lg bg-white p-1 shrink-0" />{/if}
+              {@render upload(kop.logo ? t("Ganti") : t("Pilih gambar"), picture(900, "image/png", setKopLogo))}
+              <button type="button" onclick={() => (logoFor = "kop")} class={SECONDARY}>{t("Perguruan")}</button>
+              {#if kop.logo}{@render remove(t("logo event"), () => setKopLogo(null))}{/if}
             </div>
           </div>
-          <p class="h-5 text-[13px] font-semibold text-emerald-300" role="status">{#if kopSaved}<span in:pop out:popOut class="inline-flex items-center gap-1.5"><svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>Tersimpan</span>{/if}</p>
+          <p class="h-5 text-[13px] font-semibold text-emerald-300" role="status">{#if kopSaved}<span in:pop out:popOut class="inline-flex items-center gap-1.5"><svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>{t("Tersimpan")}</span>{/if}</p>
         {/if}
       </PrintSection>
 
-      {#if storageWarning}<p class="mx-5 mt-4 text-[13px] text-amber-300" role="status">Gambarnya terlalu besar untuk diingat. Setelah aplikasi ditutup, pilih lagi.</p>{/if}
+      {#if storageWarning}<p class="mx-5 mt-4 text-[13px] text-amber-300" role="status">{t("Gambarnya terlalu besar untuk diingat. Setelah aplikasi ditutup, pilih lagi.")}</p>{/if}
     </div>
 
     {:else}
@@ -705,8 +706,8 @@
 
     {#if kopError}
       <div in:pop out:popOut role="alert" class="shrink-0 px-5 py-3 border-t border-white/[0.1] bg-[#1b1e25] flex items-center gap-2">
-        <span class="flex-1 min-w-0 text-sm text-amber-200 break-words"><strong class="block text-amber-300">Kop surat belum tersimpan</strong>{kopError}</span>
-        <button type="button" onclick={flushKop} class="h-10 px-4 rounded-xl bg-white text-black text-sm font-bold hover:bg-zinc-200 transition-colors cursor-pointer shrink-0">Coba lagi</button>
+        <span class="flex-1 min-w-0 text-sm text-amber-200 break-words"><strong class="block text-amber-300">{t("Kop surat belum tersimpan")}</strong>{kopError}</span>
+        <button type="button" onclick={flushKop} class="h-10 px-4 rounded-xl bg-white text-black text-sm font-bold hover:bg-zinc-200 transition-colors cursor-pointer shrink-0">{t("Coba lagi")}</button>
       </div>
     {/if}
   </aside>
@@ -753,8 +754,8 @@
 {/if}
 
 {#if resetOpen}
-  <Dialog title="Kembalikan semua?" submit="Kembalikan" danger onclose={() => (resetOpen = false)} onsubmit={resetAll}>
-    <p class="text-sm text-zinc-200 leading-relaxed">Semua halaman {shownKind === "hasil" ? "Buku hasil" : "Roster Bagan"} kembali seperti awal. Kop surat, tanda tangan, dan pilihan hari tidak berubah.</p>
+  <Dialog title={t("Kembalikan semua?")} submit={t("Kembalikan")} danger onclose={() => (resetOpen = false)} onsubmit={resetAll}>
+    <p class="text-sm text-zinc-200 leading-relaxed">{t("Semua halaman {doc} kembali seperti awal. Kop surat, tanda tangan, dan pilihan hari tidak berubah.", { doc: shownKind === "hasil" ? t("Buku hasil") : t("Roster bagan") })}</p>
   </Dialog>
 {/if}
 

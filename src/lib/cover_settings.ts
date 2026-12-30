@@ -1,3 +1,5 @@
+import { t } from "$lib/i18n.svelte";
+
 /** Place of the background picture on the cover, in % of the sheet. */
 export interface PictureBox { x: number; y: number; w: number; h: number }
 
@@ -69,9 +71,8 @@ export function signatureOf(s: CoverSettings): SignatureInfo | null {
 export const DEFAULT_COVER_BACKGROUND = "/img/cover/cover_clean_template.png";
 export const DEFAULT_FEDERASI = "FEDERASI OLAHRAGA KARATE-DO INDONESIA";
 export const DEFAULT_BADGE = "OFFICIAL MATCH RESULT BOOK";
-export const DEFAULT_PENUTUP_JUDUL = "TERIMA KASIH";
-export const DEFAULT_PENUTUP_PESAN =
-  "Atas partisipasi seluruh atlet, pelatih, official, wasit, juri, dan panitia pelaksana.";
+const closingTitle = () => t("TERIMA KASIH");
+const closingText = () => t("Kepada semua atlet, pelatih, official, wasit, juri, dan panitia.");
 
 export function defaultCoverSettings(): CoverSettings {
   return {
@@ -129,10 +130,24 @@ export function clearCoverSettings(eventId: number, doc: CoverDocument = "hasil"
   } catch (_) {}
 }
 
-const BULAN = [
-  "Januari", "Februari", "Maret", "April", "Mei", "Juni",
-  "Juli", "Agustus", "September", "Oktober", "November", "Desember",
-];
+const MONTHS = {
+  Januari: () => t("Januari"),
+  Februari: () => t("Februari"),
+  Maret: () => t("Maret"),
+  April: () => t("April"),
+  Mei: () => t("Mei"),
+  Juni: () => t("Juni"),
+  Juli: () => t("Juli"),
+  Agustus: () => t("Agustus"),
+  September: () => t("September"),
+  Oktober: () => t("Oktober"),
+  November: () => t("November"),
+  Desember: () => t("Desember"),
+};
+const months = () => Object.values(MONTHS).map((name) => name());
+
+/** Dates that the main program writes ("5 Januari 2026") in the language of the screen. */
+export const translateMonth = (text: string): string => text.replace(/\b\p{Lu}\p{Ll}+(?= \d{4})/u, (word) => MONTHS[word as keyof typeof MONTHS]?.() ?? word);
 
 function parseIsoDate(s: string): { d: number; m: number; y: number } | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s.trim());
@@ -149,12 +164,12 @@ export function formatTanggalIndonesia(raw: string | null | undefined): string {
   const parts = raw.split(/\s+s\.d\.?\s+/i);
   const a = parseIsoDate(parts[0] || "");
   if (!a) return raw;
-  const fmt = (x: { d: number; m: number; y: number }) => `${x.d} ${BULAN[x.m - 1] || ""} ${x.y}`;
+  const fmt = (x: { d: number; m: number; y: number }) => `${x.d} ${months()[x.m - 1] || ""} ${x.y}`;
   if (parts.length < 2) return fmt(a);
   const b = parseIsoDate(parts[parts.length - 1]);
   if (!b) return fmt(a);
-  if (a.y === b.y && a.m === b.m) return `${a.d} - ${b.d} ${BULAN[a.m - 1]} ${a.y}`;
-  if (a.y === b.y) return `${a.d} ${BULAN[a.m - 1]} - ${fmt(b)}`;
+  if (a.y === b.y && a.m === b.m) return `${a.d} - ${b.d} ${months()[a.m - 1]} ${a.y}`;
+  if (a.y === b.y) return `${a.d} ${months()[a.m - 1]} - ${fmt(b)}`;
   return `${fmt(a)} - ${fmt(b)}`;
 }
 
@@ -171,11 +186,11 @@ export function resolveCoverText(settings: CoverSettings, ev: CoverEventDefaults
   return {
     federasi: settings.federasi ?? DEFAULT_FEDERASI,
     badge: settings.badge ?? DEFAULT_BADGE,
-    judul: settings.judul ?? (multiDay ? "RESULT MATCH: ALL DAYS" : "RESULT MATCH: DAY 1"),
+    judul: settings.judul ?? (multiDay ? t("RESULT MATCH: ALL DAYS") : t("RESULT MATCH: DAY 1")),
     namaEvent: settings.namaEvent ?? (ev.namaEvent || "").toUpperCase(),
     tempat: settings.tempat ?? ev.tempat ?? "",
-    tanggal: settings.tanggal ?? (tanggalFormatted ? `Tanggal ${tanggalFormatted}` : ""),
-    penutupJudul: settings.penutupJudul ?? DEFAULT_PENUTUP_JUDUL,
-    penutupPesan: settings.penutupPesan ?? DEFAULT_PENUTUP_PESAN,
+    tanggal: settings.tanggal ?? (tanggalFormatted ? t("Tanggal {date}", { date: tanggalFormatted }) : ""),
+    penutupJudul: settings.penutupJudul ?? closingTitle(),
+    penutupPesan: settings.penutupPesan ?? closingText(),
   };
 }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { absoluteFontUrls } from "$lib/print_design/font_urls";
   import { dayName, readStartTime } from "$lib/timetable_helpers";
   import { tick, untrack, type Snippet } from "svelte";
@@ -141,7 +142,7 @@
   }
 
   function groupTitle(g: { day_label: string; tatami_number: number }): string {
-    return `${g.day_label.toUpperCase()} - TATAMI ${g.tatami_number}`;
+    return t("{day} - TATAMI {number}", { day: dayName(g.day_label).toUpperCase(), number: g.tatami_number });
   }
 
   type LampiranItem =
@@ -237,8 +238,8 @@
     const g = selectedGroup;
     return {
       ...base,
-      badge: cover.badge ?? "BAGAN PERTANDINGAN",
-      judul: cover.judul ?? (g ? `BAGAN: ${groupTitle(g)}` : "BAGAN PERTANDINGAN"),
+      badge: cover.badge ?? t("BAGAN PERTANDINGAN"),
+      judul: cover.judul ?? (g ? t("BAGAN: {where}", { where: groupTitle(g) }) : t("BAGAN PERTANDINGAN")),
     };
   });
   let eventLogoUrl = $derived.by(() => {
@@ -497,7 +498,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <title>${editableEventName || "Buku Hasil Turnamen"}</title>
+  <title>${editableEventName || t("Buku hasil turnamen")}</title>
   <style>
 ${inlinedCss}
     @page { margin: 0; }
@@ -534,11 +535,11 @@ ${inlinedCss}
     exportErrorMessage = null;
 
     try {
-      const cleanEventName = (editableEventName || "Turnamen").replace(/[^a-zA-Z0-9]/g, "_");
+      const cleanEventName = (editableEventName || t("Turnamen")).replace(/[^a-zA-Z0-9]/g, "_");
       const suggestedFilename =
         mode === "roster_bagan" && selectedGroup
-          ? `BAGAN_${groupTitle(selectedGroup).replace(/[^A-Z0-9]+/gi, "_")}_${cleanEventName}.pdf`.replace(/_+/g, "_")
-          : `Buku_Hasil_${cleanEventName}_${new Date().toISOString().slice(0, 10)}.pdf`;
+          ? t("BAGAN_{where}_{event}.pdf", { where: groupTitle(selectedGroup).replace(/[^A-Z0-9]+/gi, "_"), event: cleanEventName }).replace(/_+/g, "_")
+          : t("Buku_Hasil_{event}_{date}.pdf", { event: cleanEventName, date: new Date().toISOString().slice(0, 10) });
 
       let isTauri = false;
       try {
@@ -564,7 +565,7 @@ ${inlinedCss}
         });
 
         if (savedPath) {
-          saved(`PDF tersimpan: ${savedPath}`);
+          saved(t("PDF tersimpan: {path}", { path: savedPath }));
         }
       } else {
         const { html: htmlContent, assets } = await preparePrintHtml();
@@ -576,7 +577,7 @@ ${inlinedCss}
         });
 
         if (!res.ok) {
-          throw new Error(`Server returned ${res.status}: ${await res.text()}`);
+          throw new Error(t("PDF belum bisa dibuat ({status}). {text}", { status: res.status, text: await res.text() }));
         }
 
         const blob = await res.blob();
@@ -588,7 +589,7 @@ ${inlinedCss}
         a.click();
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
-        saved(`PDF terunduh: ${suggestedFilename}`);
+        saved(t("PDF terunduh: {name}", { name: suggestedFilename }));
       }
     } catch (err: any) {
       console.error("Gagal export PDF:", err);
@@ -651,19 +652,19 @@ ${inlinedCss}
   /** What the fields say on every sheet */
   let eventFields = $derived.by((): SheetFields => {
     const top = bookletData?.standings_kontingen ?? [];
-    const medals = (i: number) => (top[i] ? `${top[i].gold} emas, ${top[i].silver} perak, ${top[i].bronze} perunggu` : "");
-    const t = coverText;
+    const medals = (i: number) => (top[i] ? t("{g} emas, {s} perak, {b} perunggu", { g: top[i].gold, s: top[i].silver, b: top[i].bronze }) : "");
+    const it = coverText;
     const one = (x: string) => x.replace(/\s*\n\s*/g, ", ");
     return {
       text: {
-        tulisan_atas: t.federasi,
-        label_sampul: t.badge,
-        judul_sampul: t.judul,
-        judul_penutup: t.penutupJudul,
-        nama_event_sampul: t.namaEvent,
-        gedung_sampul: t.tempat,
-        tanggal_sampul: t.tanggal,
-        ucapan: t.penutupPesan,
+        tulisan_atas: it.federasi,
+        label_sampul: it.badge,
+        judul_sampul: it.judul,
+        judul_penutup: it.penutupJudul,
+        nama_event_sampul: it.namaEvent,
+        gedung_sampul: it.tempat,
+        tanggal_sampul: it.tanggal,
+        ucapan: it.penutupPesan,
         nama_event: editableEventName || eventName,
         tanggal: formatTanggalIndonesia(editableTanggal),
         gedung: editableTempat,
@@ -712,9 +713,9 @@ ${inlinedCss}
         halaman: "1",
         urutan_lembar: "",
         judul_bagan: b ? bracketTitle(b) : "(001) KUMITE -60 KG PUTRA",
-        judul_pembatas: g ? groupTitle(g.group) : "DAY 1 - TATAMI 1",
+        judul_pembatas: g ? groupTitle(g.group) : t("HARI 1 - TATAMI 1"),
         tanggal_pembatas: g?.group.day_date ? formatTanggalIndonesia(g.group.day_date) : "",
-        judul_hari: day ? daysTitle(rosterSchedules) : "HARI 1",
+        judul_hari: day ? daysTitle(rosterSchedules) : t("HARI 1"),
         jam_mulai: "",
       },
     };
@@ -817,7 +818,7 @@ ${inlinedCss}
       bookPages.map((p) => ({ id: pageDomId(p), kind: p.kind, name: p.name })),
       bracketItems.map((item) =>
         item.kind === "cover"
-          ? { id: `page-${item.key}`, label: `${dayName(item.group.day_label)}, Tatami ${item.group.tatami_number}`, isGroup: true }
+          ? { id: `page-${item.key}`, label: t("{day}, Tatami {number}", { day: dayName(item.group.day_label), number: item.group.tatami_number }), isGroup: true }
           : { id: `page-bagan-${item.b.bagan_id ?? item.b.category_id}`, label: `${item.b.bagan_kode ? `${item.b.bagan_kode} ` : ""}${item.b.bagan_nama || item.b.category_name}` }
       )
     )
@@ -864,7 +865,7 @@ ${inlinedCss}
   {#snippet block(_: DataElement)}{@render content()}{/snippet}
   {@render sheet(p, i, {
     id: i === 0 ? pageDomId(p) : `${pageDomId(p)}-${i + 1}`,
-    name: count > 1 ? `${KIND_NAMES[p.kind]}, halaman ${i + 1} dari ${count}` : KIND_NAMES[p.kind],
+    name: count > 1 ? t("{name}, halaman {i} dari {n}", { name: KIND_NAMES[p.kind], i: i + 1, n: count }) : KIND_NAMES[p.kind],
     fields: fieldsOf(p, i, more),
     last: p.id === lastPageId && i === count - 1,
     plain: content,
@@ -889,8 +890,8 @@ ${inlinedCss}
     grandTotal={data.grand_total}
     eventName={editableEventName}
     subTitle={[editableTempat?.trim(), editableTanggal?.trim()].filter(Boolean).join(" • ")}
-    pageLabelKontingen="Halaman 2 • Rekapitulasi Medali Kontingen"
-    pageLabelPerguruan="Halaman 2B • Rekapitulasi Medali Perguruan"
+    pageLabelKontingen={t("Halaman 2 • Rekapitulasi Medali Kontingen")}
+    pageLabelPerguruan={t("Halaman 2B • Rekapitulasi Medali Perguruan")}
     {logoMap}
     {signature}
   />
@@ -907,7 +908,7 @@ ${inlinedCss}
     bagans={juaraBagans}
     {baganDays}
     eventName={editableEventName}
-    pageLabel="Halaman 3 • Rekapan Podium Seluruh Kategori"
+    pageLabel={t("Halaman 3 • Podium Semua Kategori")}
     {logoMap}
     {signature}
   />
@@ -947,17 +948,17 @@ ${inlinedCss}
 {#snippet dayCoverPage(p: DesignPage, group: BracketGroup, key: string, i: number)}
   {#snippet plain()}
     <div class="group-cover">
-      <div class="group-cover-label" {...piece("label", "Label")}>BAGAN:</div>
-      <div class="group-cover-title" {...piece("judul", "Judul", "{judul_pembatas}")}>{groupTitle(group)}</div>
-      <div class="group-cover-event" {...piece("event", "Nama event", "{nama_event}")}>{editableEventName || eventName}</div>
+      <div class="group-cover-label" {...piece("label", t("Label"))}>{t("BAGAN:")}</div>
+      <div class="group-cover-title" {...piece("judul", t("Judul"), "{judul_pembatas}")}>{groupTitle(group)}</div>
+      <div class="group-cover-event" {...piece("event", t("Nama event"), "{nama_event}")}>{editableEventName || eventName}</div>
       {#if group.day_date}
-        <div class="group-cover-date" {...piece("tanggal", "Tanggal", "{tanggal_pembatas}")}>{formatTanggalIndonesia(group.day_date)}</div>
+        <div class="group-cover-date" {...piece("tanggal", t("Tanggal"), "{tanggal_pembatas}")}>{formatTanggalIndonesia(group.day_date)}</div>
       {/if}
     </div>
   {/snippet}
   {@render sheet(p, i, {
     id: `page-${key}`,
-    name: `${dayName(group.day_label)}, Tatami ${group.tatami_number}`,
+    name: t("{day}, Tatami {number}", { day: dayName(group.day_label), number: group.tatami_number }),
     fields: fieldsOf(p, i, { judul_pembatas: groupTitle(group), tanggal_pembatas: formatTanggalIndonesia(group.day_date), halaman: "" }),
     last: false,
     plain,
@@ -1010,11 +1011,11 @@ ${inlinedCss}
     <div class="ml-auto flex items-center gap-2">
       <button type="button" onclick={handleExportPdf} disabled={!ready || isExportingPdf} aria-busy={isExportingPdf} class="{SECONDARY} {isExportingPdf ? 'working !opacity-100' : ''}">
         <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v11m0 0l-4-4m4 4l4-4M4 17v1a2 2 0 002 2h12a2 2 0 002-2v-1" /></svg>
-        {isExportingPdf ? "Menyimpan PDF…" : "Simpan PDF"}
+        {isExportingPdf ? t("Menyimpan PDF…") : t("Simpan PDF")}
       </button>
       <button type="button" onclick={printBook} disabled={!ready} class={PRIMARY}>
         <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4H7v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" /></svg>
-        Cetak
+        {t("Cetak")}
       </button>
     </div>
   </header>
@@ -1024,16 +1025,16 @@ ${inlinedCss}
   {/if}
   {#if exportErrorMessage}
     <div class="no-print px-4 py-2 bg-rose-500/15 border-b border-rose-500/40 flex items-center gap-3 text-sm text-rose-50" role="alert">
-      <span class="flex-1 min-w-0 break-words"><strong>PDF gagal disimpan.</strong> {exportErrorMessage}</span>
-      <button type="button" onclick={handleExportPdf} class="h-9 px-3 rounded-lg bg-white text-black font-bold cursor-pointer shrink-0">Coba lagi</button>
-      <button type="button" onclick={() => (exportErrorMessage = null)} aria-label="Tutup" class="w-9 h-9 rounded-lg hover:bg-white/10 flex items-center justify-center cursor-pointer shrink-0"><svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" d="M6 18L18 6M6 6l12 12" /></svg></button>
+      <span class="flex-1 min-w-0 break-words"><strong>{t("PDF belum bisa disimpan.")}</strong> {exportErrorMessage}</span>
+      <button type="button" onclick={handleExportPdf} class="h-9 px-3 rounded-lg bg-white text-black font-bold cursor-pointer shrink-0">{t("Coba lagi")}</button>
+      <button type="button" onclick={() => (exportErrorMessage = null)} aria-label={t("Tutup")} class="w-9 h-9 rounded-lg hover:bg-white/10 flex items-center justify-center cursor-pointer shrink-0"><svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" d="M6 18L18 6M6 6l12 12" /></svg></button>
     </div>
   {/if}
   {#if ready && rosterHasDays && viewFilter !== "portrait" && rosterProblems.length > 0}
     <div class="no-print px-4 py-2 bg-amber-500/10 border-b border-amber-500/40 flex items-center gap-3 text-sm text-amber-100" role="alert">
       <svg class="w-[18px] h-[18px] shrink-0 text-amber-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z" /></svg>
-      <span class="flex-1 min-w-0 font-semibold">Jadwalnya masih ada {rosterProblems.length} masalah. Perbaiki dulu sebelum dibagikan.</span>
-      {#if onOpenSchedule}<button type="button" onclick={onOpenSchedule} class="h-9 px-3 rounded-lg bg-white text-black font-bold cursor-pointer shrink-0">Buka Jadwal</button>{/if}
+      <span class="flex-1 min-w-0 font-semibold">{t("Jadwalnya masih ada {n} masalah. Perbaiki dulu sebelum dibagikan.", { n: rosterProblems.length })}</span>
+      {#if onOpenSchedule}<button type="button" onclick={onOpenSchedule} class="h-9 px-3 rounded-lg bg-white text-black font-bold cursor-pointer shrink-0">{t("Buka Jadwal")}</button>{/if}
     </div>
   {/if}
 
@@ -1045,17 +1046,17 @@ ${inlinedCss}
     onscroll={look}
     tabindex={overlay ? 0 : undefined}
     role={overlay ? "application" : undefined}
-    aria-label={overlay ? "Lembar cetak" : undefined}
+    aria-label={overlay ? t("Lembar cetak") : undefined}
     class="outline-none relative flex-1 min-h-0 flex flex-col overflow-auto p-4 sm:p-6 bg-[#0b0d13] print:block print:bg-white print:p-0 {overlay ? '' : 'select-text'}"
     aria-busy={isLoading}
   >
     {#if errorMessage && !bookletData}
-      <PageNote failed title="Halaman cetak gagal disiapkan" text={errorMessage}>
-        <button type="button" onclick={() => loadData()} class={PRIMARY}>Coba lagi</button>
+      <PageNote failed title={t("Halaman cetak belum bisa disiapkan")} text={errorMessage}>
+        <button type="button" onclick={() => loadData()} class={PRIMARY}>{t("Coba lagi")}</button>
       </PageNote>
     {:else if bookletData && nothingHere}
-      <PageNote title={bracketGroups.some((g) => g.bagan_ids.length > 0) ? "Tatami ini kosong di hari itu" : "Belum ada bagan di Jadwal"} icon="M8 7V3m8 4V3M4 11h16M5 5h14a1 1 0 011 1v13a1 1 0 01-1 1H5a1 1 0 01-1-1V6a1 1 0 011-1z">
-        {#if onOpenSchedule}<button type="button" onclick={onOpenSchedule} class={PRIMARY}>Buka Jadwal</button>{/if}
+      <PageNote title={bracketGroups.some((g) => g.bagan_ids.length > 0) ? t("Tatami ini kosong di hari itu") : t("Belum ada bagan di Jadwal")} icon="M8 7V3m8 4V3M4 11h16M5 5h14a1 1 0 011 1v13a1 1 0 01-1 1H5a1 1 0 01-1-1V6a1 1 0 011-1z">
+        {#if onOpenSchedule}<button type="button" onclick={onOpenSchedule} class={PRIMARY}>{t("Buka Jadwal")}</button>{/if}
       </PageNote>
     {:else if bookletData}
       <div
@@ -1077,7 +1078,7 @@ ${inlinedCss}
             {@render sheet(p, 0, { id: pageDomId(p), name: p.name || KIND_NAMES.custom, fields: fieldsOf(p, 0), last: p.id === lastPageId })}
           {:else if p.kind === "bracket"}
             {#if activeBrackets.length === 0}
-              <p class="no-print text-center text-zinc-300 font-semibold" style="font-size: {14 / previewScale}px">{coverSettings?.lampiranDays ? "Tidak ada bagan di hari yang dipilih" : "Belum ada bagan"}</p>
+              <p class="no-print text-center text-zinc-300 font-semibold" style="font-size: {14 / previewScale}px">{coverSettings?.lampiranDays ? t("Tidak ada bagan di hari yang dipilih") : t("Belum ada bagan")}</p>
             {/if}
             {#each bracketItems as item, i (item.key)}
               {#if item.kind === "cover"}
@@ -1093,21 +1094,21 @@ ${inlinedCss}
       {#if overlay && canvasEl && ready}{@render overlay({ canvas: canvasEl, scale: previewScale, fields: eventFields })}{/if}
     {/if}
   </div>
-  <div class="no-print absolute bottom-4 right-6 z-20 flex items-center gap-0.5 h-10 px-1 rounded-xl bg-[#1b1e25] border border-white/[0.16] shadow-xl" role="group" aria-label="Ukuran pratinjau">
-    <button type="button" onclick={() => zoomTo(previewScale - 0.1)} disabled={!ready || previewScale <= 0.25} aria-label="Perkecil" title="Perkecil" class="w-9 h-8 rounded-lg flex items-center justify-center text-zinc-300 hover:text-white hover:bg-white/[0.1] transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">
+  <div class="no-print absolute bottom-4 right-6 z-20 flex items-center gap-0.5 h-10 px-1 rounded-xl bg-[#1b1e25] border border-white/[0.16] shadow-xl" role="group" aria-label={t("Ukuran pratinjau")}>
+    <button type="button" onclick={() => zoomTo(previewScale - 0.1)} disabled={!ready || previewScale <= 0.25} aria-label={t("Perkecil")} title={t("Perkecil")} class="w-9 h-8 rounded-lg flex items-center justify-center text-zinc-300 hover:text-white hover:bg-white/[0.1] transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">
       <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" d="M5 12h14" /></svg>
     </button>
     <span class="w-12 text-center text-sm font-semibold text-zinc-200 tabular-nums">{Math.round(previewScale * 100)}%</span>
-    <button type="button" onclick={() => zoomTo(previewScale + 0.1)} disabled={!ready || previewScale >= 3} aria-label="Perbesar" title="Perbesar" class="w-9 h-8 rounded-lg flex items-center justify-center text-zinc-300 hover:text-white hover:bg-white/[0.1] transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">
+    <button type="button" onclick={() => zoomTo(previewScale + 0.1)} disabled={!ready || previewScale >= 3} aria-label={t("Perbesar")} title={t("Perbesar")} class="w-9 h-8 rounded-lg flex items-center justify-center text-zinc-300 hover:text-white hover:bg-white/[0.1] transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">
       <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" d="M12 5v14M5 12h14" /></svg>
     </button>
     {#if userZoom !== null}
-      <button in:pop type="button" onclick={() => zoomTo(null)} class="h-8 px-2.5 rounded-lg text-sm font-semibold text-zinc-200 hover:text-white hover:bg-white/[0.1] transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">Pas layar</button>
+      <button in:pop type="button" onclick={() => zoomTo(null)} class="h-8 px-2.5 rounded-lg text-sm font-semibold text-zinc-200 hover:text-white hover:bg-white/[0.1] transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">{t("Pas layar")}</button>
     {/if}
   </div>
   {#if isLoading}
     <div out:bonesOut class="no-print bones absolute inset-0 top-[61px] z-10 bg-[#0b0d13] flex flex-col items-center gap-8 p-6" role="status">
-      <span class="sr-only">Menyiapkan halaman cetak</span>
+      <span class="sr-only">{t("Menyiapkan halaman cetak")}</span>
       <div class="bone w-full max-w-[1120px] aspect-[16/9] shrink-0" aria-hidden="true"></div>
       <div class="bone w-[70%] max-w-[794px] aspect-[210/297] shrink-0" aria-hidden="true"></div>
     </div>

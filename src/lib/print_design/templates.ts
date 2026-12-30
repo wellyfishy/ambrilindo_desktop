@@ -2,6 +2,7 @@
  * Ready-made designs for a whole document. "Bawaan" is the document as it always was: every
  * sheet draws itself. The others are elements like those somebody would put there by hand.
  */
+import { t } from "$lib/i18n.svelte";
 import { contrast, inkOn, light, mix } from "./colors";
 import { FAMILY, image, shape, words } from "./make";
 import type { DesignStore } from "./store.svelte";
@@ -43,15 +44,15 @@ function athletes(x: number, y: number, w: number, h: number, o: Partial<ImageEl
   const rw = Math.min(area.w, area.h * wide), rh = rw / wide;
   const rx = area.x + (area.w - rw) / 2, ry = area.y + (area.h - rh) * 0.35;
   const n = (v: number) => Math.round(v * 1000) / 1000;
-  return image("img:sampul", { ...box(x, y, w, h), name: "Foto atlet", fit: "cover", crop: { x: n((-rx / rw) * 100), y: n((-ry / rh) * 100), w: n(100 / rw), h: n(100 / rh) }, ...o });
+  return image("img:sampul", { ...box(x, y, w, h), name: t("Foto atlet"), fit: "cover", crop: { x: n((-rx / rw) * 100), y: n((-ry / rh) * 100), w: n(100 / rw), h: n(100 / rh) }, ...o });
 }
-const logo = (x: number, y: number, s: number) => image("field:logo_sampul", { ...box(x, y, s, s), name: "Logo event" });
-const forki = (x: number, y: number, s: number) => image("img:forki", { ...box(x, y, s, s), name: "Logo FORKI" });
-const ambrilindo = (x: number, y: number, h: number, o: Partial<ImageElement> = {}) => image("img:ambrilindo", { ...box(x, y, h * 2.89, h), name: "Logo Ambrilindo", ...o });
+const logo = (x: number, y: number, s: number) => image("field:logo_sampul", { ...box(x, y, s, s), name: t("Logo event") });
+const forki = (x: number, y: number, s: number) => image("img:forki", { ...box(x, y, s, s), name: t("Logo FORKI") });
+const ambrilindo = (x: number, y: number, h: number, o: Partial<ImageElement> = {}) => image("img:ambrilindo", { ...box(x, y, h * 2.89, h), name: t("Logo Ambrilindo"), ...o });
 /** The name of Ambrilindo is black: on a dark sheet it gets a white card. */
 const ambrilindoCard = (x: number, y: number, h: number) => ambrilindo(x, y, h, { w: h * 2.89 + 4, h: h + 2.6, pad: 1.3, fill: "#ffffff", radius: 1.4 });
 
-const TITLE: Partial<Record<PageKind, string>> = { "klasemen-kontingen": "Juara Umum Kontingen", "klasemen-perguruan": "Juara Umum Perguruan", juara: "Daftar Juara", roster: "Roster Pertandingan", bracket: "{judul_bagan}" };
+const TITLE: Partial<Record<PageKind, string>> = { get "klasemen-kontingen"() { return t("Juara Umum Kontingen"); }, get "klasemen-perguruan"() { return t("Juara Umum Perguruan"); }, get juara() { return t("Daftar Juara"); }, get roster() { return t("Roster Pertandingan"); }, bracket: "{judul_bagan}" };
 const under = (kind: PageKind) => (kind === "roster" ? "{judul_hari}   {jam_mulai}" : "{event_rapi}");
 const styleOf = (p: Palette, o: BlockStyle = {}): BlockStyle => ({ head: p.deep, headText: inkOn(p.deep), soft: mix(p.main, "#ffffff", 0.93), win: mix(p.main, "#ffffff", 0.8), ...o });
 const sayings = (back: boolean) => (back ? { small: "{label_sampul}", big: "{judul_penutup}", info: "{ucapan}" } : { small: "{label_sampul}", big: "{judul_sampul}", info: "{gedung_sampul}" });
@@ -69,7 +70,7 @@ const dojo: Make = {
         shape("slant", { ...box(-70, 0, 262, C.h), fill: p.dark, locked: true }),
         shape("slant", { ...box(138, 0, 66, C.h), fill: p.main }),
         shape("slant", { ...box(153, 0, 60, C.h), fill: p.accent, opacity: 0.95 }),
-        shape("slant", { ...box(-70, 0, 270, C.h), fill: p.dark, name: "Bidang gelap" }),
+        shape("slant", { ...box(-70, 0, 270, C.h), fill: p.dark, name: t("Bidang gelap") }),
         forki(14, 13, 17),
         logo(35, 13, 17),
         rect(14, 57, 22, 1.6, { fill: p.accent }),
@@ -86,9 +87,9 @@ const dojo: Make = {
     elements: [
       shape("slant", { ...box(186, 0, 150, L.h), fill: p.main }),
       shape("slant", { ...box(172, 0, 66, L.h), fill: p.accent }),
-      shape("slant", { ...box(-90, 0, 316, L.h), fill: p.dark, name: "Bidang gelap" }),
+      shape("slant", { ...box(-90, 0, 316, L.h), fill: p.dark, name: t("Bidang gelap") }),
       rect(18, 74, 26, 1.8, { fill: p.accent }),
-      text("BAGAN", 18, 80, 140, 24, { font: OSWALD, weight: 500, color: p.accent, spacing: 0.2 }),
+      text(t("BAGAN"), 18, 80, 140, 24, { font: OSWALD, weight: 500, color: p.accent, spacing: 0.2 }),
       text("{judul_pembatas}", 18, 93, 165, 52, { font: OSWALD, weight: 700, color: "#ffffff" }),
       text("{nama_event}", 18, 122, 150, 18, { font: OSWALD, weight: 400, color: "#ffffff", maxLines: 2, caps: true, h: 15 }),
       text("{tanggal_pembatas}", 18, 140, 140, 13, { font: INTER, weight: 700, color: p.accent }),
@@ -100,7 +101,7 @@ const dojo: Make = {
     return {
       top: top + 5, bottom: h - 11, side: 8, style: styleOf(p, { head: p.dark, headText: "#ffffff" }),
       under: [
-        rect(0, 0, w, top, { fill: p.dark, name: "Bidang atas" }),
+        rect(0, 0, w, top, { fill: p.dark, name: t("Bidang atas") }),
         shape("slant", { ...box(w - 62, 0, 22, top), fill: p.accent }),
         shape("slant", { ...box(w - 52, 0, 90, top), fill: p.main }),
         rect(0, top, w, 1, { fill: p.accent }),
@@ -147,7 +148,7 @@ const bersih: Make = {
     elements: [
       shape("ellipse", { ...box(196, 42, 150, 150), fill: p.main }),
       shape("ring", { ...box(216, 62, 110, 110), fill: "#ffffff", opacity: 0.9 }),
-      text("Bagan", 22, 72, 150, 22, { font: INTER, weight: 700, color: p.deep }),
+      text(t("Bagan"), 22, 72, 150, 22, { font: INTER, weight: 700, color: p.deep }),
       text("{judul_pembatas}", 22, 83, 172, 46, { font: INTER, weight: 900, color: "#0f172a", spacing: -0.03 }),
       rect(22, 108, 40, 1.4, { fill: p.main }),
       text("{nama_event}", 22, 114, 160, 16, { font: INTER, weight: 600, color: "#334155", maxLines: 2, h: 14 }),
@@ -201,7 +202,7 @@ const emas: Make = {
       rect(8, 8, L.w - 16, L.h - 16, { fill: undefined, stroke: GOLD, strokeW: 0.8 }),
       rect(10.5, 10.5, L.w - 21, L.h - 21, { fill: undefined, stroke: GOLD, strokeW: 0.25 }),
       ...corners(L.w, L.h, 6, 18),
-      text("BAGAN PERTANDINGAN", 40, 64, 217, 15, { align: "center", font: GEORGIA, color: GOLD, spacing: 0.24 }),
+      text(t("BAGAN PERTANDINGAN"), 40, 64, 217, 15, { align: "center", font: GEORGIA, color: GOLD, spacing: 0.24 }),
       text("{judul_pembatas}", 24, 76, 249, 50, { align: "center", font: GEORGIA, weight: 700, color: GOLD2 }),
       rect(L.w / 2 - 52, 106, 42, 0.4, { fill: GOLD }),
       rect(L.w / 2 + 10, 106, 42, 0.4, { fill: GOLD }),
@@ -217,7 +218,7 @@ const emas: Make = {
       top: top + 5, bottom: h - 14, side: 10, style: { head: "#17150f", headText: GOLD2, soft: "#fbf7e9", win: "#f6e7b0" },
       under: [
         rect(5, 5, w - 10, h - 10, { fill: undefined, stroke: "#b8932a", strokeW: 0.5 }),
-        rect(5, 5, w - 10, top - 4, { fill: "#0b0b0d", name: "Bidang atas" }),
+        rect(5, 5, w - 10, top - 4, { fill: "#0b0b0d", name: t("Bidang atas") }),
         rect(5, top + 1, w - 10, 0.9, { fill: GOLD }),
       ],
       over: [
@@ -266,7 +267,7 @@ const sabuk: Make = {
     fill: "#fbf7f0",
     elements: [
       shape("ellipse", { ...box(L.w / 2 - 66, 24, 132, 132), fill: p.main }),
-      text("BAGAN", 78, 62, 141, 22, { align: "center", font: BAHN, weight: 600, color: inkOn(p.main), spacing: 0.18 }),
+      text(t("BAGAN"), 78, 62, 141, 22, { align: "center", font: BAHN, weight: 600, color: inkOn(p.main), spacing: 0.18 }),
       text("{judul_pembatas}", 91, 74, 115, 34, { align: "center", font: BAHN, weight: 700, color: inkOn(p.main), line: 1.1, maxLines: 2, h: 27 }),
       text("{tanggal_pembatas}", 93, 108, 111, 14, { align: "center", font: BAHN, color: inkOn(p.main) }),
       shape("belt", { ...box(0, 150, L.w, 36), fill: p.dark }),
@@ -283,7 +284,7 @@ const sabuk: Make = {
         shape("belt", { ...box(0, low ? 18.5 : 25, w, 6.5), fill: p.dark }),
       ],
       over: [
-        image("img:forki", { ...box(8 + d * 0.2, y + d * 0.2, d * 0.6, d * 0.6), name: "Logo FORKI" }),
+        image("img:forki", { ...box(8 + d * 0.2, y + d * 0.2, d * 0.6, d * 0.6), name: t("Logo FORKI") }),
         text(TITLE[kind]!, 12 + d, y + (low ? 0.4 : 1.2), w - d - 48, low ? 16 : 21, { font: BAHN, weight: 700, color: "#1c1917", caps: kind === "bracket" || undefined }),
         text(under(kind), 12 + d, y + (low ? 7.8 : 10.5), w - d - 48, 9.5, { font: BAHN, color: "#44403c" }),
         ambrilindo(w - 30, y + (low ? 2.5 : 4.5), 7.2),
@@ -301,15 +302,15 @@ const arena: Make = {
     return {
       fill: NIGHT,
       elements: [
-        rect(0, 0, C.w, C.h, { fill: BLUE, fill2: "#0b2a7a", angle: 90, locked: true, name: "Sisi biru" }),
-        shape("slant", { ...box(126, 0, 240, C.h), fill: RED, fill2: "#7f1212", angle: 90, locked: true, name: "Sisi merah" }),
+        rect(0, 0, C.w, C.h, { fill: BLUE, fill2: "#0b2a7a", angle: 90, locked: true, name: t("Sisi biru") }),
+        shape("slant", { ...box(126, 0, 240, C.h), fill: RED, fill2: "#7f1212", angle: 90, locked: true, name: t("Sisi merah") }),
         shape("slant", { ...box(121, 0, 63, C.h), fill: "#ffffff" }),
         shape("slant", { ...box(125, 0, 55, C.h), fill: NIGHT }),
-        rect(0, 48, C.w, 67, { fill: NIGHT, name: "Pita tengah" }),
+        rect(0, 48, C.w, 67, { fill: NIGHT, name: t("Pita tengah") }),
         rect(0, 47, C.w / 2, 1.4, { fill: "#60a5fa" }),
         rect(C.w / 2, 114, C.w / 2, 1.4, { fill: "#f87171" }),
         forki(16, 14, 19),
-        image("field:logo_sampul", { ...box(C.w - 35, 14, 19, 19), name: "Logo event" }),
+        image("field:logo_sampul", { ...box(C.w - 35, 14, 19, 19), name: t("Logo event") }),
         text(s.small, 40, 52, 217, 13, { ...M, font: BAHN, weight: 600, color: "#fde047", spacing: 0.2, caps: true }),
         text(s.big, 12, 59, 273, 58, { ...M, font: BAHN, weight: 700, color: "#ffffff", line: 1.1 }),
         text("{nama_event_sampul}", 24, 86, 249, 22, { ...M, font: BAHN, weight: 600, color: "#ffffff", line: 1.18, maxLines: 2, h: 19 }),
@@ -321,12 +322,12 @@ const arena: Make = {
   dayCover: () => ({
     fill: NIGHT,
     elements: [
-      rect(0, 0, L.w, L.h, { fill: BLUE, fill2: "#0b2a7a", angle: 90, locked: true, name: "Sisi biru" }),
-      shape("slant", { ...box(118, 0, 260, L.h), fill: RED, fill2: "#7f1212", angle: 90, locked: true, name: "Sisi merah" }),
-      rect(0, 67, L.w, 76, { fill: NIGHT, name: "Pita tengah" }),
+      rect(0, 0, L.w, L.h, { fill: BLUE, fill2: "#0b2a7a", angle: 90, locked: true, name: t("Sisi biru") }),
+      shape("slant", { ...box(118, 0, 260, L.h), fill: RED, fill2: "#7f1212", angle: 90, locked: true, name: t("Sisi merah") }),
+      rect(0, 67, L.w, 76, { fill: NIGHT, name: t("Pita tengah") }),
       rect(0, 66, L.w / 2, 1.6, { fill: "#60a5fa" }),
       rect(L.w / 2, 142, L.w / 2, 1.6, { fill: "#f87171" }),
-      text("BAGAN", 40, 72, 217, 20, { align: "center", font: BAHN, weight: 600, color: "#fde047", spacing: 0.24 }),
+      text(t("BAGAN"), 40, 72, 217, 20, { align: "center", font: BAHN, weight: 600, color: "#fde047", spacing: 0.24 }),
       text("{judul_pembatas}", 12, 82, 273, 58, { align: "center", font: BAHN, weight: 700, color: "#ffffff" }),
       text("{nama_event}", 24, 111, 249, 19, { align: "center", font: BAHN, weight: 600, color: "#ffffff", maxLines: 2, h: 16 }),
       text("{tanggal_pembatas}", 60, 130, 177, 13, { align: "center", font: BAHN, color: "#e5e7eb" }),
@@ -338,7 +339,7 @@ const arena: Make = {
     return {
       top: top + 6, bottom: h - 12, side: 8, style: { head: NIGHT, headText: "#ffffff", soft: "#eef2ff", win: "#fef08a" },
       under: [
-        rect(0, 0, w, top, { fill: NIGHT, name: "Bidang atas" }),
+        rect(0, 0, w, top, { fill: NIGHT, name: t("Bidang atas") }),
         rect(0, top, w / 2, 1.8, { fill: BLUE }),
         rect(w / 2, top, w / 2, 1.8, { fill: RED }),
         rect(0, h - 2.5, w / 2, 2.5, { fill: BLUE }),
@@ -363,15 +364,15 @@ export interface Template {
   make: Make | null;
 }
 export const TEMPLATES: Template[] = [
-  { id: "bawaan", name: "Bawaan", fixed: true, make: null },
+  { id: "bawaan", get name() { return t("Bawaan"); }, fixed: true, make: null },
   { id: "dojo", name: "Dojo", make: dojo },
-  { id: "bersih", name: "Bersih", make: bersih },
-  { id: "emas", name: "Emas", fixed: true, make: emas },
-  { id: "sabuk", name: "Matahari", make: sabuk },
+  { id: "bersih", get name() { return t("Bersih"); }, make: bersih },
+  { id: "emas", get name() { return t("Emas"); }, fixed: true, make: emas },
+  { id: "sabuk", get name() { return t("Matahari"); }, make: sabuk },
   { id: "arena", name: "Arena", fixed: true, make: arena },
 ];
 
-const NAMES = { text: "Teks", image: "Gambar" } as const;
+const NAMES = { get text() { return t("Teks"); }, get image() { return t("Gambar"); } } as const;
 /** Short names that stay the same: the pages of one template look alike, also in a file. */
 const named = (list: DesignElement[]) => list.map((e, i) => ({ ...e, id: `${e.type}-${i + 1}`, ...(e.name || e.type === "shape" || e.type === "data" ? {} : { name: NAMES[e.type] }) }));
 

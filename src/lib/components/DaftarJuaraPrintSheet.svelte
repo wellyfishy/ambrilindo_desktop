@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
+  import { dayName } from "$lib/timetable_helpers";
   import type { BaganDaysResult, SummaryBaganItem, SummaryBaganWinner } from "$lib/types";
   import { groupJuaraByDay, type JuaraDayGroup } from "$lib/juaraDays";
   import { FORKI_LOGO_DATA_URL, AMBRILINDO_LOGO_DATA_URL } from "$lib/assets_base64";
@@ -33,7 +35,7 @@
   let {
     bagans = [],
     eventName = "",
-    pageLabel = "Daftar Juara Seluruh Nomor Tanding",
+    pageLabel: givenPageLabel,
     customLogoForki = FORKI_LOGO_DATA_URL,
     customLogoAmbrilindo = AMBRILINDO_LOGO_DATA_URL,
     showBadge = true,
@@ -45,6 +47,7 @@
     look = null,
     oncount,
   }: Props = $props();
+  let pageLabel = $derived(givenPageLabel ?? t("Daftar juara semua nomor tanding"));
 
   const hidden = (part: string) => !!look?.hide?.includes(part);
   let cols = $derived(look?.cols ?? 2);
@@ -185,34 +188,34 @@
 {/snippet}
 
 {#snippet head()}
-  <div class="border-b-2 border-slate-900 pb-2 mb-2.5 flex items-center justify-between gap-4" {...piece("garis-atas", "Garis atas")} data-line="bottom">
+  <div class="border-b-2 border-slate-900 pb-2 mb-2.5 flex items-center justify-between gap-4" {...piece("garis-atas", t("Garis atas"))} data-line="bottom">
     <div class="flex items-center space-x-3.5 min-w-0">
       <!-- Top-Left Official Logo Cluster: FORKI & Ambrilindo -->
       <div class="flex items-center space-x-2.5 shrink-0 bg-white p-0.5 rounded">
         <img
           src={customLogoForki}
-          {...piece("forki", "Logo FORKI")}
+          {...piece("forki", t("Logo FORKI"))}
           data-src="img:forki"
-          alt="Logo FORKI"
+          alt={t("Logo FORKI")}
           class="h-10 w-auto max-w-[40px] max-h-10 object-contain shrink-0" style="max-height: 40px; max-width: 40px; width: auto; height: auto;"
         />
-        <div class="h-8 w-[1px] bg-slate-300 shrink-0" {...piece("garis-logo", "Garis kecil")} data-shape></div>
+        <div class="h-8 w-[1px] bg-slate-300 shrink-0" {...piece("garis-logo", t("Garis kecil"))} data-shape></div>
         <img
           src={customLogoAmbrilindo}
-          {...piece("ambrilindo", "Logo Ambrilindo")}
+          {...piece("ambrilindo", t("Logo Ambrilindo"))}
           data-src="img:ambrilindo"
-          alt="Logo Ambrilindo"
+          alt={t("Logo Ambrilindo")}
           class="h-7 w-auto max-w-[110px] max-h-7 object-contain shrink-0" style="max-height: 28px; max-width: 110px; width: auto; height: auto;"
         />
       </div>
 
       <!-- Title & Subtitle -->
       <div class="min-w-0">
-        <h3 class="text-sm font-black text-slate-950 uppercase tracking-tight leading-snug" {...piece("judul", "Judul")}>
-          DAFTAR JUARA SETIAP KELAS / NOMOR PERTANDINGAN
+        <h3 class="text-sm font-black text-slate-950 uppercase tracking-tight leading-snug" {...piece("judul", t("Judul"))}>
+          {t("DAFTAR JUARA SETIAP NOMOR TANDING")}
         </h3>
         {#if eventName}
-          <p class="text-[11px] text-slate-700 font-bold uppercase tracking-wide truncate mt-0.5" {...piece("event", "Nama event", "{nama_event}")}>
+          <p class="text-[11px] text-slate-700 font-bold uppercase tracking-wide truncate mt-0.5" {...piece("event", t("Nama event"), "{nama_event}")}>
             {eventName}
           </p>
         {/if}
@@ -222,8 +225,8 @@
     <!-- Right Header Badge -->
     {#if showBadge}
       <div class="shrink-0 flex items-center">
-        <span class="px-2.5 py-1 rounded text-[10px] font-black uppercase bg-blue-600 text-white tracking-wider shadow-xs" {...piece("label", "Label")}>
-          PODIUM KATEGORI
+        <span class="px-2.5 py-1 rounded text-[10px] font-black uppercase bg-blue-600 text-white tracking-wider shadow-xs" {...piece("label", t("Label"))}>
+          {t("PODIUM KATEGORI")}
         </span>
       </div>
     {/if}
@@ -231,21 +234,21 @@
 {/snippet}
 
 {#snippet foot(at = 0, count = 1)}
-  <div {...piece("garis-bawah", "Garis bawah")} data-line="top" class="mt-2 pt-1.5 border-t border-slate-200 flex items-center justify-between text-[9px] text-slate-500 font-mono">
-    <span {...piece("kaki", "Tulisan bawah")}>Official Match Result Book • Ambrilindo Tournament Engine</span>
-    <span {...piece("nomor", "Nomor lembar", `${pageLabel}{urutan_lembar}`)}>{pageLabel}{count > 1 ? ` (${at + 1}/${count})` : ""}</span>
+  <div {...piece("garis-bawah", t("Garis bawah"))} data-line="top" class="mt-2 pt-1.5 border-t border-slate-200 flex items-center justify-between text-[9px] text-slate-500 font-mono">
+    <span {...piece("kaki", t("Tulisan bawah"))}>{t("Official Match Result Book • Ambrilindo Tournament Engine")}</span>
+    <span {...piece("nomor", t("Nomor lembar"), `${pageLabel}{urutan_lembar}`)}>{pageLabel}{count > 1 ? ` (${at + 1}/${count})` : ""}</span>
   </div>
 {/snippet}
 
 {#snippet dayHeader(group: { label: string; bagans: SummaryBaganItem[] })}
   <!-- Day header: kept with the first card below it -->
   <div class="flex items-center gap-2" style="break-after: avoid; page-break-after: avoid;">
-    <span class="px-2 py-0.5 rounded blk-head text-[11px] font-black uppercase tracking-wider shrink-0">{group.label.split(",")[0]}</span>
+    <span class="px-2 py-0.5 rounded blk-head text-[11px] font-black uppercase tracking-wider shrink-0">{dayName(group.label).split(",")[0]}</span>
     {#if group.label.includes(",")}
-      <span class="text-[11px] font-bold text-slate-700 uppercase tracking-wide">{group.label.split(",").slice(1).join(",").trim()}</span>
+      <span class="text-[11px] font-bold text-slate-700 uppercase tracking-wide">{dayName(group.label).split(",").slice(1).join(",").trim()}</span>
     {/if}
     <span class="flex-1 border-t-2 blk-line"></span>
-    <span class="text-[10px] font-mono font-bold text-slate-500 shrink-0">{group.bagans.length} kelas</span>
+    <span class="text-[10px] font-mono font-bold text-slate-500 shrink-0">{t("{n} nomor tanding", { n: group.bagans.length })}</span>
   </div>
 {/snippet}
 
@@ -258,7 +261,7 @@
         {#each p.cats as cat (cat.id)}{@render categoryCard(cat)}{/each}
       </div>
     {:else if p.kind === "none"}
-      <div class="p-8 text-center text-slate-400 italic">Belum ada nomor pertandingan yang diselesaikan.</div>
+      <div class="p-8 text-center text-slate-400 italic">{t("Belum ada nomor tanding yang selesai")}</div>
     {:else if signature}<SignatureBlock {signature} />{/if}
   </div>
 {/snippet}

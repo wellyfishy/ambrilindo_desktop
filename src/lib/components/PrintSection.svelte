@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import type { Snippet } from "svelte";
   import { slide } from "svelte/transition";
   import { isCalm } from "$lib/motion";
@@ -38,7 +39,7 @@
       {/if}
     </button>
     {#if onswitch}
-      <button type="button" role="switch" aria-checked={!!on} aria-label="Sertakan {title.toLowerCase()}" onclick={() => onswitch(!on)} class="h-11 pl-2 pr-5 flex items-center cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">
+      <button type="button" role="switch" aria-checked={!!on} aria-label={t("Sertakan {what}", { what: title.toLowerCase() })} onclick={() => onswitch(!on)} class="h-11 pl-2 pr-5 flex items-center cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">
         <span class="relative w-9 h-5 rounded-full transition-colors {on ? 'bg-emerald-500' : 'bg-zinc-600'}">
           <span class="absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform {on ? 'translate-x-4' : ''}"></span>
         </span>

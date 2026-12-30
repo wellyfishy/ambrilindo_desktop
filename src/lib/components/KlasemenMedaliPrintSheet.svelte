@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import type { StandingItem } from "$lib/types";
   import { FORKI_LOGO_DATA_URL, AMBRILINDO_LOGO_DATA_URL } from "$lib/assets_base64";
   import type { SignatureInfo } from "$lib/cover_settings";
@@ -45,8 +46,8 @@
     totalBronze,
     grandTotal,
     eventName = "",
-    subTitle = "Rekapitulasi Resmi",
-    pageLabel = "Rekapitulasi Perolehan Medali",
+    subTitle: givenSubTitle,
+    pageLabel: givenPageLabel,
     pageLabelKontingen,
     pageLabelPerguruan,
     customLogoForki = FORKI_LOGO_DATA_URL,
@@ -60,6 +61,8 @@
     look = null,
     oncount,
   }: Props = $props();
+  let subTitle = $derived(givenSubTitle ?? t("Rekapitulasi Resmi"));
+  let pageLabel = $derived(givenPageLabel ?? t("Rekapitulasi Medali"));
 
   const hidden = (part: string) => !!look?.hide?.includes(part);
   /** Words of the table that can be changed. */
@@ -77,26 +80,26 @@
       {
         key: "kontingen" as const,
         items: standingsKontingen,
-        title: "REKAPITULASI MEDALI KONTINGEN / UTUSAN",
-        badge: "KLASEMEN KONTINGEN",
+        title: t("REKAPITULASI MEDALI KONTINGEN"),
+        badge: t("KLASEMEN KONTINGEN"),
         color: "#155dfc",
-        heading: "Klasemen Perolehan Medali Kontingen / Utusan Daerah",
-        column: "Nama Kontingen / Utusan",
-        empty: "Belum ada medali kontingen yang tercatat.",
+        heading: t("Klasemen Medali Kontingen"),
+        column: t("Nama Kontingen"),
+        empty: t("Belum ada medali"),
         totals: { ...kontingen, total: grandTotal ?? kontingen.gold + kontingen.silver + kontingen.bronze },
-        label: pageLabelKontingen || pageLabel || "Halaman Klasemen Kontingen",
+        label: pageLabelKontingen || pageLabel || t("Klasemen Kontingen"),
       },
       {
         key: "perguruan" as const,
         items: standingsPerguruan,
-        title: "REKAPITULASI MEDALI PERGURUAN",
-        badge: "KLASEMEN PERGURUAN",
+        title: t("REKAPITULASI MEDALI PERGURUAN"),
+        badge: t("KLASEMEN PERGURUAN"),
         color: "#009966",
-        heading: "Klasemen Perolehan Medali Perguruan",
-        column: "Nama Perguruan",
-        empty: "Belum ada medali perguruan yang tercatat.",
+        heading: t("Klasemen Medali Perguruan"),
+        column: t("Nama Perguruan"),
+        empty: t("Belum ada medali"),
         totals: { ...perguruan, total: perguruan.gold + perguruan.silver + perguruan.bronze },
-        label: pageLabelPerguruan || pageLabel || "Halaman Klasemen Perguruan",
+        label: pageLabelPerguruan || pageLabel || t("Klasemen Perguruan"),
       },
     ].filter((list) => !only || list.key === only);
   });
@@ -112,32 +115,32 @@
 </script>
 
 {#snippet headOf(list: List)}
-  <div class="border-b-2 border-slate-900 pb-3 mb-4 flex items-center justify-between gap-4" {...piece("garis-atas", "Garis atas")} data-line="bottom">
+  <div class="border-b-2 border-slate-900 pb-3 mb-4 flex items-center justify-between gap-4" {...piece("garis-atas", t("Garis atas"))} data-line="bottom">
     <div class="flex items-center space-x-2.5 shrink-0 bg-white p-0.5 rounded">
       <img
         src={customLogoForki}
-        {...piece("forki", "Logo FORKI")}
+        {...piece("forki", t("Logo FORKI"))}
         data-src="img:forki"
-        alt="Logo FORKI"
+        alt={t("Logo FORKI")}
         class="h-10 w-auto max-w-[40px] max-h-10 object-contain shrink-0" style="max-height: 40px; max-width: 40px; width: auto; height: auto;"
       />
-      <div class="h-8 w-[1px] bg-slate-300 shrink-0" {...piece("garis-logo", "Garis kecil")} data-shape></div>
+      <div class="h-8 w-[1px] bg-slate-300 shrink-0" {...piece("garis-logo", t("Garis kecil"))} data-shape></div>
       <img
         src={customLogoAmbrilindo}
-        {...piece("ambrilindo", "Logo Ambrilindo")}
+        {...piece("ambrilindo", t("Logo Ambrilindo"))}
         data-src="img:ambrilindo"
-        alt="Logo Ambrilindo"
+        alt={t("Logo Ambrilindo")}
         class="h-7 w-auto max-w-[110px] max-h-7 object-contain shrink-0" style="max-height: 28px; max-width: 110px; width: auto; height: auto;"
       />
     </div>
 
     <!-- Title & Subtitle -->
     <div class="min-w-0">
-      <h3 class="text-sm font-black text-slate-950 uppercase tracking-tight leading-snug" {...piece("judul", "Judul")}>
+      <h3 class="text-sm font-black text-slate-950 uppercase tracking-tight leading-snug" {...piece("judul", t("Judul"))}>
         {list.title}
       </h3>
       {#if eventName}
-        <p class="text-[11px] text-slate-700 font-bold uppercase tracking-wide truncate mt-0.5" {...piece("event", "Nama event", "{event_lengkap}")}>
+        <p class="text-[11px] text-slate-700 font-bold uppercase tracking-wide truncate mt-0.5" {...piece("event", t("Nama event"), "{event_lengkap}")}>
           {eventName} {#if subTitle}• {subTitle}{/if}
         </p>
       {/if}
@@ -146,7 +149,7 @@
     <!-- Right Header Badge -->
     {#if showBadge}
       <div class="shrink-0 flex items-center">
-        <span class="px-2.5 py-1 rounded text-[10px] font-black uppercase text-white tracking-wider shadow-xs" style="background-color: {list.color};" {...piece("label", "Label")}>
+        <span class="px-2.5 py-1 rounded text-[10px] font-black uppercase text-white tracking-wider shadow-xs" style="background-color: {list.color};" {...piece("label", t("Label"))}>
           {list.badge}
         </span>
       </div>
@@ -155,9 +158,9 @@
 {/snippet}
 
 {#snippet footOf(list: List, at = 0, count = 1)}
-  <div {...piece("garis-bawah", "Garis bawah")} data-line="top" class="mt-6 pt-2 border-t border-slate-200 flex items-center justify-between text-[9px] text-slate-500 font-mono">
-    <span {...piece("kaki", "Tulisan bawah")}>Official Match Result Book • Ambrilindo Tournament Engine</span>
-    <span {...piece("nomor", "Nomor lembar", `${list.label}{urutan_lembar}`)}>{list.label}{count > 1 ? ` (${at + 1}/${count})` : ""}</span>
+  <div {...piece("garis-bawah", t("Garis bawah"))} data-line="top" class="mt-6 pt-2 border-t border-slate-200 flex items-center justify-between text-[9px] text-slate-500 font-mono">
+    <span {...piece("kaki", t("Tulisan bawah"))}>{t("Official Match Result Book • Ambrilindo Tournament Engine")}</span>
+    <span {...piece("nomor", t("Nomor lembar"), `${list.label}{urutan_lembar}`)}>{list.label}{count > 1 ? ` (${at + 1}/${count})` : ""}</span>
   </div>
 {/snippet}
 
@@ -212,12 +215,12 @@
     <table class="w-full text-xs text-left border border-slate-300 {paper ? 'shrink-0' : signature ? '' : 'mb-4'}">
       <thead data-part="chrome" class="blk-head text-[10px] uppercase font-black">
         <tr>
-          <th class="px-2.5 py-1.5 text-center w-12 border-r border-slate-700">{word("rank", "Rank")}</th>
+          <th class="px-2.5 py-1.5 text-center w-12 border-r border-slate-700">{word("rank", t("Rank"))}</th>
           <th class="px-3 py-1.5 border-r border-slate-700">{word("nama", list.column)}</th>
-          <th class="px-2.5 py-1.5 text-center w-16 bg-amber-500 text-slate-950 border-r border-amber-600">{word("emas", "Emas")}</th>
-          <th class="px-2.5 py-1.5 text-center w-16 bg-slate-200 text-slate-900 border-r border-slate-300">{word("perak", "Perak")}</th>
-          <th class="px-2.5 py-1.5 text-center w-16 bg-amber-700 text-white border-r border-amber-800">{word("perunggu", "Perunggu")}</th>
-          <th class="px-2.5 py-1.5 text-center w-16 bg-slate-800 text-white">{word("total", "Total")}</th>
+          <th class="px-2.5 py-1.5 text-center w-16 bg-amber-500 text-slate-950 border-r border-amber-600">{word("emas", t("Emas"))}</th>
+          <th class="px-2.5 py-1.5 text-center w-16 bg-slate-200 text-slate-900 border-r border-slate-300">{word("perak", t("Perak"))}</th>
+          <th class="px-2.5 py-1.5 text-center w-16 bg-amber-700 text-white border-r border-amber-800">{word("perunggu", t("Perunggu"))}</th>
+          <th class="px-2.5 py-1.5 text-center w-16 bg-slate-800 text-white">{word("total", t("Total"))}</th>
         </tr>
       </thead>
       <tbody class="divide-y divide-slate-200">
@@ -231,7 +234,7 @@
       {#if here.some((p) => p.kind === "total")}
         <tfoot data-part="total" class="blk-head font-black text-xs border-t-2 border-slate-900">
           <tr>
-            <td colspan="2" class="px-3 py-1.5 text-right uppercase tracking-wider">{word("jumlah", "Total Keseluruhan")}</td>
+            <td colspan="2" class="px-3 py-1.5 text-right uppercase tracking-wider">{word("jumlah", t("Total Keseluruhan"))}</td>
             <td class="px-2.5 py-1.5 text-center text-amber-400 font-mono">{list.totals.gold}</td>
             <td class="px-2.5 py-1.5 text-center text-slate-200 font-mono">{list.totals.silver}</td>
             <td class="px-2.5 py-1.5 text-center text-amber-500 font-mono">{list.totals.bronze}</td>

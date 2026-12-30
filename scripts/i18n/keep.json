@@ -47,6 +47,11 @@
     "VR",
     "AO"
   ],
+  "src/lib/components/ChannelSidebar.svelte": [
+    "Display 1",
+    "hasil",
+    "bagan"
+  ],
   "src/lib/components/ControlPanelHistoryDropdown.svelte": [
     "AKA",
     "HANTEI"
@@ -87,6 +92,10 @@
     "AKA ({team_aka_name})",
     "AO ({team_ao_name})"
   ],
+  "src/lib/components/DaftarJuaraPrintSheet.svelte": [
+    "logo",
+    "nomor"
+  ],
   "src/lib/components/FestivalBracketSheet.svelte": [
     "AKA",
     "AO"
@@ -101,6 +110,15 @@
     "HANTEI",
     "Hantei",
     "Yame"
+  ],
+  "src/lib/components/KlasemenMedaliPrintSheet.svelte": [
+    "kontingen",
+    "perguruan",
+    "nomor",
+    "logo",
+    "emas",
+    "perak",
+    "perunggu"
   ],
   "src/lib/components/LandingGateway.svelte": [
     "Event",
@@ -127,7 +145,50 @@
     "PUTRA",
     "PUTRI",
     "MIX",
-    "Bagan #{first_bagan_id}"
+    "Bagan #{first_bagan_id}",
+    "bagan"
+  ],
+  "src/lib/components/print_design/BlockPanel.svelte": [
+    "emas",
+    "perak",
+    "perunggu",
+    "logo"
+  ],
+  "src/lib/components/print_design/ContextBar.svelte": [
+    "{x}mm {x2}mm 0 {c}",
+    "Ag"
+  ],
+  "src/lib/components/print_design/DesignStage.svelte": [
+    "{w} × {h} mm",
+    "Ctrl C",
+    "Ctrl V",
+    "Ctrl D",
+    "Ctrl G",
+    "Del",
+    "plaintext-only"
+  ],
+  "src/lib/components/print_design/ImagePanel.svelte": [
+    "FORKI",
+    "Ambrilindo"
+  ],
+  "src/lib/components/print_design/TextPanel.svelte": [
+    "hasil",
+    "halaman"
+  ],
+  "src/lib/components/PrintCenterView.svelte": [
+    "hasil",
+    "hari",
+    "Technical Delegate"
+  ],
+  "src/lib/components/ResultCoverSheet.svelte": [
+    "logo"
+  ],
+  "src/lib/components/ResultsBookletView.svelte": [
+    "hasil",
+    "POST",
+    "(001) KUMITE -60 KG PUTRA",
+    "perguruan",
+    "kontingen"
   ],
   "src/lib/components/RosterSettingsFields.svelte": [
     "WIB",
@@ -162,6 +223,18 @@
     "WAZA",
     "HANTEI",
     "seri"
+  ],
+  "src/lib/components/SummaryBaganView.svelte": [
+    "@page { size: A4 portrait; margin: 8mm; }"
+  ],
+  "src/lib/components/SummaryJuaraView.svelte": [
+    "@page { size: A4 portrait; margin: 8mm; }",
+    "perguruan",
+    "kontingen"
+  ],
+  "src/lib/components/SyncMonitorView.svelte": [
+    "bagan",
+    "http://192.168.1.100:8001"
   ],
   "src/lib/components/TatamiManagerView.svelte": [
     "partai {detail_bagan_id} #{detail_bagan_id2}",
@@ -217,6 +290,12 @@
     "Juri Nasional B",
     "Wasit Daerah",
     "Juri Daerah"
+  ],
+  "src/lib/cover_settings.ts": [
+    "Technical Delegate",
+    "FEDERASI OLAHRAGA KARATE-DO INDONESIA",
+    "OFFICIAL MATCH RESULT BOOK",
+    "hasil"
   ],
   "src/lib/festival_mix_helper.ts": [
     "PRA USIA DINI",
@@ -288,6 +367,51 @@
     "{near}px {near2}px",
     "{x}px {x2}px"
   ],
+  "src/lib/print_design/fields.ts": [
+    "hasil",
+    "halaman"
+  ],
+  "src/lib/print_design/fonts.ts": [
+    "Inter",
+    "Roboto",
+    "Oswald",
+    "Impact",
+    "Bahnschrift",
+    "Arial Black",
+    "Arial",
+    "Segoe UI",
+    "Franklin Gothic Medium",
+    "Trebuchet MS",
+    "Verdana",
+    "Calibri",
+    "Georgia",
+    "Cambria",
+    "Palatino Linotype",
+    "Times New Roman",
+    "Sylfaen",
+    "Segoe Script",
+    "Segoe Print",
+    "Ink Free",
+    "Comic Sans MS",
+    "Consolas"
+  ],
+  "src/lib/print_design/make.ts": [
+    "'Georgia', serif"
+  ],
+  "src/lib/print_design/store.svelte.ts": [
+    "juara"
+  ],
+  "src/lib/print_design/takeover.ts": [
+    "Bottom",
+    "Top"
+  ],
+  "src/lib/print_design/templates.ts": [
+    "Dojo",
+    "Arena"
+  ],
+  "src/lib/print_design/types.ts": [
+    "juara"
+  ],
   "src/lib/punch.ts": [
     "{x}px {x2}px"
   ],
@@ -355,6 +479,9 @@
   "src/lib/roster_sheet.ts": [
     "FESTIVAL"
   ],
+  "src/lib/sync_words.ts": [
+    "bagan"
+  ],
   "src/lib/vrLink.ts": [
     "YUKO",
     "WAZA-ARI",
@@ -403,6 +530,9 @@
     "width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no",
     "AKA",
     "AO"
+  ],
+  "src/routes/results-booklet/+page.svelte": [
+    "hasil"
   ],
   "src/routes/tatami-manager/[tatami]/+page.svelte": [
     "KATA",

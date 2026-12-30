@@ -1,5 +1,6 @@
 <!-- Everything on this sheet, the topmost first. Also the way to things that lie under others. -->
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { flip } from "svelte/animate";
   import DesignShape from "$lib/components/print_design/DesignShape.svelte";
   import Icon from "$lib/components/print_design/Icon.svelte";
@@ -12,7 +13,7 @@
 
   let { store, fields }: { store: DesignStore; fields: SheetFields } = $props();
   let list = $derived([...store.here].reverse());
-  const nameOf = (e: DesignElement) => (e.type === "text" ? fillText(e.text, fields).replace(/\s+/g, " ").trim() || (e.name ?? "Teks") : (e.name ?? (e.type === "image" ? "Gambar" : e.type === "shape" ? (SHAPES.find((s) => s.kind === e.shape)?.name ?? "Bentuk") : "Isi")));
+  const nameOf = (e: DesignElement) => (e.type === "text" ? fillText(e.text, fields).replace(/\s+/g, " ").trim() || (e.name ?? t("Teks")) : (e.name ?? (e.type === "image" ? t("Gambar") : e.type === "shape" ? (SHAPES.find((s) => s.kind === e.shape)?.name ?? t("Bentuk")) : t("Isi"))));
   function step(e: DesignElement, how: "forward" | "backward") {
     store.select([e.id]);
     cmd.order(store, how);
@@ -20,7 +21,7 @@
 </script>
 
 {#if !store.activePage}
-  <button type="button" onclick={() => store.openInView()} class="w-full h-11 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-sm font-bold cursor-pointer transition-colors">Lihat lapisan lembar ini</button>
+  <button type="button" onclick={() => store.openInView()} class="w-full h-11 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-sm font-bold cursor-pointer transition-colors">{t("Lihat lapisan lembar ini")}</button>
 {:else}
   <h3 class="panel-title !mt-0">{store.activePage.name || KIND_NAMES[store.activePage.kind]}</h3>
   <ul class="-mx-1 space-y-0.5">
@@ -37,13 +38,13 @@
           <span class="flex-1 min-w-0 truncate text-[13px] font-semibold">{nameOf(e)}</span>
         </button>
         <span class="shrink-0 {on ? 'flex' : 'hidden group-hover:flex group-focus-within:flex'}">
-          <button type="button" class="tiny" disabled={i === 0} onclick={() => step(e, "forward")} aria-label="Majukan {nameOf(e)}" title="Maju"><Icon name="up" size={15} /></button>
-          <button type="button" class="tiny" disabled={i === list.length - 1} onclick={() => step(e, "backward")} aria-label="Mundurkan {nameOf(e)}" title="Mundur"><Icon name="down" size={15} /></button>
+          <button type="button" class="tiny" disabled={i === 0} onclick={() => step(e, "forward")} aria-label={t("Majukan {name}", { name: nameOf(e) })} title={t("Maju")}><Icon name="up" size={15} /></button>
+          <button type="button" class="tiny" disabled={i === list.length - 1} onclick={() => step(e, "backward")} aria-label={t("Mundurkan {name}", { name: nameOf(e) })} title={t("Mundur")}><Icon name="down" size={15} /></button>
         </span>
-        <button type="button" class="tiny {e.locked ? 'text-amber-300' : on ? '' : 'invisible-layer'}" onclick={() => store.update((x) => ({ ...x, locked: !x.locked || undefined }), "", [e.id])} aria-label={e.locked ? `Buka kunci ${nameOf(e)}` : `Kunci ${nameOf(e)}`} title={e.locked ? "Buka kunci" : "Kunci"}><Icon name={e.locked ? "lock" : "unlock"} size={15} /></button>
+        <button type="button" class="tiny {e.locked ? 'text-amber-300' : on ? '' : 'invisible-layer'}" onclick={() => store.update((x) => ({ ...x, locked: !x.locked || undefined }), "", [e.id])} aria-label={e.locked ? t("Buka kunci {name}", { name: nameOf(e) }) : t("Kunci {name}", { name: nameOf(e) })} title={e.locked ? t("Buka kunci") : t("Kunci")}><Icon name={e.locked ? "lock" : "unlock"} size={15} /></button>
       </li>
     {:else}
-      <li class="py-6 text-center text-sm font-semibold text-zinc-300">Lembar ini masih kosong</li>
+      <li class="py-6 text-center text-sm font-semibold text-zinc-300">{t("Lembar ini masih kosong")}</li>
     {/each}
   </ul>
 {/if}

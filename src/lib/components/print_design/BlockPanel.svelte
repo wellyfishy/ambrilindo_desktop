@@ -1,5 +1,6 @@
 <!-- Look of a list, the roster or the brackets. What it says comes from the tournament. -->
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import ColorPick from "$lib/components/print_design/ColorPick.svelte";
   import Icon from "$lib/components/print_design/Icon.svelte";
   import Slide from "$lib/components/print_design/Slide.svelte";
@@ -19,11 +20,11 @@
   let medals = $derived(kind === "klasemen-kontingen" || kind === "klasemen-perguruan");
   let WORDS = $derived<[string, string][]>(
     medals
-      ? [["judul", "Judul tabel"], ["rank", "Rank"], ["nama", kind === "klasemen-perguruan" ? "Perguruan" : "Kontingen"], ["emas", "Emas"], ["perak", "Perak"], ["perunggu", "Perunggu"], ["total", "Total"], ["jumlah", "Total Keseluruhan"]]
+      ? [["judul", t("Judul tabel")], ["rank", t("Rank")], ["nama", kind === "klasemen-perguruan" ? t("Perguruan") : t("Kontingen")], ["emas", t("Emas")], ["perak", t("Perak")], ["perunggu", t("Perunggu")], ["total", t("Total")], ["jumlah", t("Total Keseluruhan")]]
       : [],
   );
   let PARTS = $derived<[string, string][]>(
-    medals ? [["logo", "Logo"]] : kind === "juara" ? [["logo", "Logo"], ["asal", "Nama kontingen"]] : kind === "roster" ? [["catatan", "Catatan di bawah"]] : [],
+    medals ? [["logo", t("Logo")]] : kind === "juara" ? [["logo", t("Logo")], ["asal", t("Nama kontingen")]] : kind === "roster" ? [["catatan", t("Catatan di bawah")]] : [],
   );
   const word = (key: string, value: string) => {
     const words = { ...s.words, [key]: value };
@@ -36,35 +37,35 @@
   let touched = $derived(!!el?.style && Object.keys(el.style).length > 0);
 </script>
 
-<button type="button" onclick={onback} class="h-9 -ml-1.5 mb-2 px-2 rounded-lg flex items-center gap-1.5 text-sm font-semibold text-zinc-200 hover:bg-white/[0.08] cursor-pointer"><span class="rotate-90"><Icon name="down" size={16} /></span>Kembali</button>
+<button type="button" onclick={onback} class="h-9 -ml-1.5 mb-2 px-2 rounded-lg flex items-center gap-1.5 text-sm font-semibold text-zinc-200 hover:bg-white/[0.08] cursor-pointer"><span class="rotate-90"><Icon name="down" size={16} /></span>{t("Kembali")}</button>
 {#if el}
-  <h3 class="panel-title !mt-0">Warna</h3>
-  <div class="grid grid-cols-4 gap-2" role="group" aria-label="Pilihan warna">
-    <button type="button" class="scheme" aria-label="Warna bawaan" title="Bawaan" aria-pressed={!s.head} onclick={() => set({ head: undefined, headText: undefined, soft: undefined, win: undefined, ink: undefined })}><span style="background: #0f172a;"></span><span style="background: #fff;"></span><span style="background: #f1f5f9;"></span></button>
+  <h3 class="panel-title !mt-0">{t("Warna")}</h3>
+  <div class="grid grid-cols-4 gap-2" role="group" aria-label={t("Pilihan warna")}>
+    <button type="button" class="scheme" aria-label={t("Warna bawaan")} title={t("Bawaan")} aria-pressed={!s.head} onclick={() => set({ head: undefined, headText: undefined, soft: undefined, win: undefined, ink: undefined })}><span style="background: #0f172a;"></span><span style="background: #fff;"></span><span style="background: #f1f5f9;"></span></button>
     {#each SCHEMES as c (c)}
       {@const x = scheme(c)}
-      <button type="button" class="scheme" aria-label="Warna {c}" aria-pressed={s.head === c} onclick={() => set(x)}><span style="background: {c};"></span><span style="background: #fff;"></span><span style="background: {x.soft};"></span></button>
+      <button type="button" class="scheme" aria-label={t("Warna {color}", { color: c })} aria-pressed={s.head === c} onclick={() => set(x)}><span style="background: {c};"></span><span style="background: #fff;"></span><span style="background: {x.soft};"></span></button>
     {/each}
   </div>
   <div class="mt-3 space-y-1.5">
-    <ColorPick wide label="Kepala dan garis" value={s.head ?? (kind === "roster" ? "#f1f5f9" : "#0f172a")} {used} {logo} onpick={(c) => c && set({ head: c, headText: inkOn(c) }, "head")} />
+    <ColorPick wide label={t("Kepala dan garis")} value={s.head ?? (kind === "roster" ? "#f1f5f9" : "#0f172a")} {used} {logo} onpick={(c) => c && set({ head: c, headText: inkOn(c) }, "head")} />
     {#if kind !== "bracket" && kind !== "roster"}
-      <ColorPick wide label="Nama" value={s.ink ?? "#0f172a"} {used} {logo} onpick={(c) => set({ ink: c }, "ink")} />
-      <ColorPick wide label={medals ? "Baris selang-seling" : "Kotak"} none="Bawaan" value={s.soft} {used} {logo} onpick={(c) => set({ soft: c }, "soft")} />
+      <ColorPick wide label={t("Nama")} value={s.ink ?? "#0f172a"} {used} {logo} onpick={(c) => set({ ink: c }, "ink")} />
+      <ColorPick wide label={medals ? t("Baris selang-seling") : t("Kotak", { ctx: "bentuk" })} none={t("Bawaan")} value={s.soft} {used} {logo} onpick={(c) => set({ soft: c }, "soft")} />
     {/if}
-    {#if kind === "bracket"}<ColorPick wide label="Pemenang" value={s.win ?? "#fef3c7"} {used} {logo} onpick={(c) => set({ win: c }, "win")} />{/if}
+    {#if kind === "bracket"}<ColorPick wide label={t("Pemenang")} value={s.win ?? "#fef3c7"} {used} {logo} onpick={(c) => set({ win: c }, "win")} />{/if}
   </div>
 
   {#if kind !== "bracket"}
-    <h3 class="panel-title">Ukuran isi</h3>
-    <Slide label="Besar tulisan" min={60} max={160} step={5} unit="%" value={Math.round((s.scale ?? 1) * 100)} oninput={(v) => set({ scale: v === 100 ? undefined : v / 100 }, "scale")} />
+    <h3 class="panel-title">{t("Ukuran isi")}</h3>
+    <Slide label={t("Besar tulisan")} min={60} max={160} step={5} unit="%" value={Math.round((s.scale ?? 1) * 100)} oninput={(v) => set({ scale: v === 100 ? undefined : v / 100 }, "scale")} />
   {/if}
   {#if kind === "juara"}
-    <h3 class="panel-title">Kotak per baris</h3>
+    <h3 class="panel-title">{t("Kotak per baris")}</h3>
     <div class="grid grid-cols-3 gap-2">{#each [1, 2, 3] as n}<button type="button" class="chip" aria-pressed={(s.cols ?? 2) === n} onclick={() => set({ cols: n === 2 ? undefined : n })}>{n}</button>{/each}</div>
   {/if}
   {#if PARTS.length}
-    <h3 class="panel-title">Tampilkan</h3>
+    <h3 class="panel-title">{t("Tampilkan")}</h3>
     <div class="-mx-2">
       {#each PARTS as [key, label] (key)}
         <button type="button" role="checkbox" aria-checked={!s.hide?.includes(key)} onclick={() => part(key)} class="w-full min-h-10 px-2 rounded-lg flex items-center gap-3 text-left text-sm font-semibold cursor-pointer hover:bg-white/[0.06]"><Tick on={!s.hide?.includes(key)} />{label}</button>
@@ -72,16 +73,16 @@
     </div>
   {/if}
   {#if WORDS.length}
-    <h3 class="panel-title">Tulisan di tabel</h3>
+    <h3 class="panel-title">{t("Tulisan di tabel")}</h3>
     <div class="space-y-2.5">
       {#each WORDS as [key, standard] (key)}
         <label class="block"><span class={LABEL}>{standard}</span><input type="text" value={s.words?.[key] ?? ""} placeholder={standard} maxlength="60" oninput={(e) => word(key, e.currentTarget.value)} class="{FIELD} !h-10" /></label>
       {/each}
     </div>
   {:else if kind === "roster"}
-    <label class="block mt-4"><span class={LABEL}>Catatan sendiri</span><textarea rows="3" value={s.words?.catatan ?? ""} maxlength="300" oninput={(e) => word("catatan", e.currentTarget.value)} class="{FIELD} !h-auto py-2.5 resize-none leading-snug"></textarea></label>
+    <label class="block mt-4"><span class={LABEL}>{t("Catatan sendiri")}</span><textarea rows="3" value={s.words?.catatan ?? ""} maxlength="300" oninput={(e) => word("catatan", e.currentTarget.value)} class="{FIELD} !h-auto py-2.5 resize-none leading-snug"></textarea></label>
   {/if}
-  {#if touched}<button type="button" onclick={() => store.update((e) => (e.type === "data" ? { ...e, style: undefined } : e), "", [el!.id])} class="mt-5 w-full h-10 rounded-xl bg-white/[0.07] hover:bg-white/[0.13] text-sm font-semibold cursor-pointer">Kembalikan tampilan bawaan</button>{/if}
+  {#if touched}<button type="button" onclick={() => store.update((e) => (e.type === "data" ? { ...e, style: undefined } : e), "", [el!.id])} class="mt-5 w-full h-10 rounded-xl bg-white/[0.07] hover:bg-white/[0.13] text-sm font-semibold cursor-pointer">{t("Kembalikan tampilan bawaan")}</button>{/if}
 {/if}
 
 <style>

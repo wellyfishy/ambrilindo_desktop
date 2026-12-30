@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { onMount } from "svelte";
   import { invoke } from "$lib/api_client";
   import { subscribeBracketUpdates } from "$lib/liveSync";
@@ -26,7 +27,7 @@
     onOpenCategories?: () => void;
   }
 
-  let { eventId, eventName = "Event", hostAddress, onOpenBobModal, onOpenBagan, onOpenCategories }: Props = $props();
+  let { eventId, eventName = t("Event"), hostAddress, onOpenBobModal, onOpenBagan, onOpenCategories }: Props = $props();
 
   type Division = "prestasi" | "festival" | "bob";
 
@@ -152,7 +153,7 @@
   let completed = $derived(summaryData?.completed_bagans ?? 0);
   let divisions = $derived.by(() => {
     const there = new Set((summaryData?.bagans ?? []).map(getDivision));
-    return ([["prestasi", "Prestasi"], ["festival", "Festival"], ["bob", "BOB"]] as const).filter(([key]) => there.has(key));
+    return ([["prestasi", t("Prestasi")], ["festival", t("Festival")], ["bob", t("Best of the Best")]] as const).filter(([key]) => there.has(key));
   });
   let phase = $derived(errorMessage && !summaryData ? "failed" : !summaryData ? "loading" : total === 0 ? "empty" : filteredBagans.length === 0 ? "nothing" : "list");
   /** Another choice: the cards arrive anew. Not while typing. */
@@ -172,13 +173,13 @@
   <div class="no-print flex flex-col flex-1 min-h-0 gap-3 px-6 pt-5" aria-busy={phase === "loading"}>
     <div class="flex flex-wrap items-center justify-between gap-3 shrink-0">
       <Segmented
-        label="Tampilkan bagan"
+        label={t("Tampilkan bagan")}
         value={filterStatus}
         onpick={(v) => (filterStatus = v)}
         options={[
-          { value: "all" as const, label: "Semua bagan", count: total },
-          { value: "completed" as const, label: "Sudah ada juara", count: completed },
-          { value: "uncompleted" as const, label: "Belum selesai", count: Math.max(0, total - completed) },
+          { value: "all" as const, label: t("Semua bagan"), count: total },
+          { value: "completed" as const, label: t("Sudah ada juara"), count: completed },
+          { value: "uncompleted" as const, label: t("Belum selesai"), count: Math.max(0, total - completed) },
         ]}
       />
       <div class="flex items-center gap-2">
@@ -187,16 +188,16 @@
             type="button"
             onclick={onOpenBobModal}
             disabled={completed === 0}
-            title={completed === 0 ? "Tunggu sampai ada juara 1" : undefined}
+            title={completed === 0 ? t("Tunggu sampai ada juara 1") : undefined}
             class="h-10 px-4 rounded-xl border border-amber-500/50 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 text-sm font-bold flex items-center gap-2 whitespace-nowrap transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
           >
             <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M8 21h8M12 17v4M7 4h10v5a5 5 0 01-10 0V4zM17 5h3v2a3 3 0 01-3 3M7 5H4v2a3 3 0 003 3" /></svg>
-            Buat bagan BOB
+            {t("Buat bagan Best of the Best")}
           </button>
         {/if}
         <button type="button" onclick={() => printWithOrientation("portrait", "8mm")} disabled={phase !== "list"} class={SECONDARY}>
           <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4H7v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" /></svg>
-          {isFiltered && phase === "list" ? `Cetak ${filteredBagans.length} bagan ini` : "Cetak"}
+          {isFiltered && phase === "list" ? t("Cetak {n} bagan ini", { n: filteredBagans.length }) : t("Cetak")}
         </button>
       </div>
     </div>
@@ -212,40 +213,40 @@
             e.preventDefault();
             searchQuery = "";
           }}
-          placeholder="Cari atlet, kontingen atau bagan"
-          aria-label="Cari atlet, kontingen atau bagan"
+          placeholder={t("Cari atlet, kontingen, atau bagan")}
+          aria-label={t("Cari atlet, kontingen, atau bagan")}
           class="w-full h-11 bg-[#181a20] text-sm text-white pl-9 pr-10 rounded-xl border border-white/[0.1] focus:border-white outline-none transition-colors placeholder:text-zinc-400 select-text"
         />
         {#if searchQuery}
-          <button type="button" in:pop out:popOut onclick={() => (searchQuery = "")} aria-label="Hapus pencarian" class="absolute right-1.5 top-1.5 w-8 h-8 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] flex items-center justify-center transition-colors cursor-pointer">
+          <button type="button" in:pop out:popOut onclick={() => (searchQuery = "")} aria-label={t("Hapus pencarian")} class="absolute right-1.5 top-1.5 w-8 h-8 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] flex items-center justify-center transition-colors cursor-pointer">
             <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
           </button>
         {/if}
       </div>
-      <Segmented label="Jenis" value={filterType} onpick={(v) => (filterType = v)} options={[{ value: "all" as const, label: "Semua" }, { value: "kata" as const, label: "Kata" }, { value: "kumite" as const, label: "Kumite" }]} />
+      <Segmented label={t("Jenis")} value={filterType} onpick={(v) => (filterType = v)} options={[{ value: "all" as const, label: t("Semua") }, { value: "kata" as const, label: t("Kata") }, { value: "kumite" as const, label: t("Kumite") }]} />
       {#if divisions.length > 1}
-        <Segmented label="Divisi" value={filterDivision} onpick={(v) => (filterDivision = v)} options={[{ value: "all" as const, label: "Semua divisi" }, ...divisions.map(([value, label]) => ({ value, label }))]} />
+        <Segmented label={t("Kelompok")} value={filterDivision} onpick={(v) => (filterDivision = v)} options={[{ value: "all" as const, label: t("Semua kelompok") }, ...divisions.map(([value, label]) => ({ value, label }))]} />
       {/if}
       {#if dayGroups.length > 1}
-        <Segmented label="Hari" value={filterDay} onpick={(v) => (filterDay = v)} options={[{ value: "all", label: "Semua hari" }, ...dayGroups.map((g) => ({ value: g.key, label: dayName(g.label).split(",")[0], count: g.bagans.length }))]} />
+        <Segmented label={t("Hari")} value={filterDay} onpick={(v) => (filterDay = v)} options={[{ value: "all", label: t("Semua hari") }, ...dayGroups.map((g) => ({ value: g.key, label: dayName(g.label).split(",")[0], count: g.bagans.length }))]} />
       {/if}
       {#if isFiltered && phase === "list"}
-        <button type="button" in:pop out:popOut onclick={resetFilters} class="h-10 px-3 rounded-xl text-sm font-semibold text-zinc-300 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer whitespace-nowrap">Tampilkan semua</button>
+        <button type="button" in:pop out:popOut onclick={resetFilters} class="h-10 px-3 rounded-xl text-sm font-semibold text-zinc-300 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer whitespace-nowrap">{t("Tampilkan semua")}</button>
       {/if}
     </div>
 
     <div class="relative flex-1 min-h-0 -mx-6 flex flex-col">
       {#if phase === "failed"}
-        <PageNote failed title="Daftar juara gagal dibuka" text={errorMessage}>
-          <button type="button" onclick={retry} class={PRIMARY}>Coba lagi</button>
+        <PageNote failed title={t("Daftar juara belum bisa dibuka")} text={errorMessage}>
+          <button type="button" onclick={retry} class={PRIMARY}>{t("Coba lagi")}</button>
         </PageNote>
       {:else if phase === "empty"}
-        <PageNote title="Belum ada bagan" icon="M8 21h8M12 17v4M7 4h10v5a5 5 0 01-10 0V4zM17 5h3v2a3 3 0 01-3 3M7 5H4v2a3 3 0 003 3">
-          {#if onOpenCategories}<button type="button" onclick={onOpenCategories} class={PRIMARY}>Buka Nomor tanding</button>{/if}
+        <PageNote title={t("Belum ada bagan")} icon="M8 21h8M12 17v4M7 4h10v5a5 5 0 01-10 0V4zM17 5h3v2a3 3 0 01-3 3M7 5H4v2a3 3 0 003 3">
+          {#if onOpenCategories}<button type="button" onclick={onOpenCategories} class={PRIMARY}>{t("Buka Nomor tanding")}</button>{/if}
         </PageNote>
       {:else if phase === "nothing"}
-        <PageNote title={searchQuery.trim() ? `"${searchQuery.trim()}" tidak ditemukan` : "Tidak ada bagan di pilihan ini"} icon="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z">
-          <button type="button" onclick={resetFilters} class={PRIMARY}>Tampilkan semua</button>
+        <PageNote title={searchQuery.trim() ? t("\"{query}\" tidak ditemukan", { query: searchQuery.trim() }) : t("Tidak ada bagan di pilihan ini")} icon="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z">
+          <button type="button" onclick={resetFilters} class={PRIMARY}>{t("Tampilkan semua")}</button>
         </PageNote>
       {:else if phase === "list"}
         <div class="flex-1 min-h-0 overflow-y-auto px-6 pb-6 scrollbar-thin">
@@ -253,7 +254,7 @@
             {#if group.label && dayGroups.length > 1}
               <h2 class="sticky top-0 z-10 bg-[#14161b] pt-2 pb-2.5 text-lg font-black text-white tracking-tight flex items-baseline gap-3">
                 {dayName(group.label)}
-                <span class="text-sm font-normal tracking-normal text-zinc-400 tabular-nums">{group.bagans.length} bagan</span>
+                <span class="text-sm font-normal tracking-normal text-zinc-400 tabular-nums">{t("{n} bagan", { n: group.bagans.length })}</span>
               </h2>
             {/if}
             <div use:dealChildren={view} class="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-3 items-start pb-3">
@@ -263,13 +264,13 @@
                   <button
                     type="button"
                     onclick={() => onOpenBagan(bagan.id, bagan.nama_bagan)}
-                    title="Buka bagan"
+                    title={t("Buka bagan")}
                     class="group/head w-full min-h-9 px-1.5 rounded-lg flex items-center gap-2.5 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
                   >
                     <span class="text-sm font-semibold text-zinc-400 tabular-nums shrink-0">{bagan.kode}</span>
                     <span class="flex-1 min-w-0 text-sm font-bold text-white leading-snug break-words">{bagan.nama_bagan}</span>
-                    {#if bagan.winners.length === 0}<span class="text-[13px] text-zinc-400 shrink-0">Belum ada juara</span>{/if}
-                    {#if div === "bob"}<span class="px-2 py-0.5 rounded-md bg-purple-500/20 text-purple-200 text-xs font-bold shrink-0">BOB</span>{/if}
+                    {#if bagan.winners.length === 0}<span class="text-[13px] text-zinc-400 shrink-0">{t("Belum ada juara")}</span>{/if}
+                    {#if div === "bob"}<span class="px-2 py-0.5 rounded-md bg-purple-500/20 text-purple-200 text-xs font-bold shrink-0">{t("Best of the Best")}</span>{/if}
                     <svg class="w-4 h-4 text-zinc-400 group-hover/head:text-white group-hover/head:translate-x-0.5 transition shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" /></svg>
                   </button>
 
@@ -282,7 +283,7 @@
                         <span class="flex-1 min-w-0 select-text">
                           <span class="block break-words leading-snug text-white {first ? 'text-base font-black' : 'text-sm font-semibold'}">{winner.nama_atlet}</span>
                           {#if winner.members?.length}<span class="block text-[13px] text-zinc-300 leading-snug">{winner.members.join(", ")}</span>{/if}
-                          {#if winner.is_uncounted}<span class="block text-[13px] text-amber-300">Tanpa lawan</span>{/if}
+                          {#if winner.is_uncounted}<span class="block text-[13px] text-amber-300">{t("Tanpa lawan")}</span>{/if}
                         </span>
                         <span class="max-w-[42%] shrink-0 text-right text-[13px] leading-snug select-text">
                           <span class="block text-zinc-200 break-words">{winner.perguruan_nama || winner.utusan_nama || "–"}</span>
@@ -299,7 +300,7 @@
       {/if}
       {#if phase === "loading"}
         <div out:bonesOut class="bones absolute inset-0 z-10 bg-[#14161b] px-6" role="status">
-          <span class="sr-only">Membuka daftar juara</span>
+          <span class="sr-only">{t("Membuka daftar juara")}</span>
           <div class="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-3" aria-hidden="true">
             {#each { length: 9 } as _, i (i)}
               <div class="bg-[#181a20] border border-white/[0.08] rounded-2xl p-3">
@@ -324,7 +325,7 @@
     <DaftarJuaraPrintSheet
       bagans={filteredBagans}
       eventName={summaryData?.event_name || eventName}
-      pageLabel="Daftar Juara Seluruh Nomor Tanding"
+      pageLabel={t("Daftar juara semua nomor tanding")}
       {logoMap}
       {baganDays}
     />

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   /**
    * Signature under a results recap (klasemen kontingen / perguruan, daftar juara): place and
    * date, the role (e.g. Technical Delegate), the scanned signature and the name, right-aligned.
@@ -17,7 +18,7 @@
     <div class="font-semibold">{signature.jabatan}</div>
     <div class="h-[26mm] flex items-center justify-center">
       {#if signature.image}
-        <img src={signature.image} alt="Tanda tangan {signature.nama}" class="max-h-[26mm] max-w-[60mm] object-contain mix-blend-multiply" />
+        <img src={signature.image} alt={t("Tanda tangan {name}", { name: signature.nama })} class="max-h-[26mm] max-w-[60mm] object-contain mix-blend-multiply" />
       {/if}
     </div>
     <div class="font-bold underline underline-offset-2">{signature.nama}</div>

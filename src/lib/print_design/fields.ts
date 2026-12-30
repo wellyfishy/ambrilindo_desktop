@@ -1,4 +1,5 @@
 /** Text and pictures that come from the tournament: {nama_event}, field:logo_event. */
+import { t } from "$lib/i18n.svelte";
 import { AMBRILINDO_LOGO_DATA_URL, FORKI_LOGO_DATA_URL } from "$lib/assets_base64";
 
 /** What the fields say on this sheet. */
@@ -32,23 +33,23 @@ export function imageUrl(src: string, fields: SheetFields, stored: Record<string
 
 /** Fields one can put on a sheet, with the names people know. */
 export const TEXT_FIELDS: { name: string; label: string; group: "event" | "hasil" | "halaman" }[] = [
-  { name: "nama_event", label: "Nama event", group: "event" },
-  { name: "tanggal", label: "Tanggal", group: "event" },
-  { name: "gedung", label: "Nama gedung", group: "event" },
-  { name: "alamat", label: "Alamat", group: "event" },
-  { name: "penyelenggara", label: "Penyelenggara", group: "event" },
-  { name: "kontak", label: "Kontak", group: "event" },
-  { name: "juara_umum_1", label: "Juara umum 1", group: "hasil" },
-  { name: "juara_umum_2", label: "Juara umum 2", group: "hasil" },
-  { name: "juara_umum_3", label: "Juara umum 3", group: "hasil" },
-  { name: "medali_juara_1", label: "Medali juara umum 1", group: "hasil" },
-  { name: "medali_juara_2", label: "Medali juara umum 2", group: "hasil" },
-  { name: "medali_juara_3", label: "Medali juara umum 3", group: "hasil" },
-  { name: "jumlah_kontingen", label: "Jumlah kontingen", group: "hasil" },
-  { name: "jumlah_kelas", label: "Jumlah nomor tanding", group: "hasil" },
-  { name: "jumlah_medali", label: "Jumlah medali", group: "hasil" },
-  { name: "halaman", label: "Nomor halaman", group: "halaman" },
-  { name: "jumlah_halaman", label: "Jumlah halaman", group: "halaman" },
+  { name: "nama_event", get label() { return t("Nama event"); }, group: "event" },
+  { name: "tanggal", get label() { return t("Tanggal"); }, group: "event" },
+  { name: "gedung", get label() { return t("Nama gedung"); }, group: "event" },
+  { name: "alamat", get label() { return t("Alamat"); }, group: "event" },
+  { name: "penyelenggara", get label() { return t("Penyelenggara"); }, group: "event" },
+  { name: "kontak", get label() { return t("Kontak"); }, group: "event" },
+  { name: "juara_umum_1", get label() { return t("Juara umum 1"); }, group: "hasil" },
+  { name: "juara_umum_2", get label() { return t("Juara umum 2"); }, group: "hasil" },
+  { name: "juara_umum_3", get label() { return t("Juara umum 3"); }, group: "hasil" },
+  { name: "medali_juara_1", get label() { return t("Medali juara umum 1"); }, group: "hasil" },
+  { name: "medali_juara_2", get label() { return t("Medali juara umum 2"); }, group: "hasil" },
+  { name: "medali_juara_3", get label() { return t("Medali juara umum 3"); }, group: "hasil" },
+  { name: "jumlah_kontingen", get label() { return t("Jumlah kontingen"); }, group: "hasil" },
+  { name: "jumlah_kelas", get label() { return t("Jumlah nomor tanding"); }, group: "hasil" },
+  { name: "jumlah_medali", get label() { return t("Jumlah medali"); }, group: "hasil" },
+  { name: "halaman", get label() { return t("Nomor halaman"); }, group: "halaman" },
+  { name: "jumlah_halaman", get label() { return t("Jumlah halaman"); }, group: "halaman" },
 ];
 
 /**
@@ -56,15 +57,15 @@ export const TEXT_FIELDS: { name: string; label: string; group: "event" | "hasil
  * name between brackets: "Kelas: [Nama bagan]".
  */
 export const SHEET_FIELDS: Record<string, string> = {
-  judul_bagan: "Nama bagan",
-  event_bagan: "Event, gedung, tanggal",
-  judul_hari: "Hari",
-  jam_mulai: "Jam mulai",
-  judul_pembatas: "Hari dan tatami",
-  tanggal_pembatas: "Tanggal hari itu",
-  urutan_lembar: "Lembar ke",
-  halaman: "Nomor halaman",
-  jumlah_halaman: "Jumlah halaman",
+  get judul_bagan() { return t("Nama bagan"); },
+  get event_bagan() { return t("Event, gedung, tanggal"); },
+  get judul_hari() { return t("Hari"); },
+  get jam_mulai() { return t("Jam mulai"); },
+  get judul_pembatas() { return t("Hari dan tatami"); },
+  get tanggal_pembatas() { return t("Tanggal hari itu"); },
+  get urutan_lembar() { return t("Lembar ke"); },
+  get halaman() { return t("Nomor halaman"); },
+  get jumlah_halaman() { return t("Jumlah halaman"); },
 };
 
 /** Text as it is typed: event data filled in, what differs per sheet as [name]. */
@@ -76,10 +77,10 @@ export function fromTyping(text: string): string {
 }
 
 export const IMAGE_FIELDS: { name: string; label: string }[] = [
-  { name: "logo_event", label: "Logo event" },
-  { name: "logo_juara_1", label: "Logo juara umum 1" },
-  { name: "logo_juara_2", label: "Logo juara umum 2" },
-  { name: "logo_juara_3", label: "Logo juara umum 3" },
+  { name: "logo_event", get label() { return t("Logo event"); } },
+  { name: "logo_juara_1", get label() { return t("Logo juara umum 1"); } },
+  { name: "logo_juara_2", get label() { return t("Logo juara umum 2"); } },
+  { name: "logo_juara_3", get label() { return t("Logo juara umum 3"); } },
 ];
 
 /** Marks a part of a sheet that draws itself, so that it can be taken over by the editor. */

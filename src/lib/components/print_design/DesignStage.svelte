@@ -3,6 +3,7 @@
   Lies over the sheets, only draws lines and handles, and is never printed.
 -->
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { tick, untrack } from "svelte";
   import Icon, { type IconName } from "$lib/components/print_design/Icon.svelte";
   import { isCalm, pop } from "$lib/motion";
@@ -671,17 +672,17 @@
     const list = store.chosen, has = list.length > 0, plain = list.some((e) => e.type !== "data");
     const lock = has && list.every((e) => e.locked);
     const rows: (Row | null)[] = [
-      { icon: "copy", label: "Salin", keys: "Ctrl C", off: !plain, run: () => void navigator.clipboard?.writeText(cmd.copy(store)).catch(() => {}) },
-      { icon: "paste", label: "Tempel", keys: "Ctrl V", off: !cmd.hasClip(), run: () => cmd.paste(store) },
-      { icon: "plus", label: "Gandakan", keys: "Ctrl D", off: !plain, run: () => cmd.duplicate(store) },
+      { icon: "copy", label: t("Salin"), keys: "Ctrl C", off: !plain, run: () => void navigator.clipboard?.writeText(cmd.copy(store)).catch(() => {}) },
+      { icon: "paste", label: t("Tempel"), keys: "Ctrl V", off: !cmd.hasClip(), run: () => cmd.paste(store) },
+      { icon: "plus", label: t("Gandakan"), keys: "Ctrl D", off: !plain, run: () => cmd.duplicate(store) },
       null,
-      { icon: "toFront", label: "Paling depan", off: !has, run: () => cmd.order(store, "front") },
-      { icon: "toBack", label: "Paling belakang", off: !has, run: () => cmd.order(store, "back") },
-      ...(list.length > 1 ? [{ icon: "group" as const, label: cmd.isGroup(store) ? "Lepas grup" : "Jadikan grup", keys: "Ctrl G", run: () => cmd.group(store) }] : []),
-      ...(one?.type === "image" && !one.locked ? [{ icon: "background" as const, label: "Jadikan latar", run: () => cmd.asBackground(store, one!.id) }] : []),
-      { icon: lock ? "unlock" : "lock", label: lock ? "Buka kunci" : "Kunci", off: !has, run: () => cmd.toggleLock(store) },
+      { icon: "toFront", label: t("Paling depan"), off: !has, run: () => cmd.order(store, "front") },
+      { icon: "toBack", label: t("Paling belakang"), off: !has, run: () => cmd.order(store, "back") },
+      ...(list.length > 1 ? [{ icon: "group" as const, label: cmd.isGroup(store) ? t("Lepas grup") : t("Jadikan grup"), keys: "Ctrl G", run: () => cmd.group(store) }] : []),
+      ...(one?.type === "image" && !one.locked ? [{ icon: "background" as const, label: t("Jadikan latar"), run: () => cmd.asBackground(store, one!.id) }] : []),
+      { icon: lock ? "unlock" : "lock", label: lock ? t("Buka kunci") : t("Kunci"), off: !has, run: () => cmd.toggleLock(store) },
       null,
-      { icon: "trash", label: "Hapus", keys: "Del", off: !list.some((e) => !e.locked && e.type !== "data"), danger: true, run: () => store.removeChosen() },
+      { icon: "trash", label: t("Hapus", { ctx: "buang" }), keys: "Del", off: !list.some((e) => !e.locked && e.type !== "data"), danger: true, run: () => store.removeChosen() },
     ];
     return rows;
   });
@@ -697,7 +698,7 @@
   <div class="no-print hands" data-hands-layer style="left: {origin.x}px; top: {origin.y}px; width: {page.w * mm}px; height: {page.h * mm}px;">
     <div class="edge" class:drop={dropping}></div>
     {#if nearEdge}
-      <div class="safe" class:calm={isCalm()} style="inset: {SAFE * mm}px;"><span style="{(whole?.y ?? 0) > page.h / 2 ? 'top: 6px' : 'bottom: 6px'};">Di luar garis bisa terpotong printer</span></div>
+      <div class="safe" class:calm={isCalm()} style="inset: {SAFE * mm}px;"><span style="{(whole?.y ?? 0) > page.h / 2 ? 'top: 6px' : 'bottom: 6px'};">{t("Di luar garis bisa terpotong printer")}</span></div>
     {/if}
 
     {#if cropping?.crop}
@@ -722,7 +723,7 @@
         <div style="position: absolute; left: {e.x}mm; top: {e.y}mm; width: {e.w}mm;{e.rot ? ` transform: rotate(${e.rot}deg);` : ''}">
           <div style="{textStyle(e)} font-size: {typingSize}pt; box-sizing: border-box; text-shadow: {e.shadow ?? 'none'};">
             <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <div bind:this={field} class="typing" class:hug={e.fill && e.hug} contenteditable="plaintext-only" spellcheck="false" role="textbox" tabindex="0" aria-label="Isi teks" onkeydown={ontypingkey} oninput={() => typed++} onfocusout={onfocusout} style="{e.fill && e.hug ? hugStyle(e) : ''} outline: {2 / scale}px solid #8b5cf6; outline-offset: {3 / scale}px;"></div>
+            <div bind:this={field} class="typing" class:hug={e.fill && e.hug} contenteditable="plaintext-only" spellcheck="false" role="textbox" tabindex="0" aria-label={t("Isi teks")} onkeydown={ontypingkey} oninput={() => typed++} onfocusout={onfocusout} style="{e.fill && e.hug ? hugStyle(e) : ''} outline: {2 / scale}px solid #8b5cf6; outline-offset: {3 / scale}px;"></div>
           </div>
         </div>
       </div>
@@ -744,26 +745,26 @@
             {/each}
           {/if}
           {#if one && !locked && one.type !== "data" && (act === "" || act === "turn")}
-            <button type="button" class="turn" data-hands data-still tabindex="-1" aria-label="Putar" title="Putar" onpointerdown={startTurn}><Icon name="turn" size={14} /></button>
+            <button type="button" class="turn" data-hands data-still tabindex="-1" aria-label={t("Putar")} title={t("Putar")} onpointerdown={startTurn}><Icon name="turn" size={14} /></button>
           {/if}
         </div>
       {/if}
       {#if whole && act === ""}
-        <div data-hands class="mini" class:calm={isCalm()} style="left: {barAt.x}px; top: {barAt.y}px;" role="toolbar" aria-label="Benda yang dipilih">
+        <div data-hands class="mini" class:calm={isCalm()} style="left: {barAt.x}px; top: {barAt.y}px;" role="toolbar" aria-label={t("Benda yang dipilih")}>
           {#if locked}
-            <button type="button" onclick={() => cmd.toggleLock(store)} class="wide"><Icon name="unlock" />Buka kunci</button>
+            <button type="button" onclick={() => cmd.toggleLock(store)} class="wide"><Icon name="unlock" />{t("Buka kunci")}</button>
           {:else}
             {#if boxes.length > 1}
-              <button type="button" onclick={() => cmd.group(store)} class="wide"><Icon name="group" />{cmd.isGroup(store) ? "Lepas" : "Grup"}</button>
+              <button type="button" onclick={() => cmd.group(store)} class="wide"><Icon name="group" />{cmd.isGroup(store) ? t("Lepas", { ctx: "objek" }) : t("Grup", { ctx: "benda" })}</button>
             {:else if one?.type === "data"}
-              <button type="button" onclick={() => onblock?.()} class="wide"><Icon name="table" />Atur isi</button>
+              <button type="button" onclick={() => onblock?.()} class="wide"><Icon name="table" />{t("Atur isi")}</button>
             {/if}
             {#if boxes.some((e) => e.type !== "data")}
-              <button type="button" onclick={() => cmd.duplicate(store)} aria-label="Gandakan" title="Gandakan (Ctrl D)"><Icon name="copy" /></button>
+              <button type="button" onclick={() => cmd.duplicate(store)} aria-label={t("Gandakan")} title={t("Gandakan (Ctrl D)")}><Icon name="copy" /></button>
             {/if}
-            <button type="button" onclick={() => cmd.toggleLock(store)} aria-label="Kunci" title="Kunci"><Icon name="lock" /></button>
+            <button type="button" onclick={() => cmd.toggleLock(store)} aria-label={t("Kunci")} title={t("Kunci")}><Icon name="lock" /></button>
             {#if boxes.some((e) => e.type !== "data")}
-              <button type="button" onclick={() => store.removeChosen()} aria-label="Hapus" title="Hapus (Del)" class="danger"><Icon name="trash" /></button>
+              <button type="button" onclick={() => store.removeChosen()} aria-label={t("Hapus", { ctx: "buang" })} title={t("Hapus (Del)")} class="danger"><Icon name="trash" /></button>
             {/if}
           {/if}
         </div>
@@ -783,7 +784,7 @@
 {/if}
 
 {#if menu}
-  <button type="button" class="no-print fixed inset-0 z-40 cursor-default" data-hands data-still tabindex="-1" aria-label="Tutup menu" onclick={() => (menu = null)} oncontextmenu={(e) => (e.preventDefault(), (menu = null))}></button>
+  <button type="button" class="no-print fixed inset-0 z-40 cursor-default" data-hands data-still tabindex="-1" aria-label={t("Tutup menu")} onclick={() => (menu = null)} oncontextmenu={(e) => (e.preventDefault(), (menu = null))}></button>
   <div data-hands role="menu" tabindex="-1" in:pop class="no-print fixed z-50 w-56 p-1.5 rounded-2xl bg-[#1b1e25] border border-white/[0.14] shadow-2xl" style="left: {menu.x}px; top: {menu.y}px; transform-origin: top left;">
     {#each MENU as row}
       {#if !row}

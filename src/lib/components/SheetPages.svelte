@@ -6,6 +6,7 @@
   only the parts are drawn, for a box of that size.
 -->
 <script lang="ts" generics="P extends Omit<SheetPart, 'height'> & { key: string }">
+  import { t } from "$lib/i18n.svelte";
   import { tick, type Snippet } from "svelte";
   import { piece } from "$lib/print_design/fields";
   import { fillSheets, partHeights, PORTRAIT_ROOM_PX, type SheetPart } from "$lib/sheet_pages";
@@ -77,7 +78,7 @@
       {:else}
         <div class="a4-content font-sans text-slate-900 bg-white" class:more={i < sheets.length - 1}>
           <div data-part="head">{@render head()}</div>
-          <div class="a4-body" {...piece("isi", "Tabel")} data-block>{@render body(sheet)}</div>
+          <div class="a4-body" {...piece("isi", t("Tabel"))} data-block>{@render body(sheet)}</div>
           <div data-part="foot">{@render foot(i, sheets.length)}</div>
         </div>
       {/if}

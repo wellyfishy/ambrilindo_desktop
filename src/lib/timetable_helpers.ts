@@ -1,4 +1,5 @@
 import { t } from "$lib/i18n.svelte";
+import { translateMonth } from "$lib/cover_settings";
 import { findTimeClashes, formatMinutesToTime, rowConflicts } from "$lib/auto_schedule";
 import type {
   EnrichedTimetableCell,
@@ -50,7 +51,7 @@ export function sessionNumberAt(rows: Pick<EnrichedTimetableRow, "row_type">[], 
 /** Returns true only when a category is placed AND has no missing split parts left. */
 /** The database names days "Day 1, 5 Jan 2026"; on screen and on paper it is "Hari 1, …". */
 export function dayName(label: string): string {
-  return label.replace(/^(?:Day|Hari)\s+(\d+)/, (_, n) => t("Hari {n}", { n }));
+  return translateMonth(label.replace(/^(?:Day|Hari)\s+(\d+)/, (_, n) => t("Hari {n}", { n })));
 }
 
 /** A break of the schedule on screen and on paper. In the database it is always ISHOMA or JEDA …, which the time model reads. */

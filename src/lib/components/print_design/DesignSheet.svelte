@@ -3,6 +3,7 @@
   element lies at its own place. Preview, print, PDF and the small pictures all use this.
 -->
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import type { Snippet } from "svelte";
   import DesignShape from "$lib/components/print_design/DesignShape.svelte";
   import { fitText } from "$lib/print_design/fit";
@@ -60,7 +61,7 @@
             </div>
           </div>
         {:else if editing}
-          <div class="el missing no-print" data-piece={e.id} data-lock={e.locked || undefined} style={place(e)}><span>{e.name ?? "Gambar"}</span></div>
+          <div class="el missing no-print" data-piece={e.id} data-lock={e.locked || undefined} style={place(e)}><span>{e.name ?? t("Gambar")}</span></div>
         {/if}
       {:else if e.type === "shape"}
         <div class="el" data-piece={e.id} data-lock={e.locked || undefined} style={place(e)}><DesignShape shape={e} /></div>

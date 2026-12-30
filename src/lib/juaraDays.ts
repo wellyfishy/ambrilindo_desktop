@@ -1,3 +1,4 @@
+import { t } from "$lib/i18n.svelte";
 import type { BaganDaysResult, SummaryBaganItem } from "$lib/types";
 
 export interface JuaraDayGroup {
@@ -33,6 +34,6 @@ export function groupJuaraByDay(bagans: SummaryBaganItem[], baganDays: BaganDays
   }
 
   const out = [...groups.values()].filter((g) => g.bagans.length > 0);
-  if (unscheduled.length > 0) out.push({ key: "none", label: "Belum terjadwal", bagans: unscheduled });
+  if (unscheduled.length > 0) out.push({ key: "none", label: t("Belum terjadwal"), bagans: unscheduled });
   return out;
 }

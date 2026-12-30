@@ -1,21 +1,22 @@
 /** Outlines of the shapes, drawn in a box of w × h mm. */
+import { t } from "$lib/i18n.svelte";
 import type { ShapeKind } from "./types";
 
 export const SHAPES: { kind: ShapeKind; name: string }[] = [
-  { kind: "rect", name: "Kotak" },
-  { kind: "ellipse", name: "Lingkaran" },
-  { kind: "triangle", name: "Segitiga" },
-  { kind: "slant", name: "Kotak miring" },
-  { kind: "hexagon", name: "Segi enam" },
-  { kind: "star", name: "Bintang" },
-  { kind: "ring", name: "Cincin" },
-  { kind: "arrow", name: "Panah" },
-  { kind: "chevron", name: "Tanda panah" },
-  { kind: "belt", name: "Sabuk karate" },
-  { kind: "wave", name: "Gelombang" },
-  { kind: "corner", name: "Sudut" },
-  { kind: "burst", name: "Sinar" },
-  { kind: "brush", name: "Sapuan kuas" },
+  { kind: "rect", get name() { return t("Kotak", { ctx: "bentuk" }); } },
+  { kind: "ellipse", get name() { return t("Lingkaran"); } },
+  { kind: "triangle", get name() { return t("Segitiga"); } },
+  { kind: "slant", get name() { return t("Kotak miring"); } },
+  { kind: "hexagon", get name() { return t("Segi enam"); } },
+  { kind: "star", get name() { return t("Bintang"); } },
+  { kind: "ring", get name() { return t("Cincin"); } },
+  { kind: "arrow", get name() { return t("Panah"); } },
+  { kind: "chevron", get name() { return t("Tanda panah"); } },
+  { kind: "belt", get name() { return t("Sabuk karate"); } },
+  { kind: "wave", get name() { return t("Gelombang"); } },
+  { kind: "corner", get name() { return t("Sudut"); } },
+  { kind: "burst", get name() { return t("Sinar"); } },
+  { kind: "brush", get name() { return t("Sapuan kuas"); } },
 ];
 
 const at = (points: [number, number][], w: number, h: number) => `M${points.map(([x, y]) => `${(x * w).toFixed(3)} ${(y * h).toFixed(3)}`).join("L")}Z`;

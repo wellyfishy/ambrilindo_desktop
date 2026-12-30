@@ -1,4 +1,5 @@
 /** What the keyboard, the bars and the menu can do with the chosen elements. */
+import { t } from "$lib/i18n.svelte";
 import { around, bounds, alignBy, spread, type Align } from "./geometry";
 import type { DesignStore } from "./store.svelte";
 import { newId, type DesignElement, type ImageElement } from "./types";
@@ -111,7 +112,7 @@ export function asBackground(store: DesignStore, id: string) {
   const e = store.here.find((x) => x.id === id);
   if (!page || e?.type !== "image") return;
   const rest = store.here.filter((x) => x.id !== id && !isBackground(x, page));
-  const back: ImageElement = { ...e, x: 0, y: 0, w: page.w, h: page.h, rot: undefined, crop: undefined, fit: "cover", pad: undefined, radius: undefined, shadow: undefined, fill: undefined, group: undefined, locked: true, name: "Gambar latar" };
+  const back: ImageElement = { ...e, x: 0, y: 0, w: page.w, h: page.h, rot: undefined, crop: undefined, fit: "cover", pad: undefined, radius: undefined, shadow: undefined, fill: undefined, group: undefined, locked: true, name: t("Gambar latar") };
   store.setElements([back, ...rest]);
 }
 export const isBackground = (e: DesignElement, page: { w: number; h: number }) => {

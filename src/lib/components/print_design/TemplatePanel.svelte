@@ -1,5 +1,6 @@
 <!-- Designs for the whole document, shown with the data of this event. -->
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import DeleteDialog from "$lib/components/DeleteDialog.svelte";
   import Dialog, { FIELD, LABEL } from "$lib/components/Dialog.svelte";
   import DesignPreview from "$lib/components/print_design/DesignPreview.svelte";
@@ -30,7 +31,7 @@
   function apply(design: PrintDesign, name: string, wholly = false) {
     useDesign(store, design, wholly);
     onused();
-    ontoast?.(`Desain "${name}" dipakai`);
+    ontoast?.(t("Desain \"{name}\" dipakai", { name }));
   }
 
   // Own templates
@@ -60,10 +61,10 @@
     error = "";
     try {
       // The pictures get their files first
-      if (!(await store.flush())) throw new Error("Desain ini belum tersimpan. Coba lagi.");
+      if (!(await store.flush())) throw new Error(t("Desain ini belum tersimpan. Coba lagi."));
       await invoke("save_print_template", { doc: store.doc, name, design: store.design });
       naming = false;
-      ontoast?.("Templat disimpan");
+      ontoast?.(t("Templat disimpan"));
       await load();
     } catch (err) {
       error = err instanceof Error ? err.message : reason(err);
@@ -103,18 +104,18 @@
         }
       }
       const text = JSON.stringify({ ambrilindo: "desain-cetak", doc: store.doc, design: store.design, pictures });
-      const suggestedFilename = `Desain_${(fields.text.nama_event || "cetak").replace(/[^a-z0-9]+/gi, "_")}.json`;
+      const suggestedFilename = t("Desain_{name}.json", { name: (fields.text.nama_event || "cetak").replace(/[^a-z0-9]+/gi, "_") });
       if ("__TAURI_INTERNALS__" in window) {
         const path = await invoke<string | null>("save_design_file", { suggestedFilename, text });
-        if (path) ontoast?.(`Desain tersimpan: ${path}`);
+        if (path) ontoast?.(t("Desain tersimpan: {path}", { path }));
         return;
       }
       const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(new Blob([text], { type: "application/json" })), download: suggestedFilename });
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-      ontoast?.("Desain disimpan ke folder Unduhan");
+      ontoast?.(t("Desain disimpan ke folder Unduhan"));
     } catch {
-      ontoast?.("File desain gagal dibuat. Coba lagi.");
+      ontoast?.(t("File desain belum bisa dibuat. Coba lagi."));
     }
   }
   async function fromFile(e: Event) {
@@ -125,64 +126,64 @@
     try {
       const got = JSON.parse(await file.text());
       const design = got?.ambrilindo === "desain-cetak" ? readDesign(got.design, store.doc) : null;
-      if (!design) throw new Error("Ini bukan file desain cetak.");
-      if (got.doc !== store.doc) throw new Error(got.doc === "hasil" ? "File ini untuk Buku hasil." : "File ini untuk Roster Bagan.");
+      if (!design) throw new Error(t("Ini bukan file desain cetak."));
+      if (got.doc !== store.doc) throw new Error(got.doc === "hasil" ? t("File ini untuk Buku hasil.") : t("File ini untuk Roster bagan."));
       const place = new Map<string, string>();
       for (const [path, url] of Object.entries((got.pictures ?? {}) as Record<string, string>)) place.set(path, await store.storePicture(url));
       const pages: DesignPage[] = design.pages.map((p) => ({ ...p, elements: p.elements?.map((x) => (x.type === "image" && place.has(x.src) ? { ...x, src: place.get(x.src)! } : x)) ?? null }));
       apply({ version: 1, pages }, file.name.replace(/\.json$/i, ""), true);
     } catch (err) {
-      ontoast?.(err instanceof SyntaxError ? "Ini bukan file desain cetak." : err instanceof Error ? err.message : reason(err));
+      ontoast?.(err instanceof SyntaxError ? t("Ini bukan file desain cetak.") : err instanceof Error ? err.message : reason(err));
     }
   }
 </script>
 
-<div class="flex flex-wrap gap-2" role="group" aria-label="Warna templat">
+<div class="flex flex-wrap gap-2" role="group" aria-label={t("Warna templat")}>
   {#each colors as c (c)}
-    <button type="button" onclick={() => (picked = c)} aria-label="Warna {c}" aria-pressed={main === c} class="swatch" style="background: {c}; color: {inkOn(c)};">{#if main === c}<Icon name="check" size={16} />{/if}</button>
+    <button type="button" onclick={() => (picked = c)} aria-label={t("Warna {color}", { color: c })} aria-pressed={main === c} class="swatch" style="background: {c}; color: {inkOn(c)};">{#if main === c}<Icon name="check" size={16} />{/if}</button>
   {/each}
 </div>
 
 <div class="mt-4 space-y-3">
-  <button type="button" onclick={onreset} class="card" aria-label="Pakai templat Bawaan">
+  <button type="button" onclick={onreset} class="card" aria-label={t("Pakai templat bawaan")}>
     {#if isPlain}<SheetThumb sheet="cover:0" w={297} h={167.0625} box={[224, 126]} key={store.design} />{:else}<img src="/img/cover/cover_clean_template.png" alt="" class="w-[224px] h-[126px] object-cover rounded-[3px]" />{/if}
-    <span class="name">Bawaan{#if isPlain}<span class="text-violet-300"><Icon name="check" size={16} /></span>{/if}</span>
+    <span class="name">{t("Bawaan")}{#if isPlain}<span class="text-violet-300"><Icon name="check" size={16} /></span>{/if}</span>
   </button>
-  {#each designs as { t, design } (t.id)}
-    <button type="button" onclick={() => apply(design, t.name)} class="card" aria-label="Pakai templat {t.name}">
+  {#each designs as { t: it, design } (it.id)}
+    <button type="button" onclick={() => apply(design, it.name)} class="card" aria-label={t("Pakai templat {name}", { name: it.name })}>
       <DesignPreview page={design.pages[0]} {fields} width={224} />
       <span class="mt-1.5 flex gap-1.5 items-end">{#each small(design) as p (p.id)}<DesignPreview page={p} {fields} width={p.w < p.h ? 48 : 81} />{/each}</span>
-      <span class="name">{t.name}{#if look(design) === nowLook}<span class="text-violet-300"><Icon name="check" size={16} /></span>{/if}</span>
+      <span class="name">{it.name}{#if look(design) === nowLook}<span class="text-violet-300"><Icon name="check" size={16} /></span>{/if}</span>
     </button>
   {/each}
 </div>
 
-<h3 class="panel-title">Templat kamu</h3>
-{#if failed}<button type="button" onclick={load} class="chip w-full">Gagal dibuka. Coba lagi</button>{/if}
+<h3 class="panel-title">{t("Templat kamu")}</h3>
+{#if failed}<button type="button" onclick={load} class="chip w-full">{t("Belum bisa dibuka. Coba lagi")}</button>{/if}
 <div class="space-y-3">
-  {#each own ?? [] as t (t.id)}
-    {@const first = t.design.pages.find((p) => p.elements)}
+  {#each own ?? [] as it (it.id)}
+    {@const first = it.design.pages.find((p) => p.elements)}
     <div class="relative group">
-      <button type="button" onclick={() => apply(t.design, t.name, true)} class="card" aria-label="Pakai templat {t.name}">
+      <button type="button" onclick={() => apply(it.design, it.name, true)} class="card" aria-label={t("Pakai templat {name}", { name: it.name })}>
         {#if first}<DesignPreview page={first} {fields} stored={store.pictures} width={first.w < first.h ? 110 : 224} />{:else}<img src="/img/cover/cover_clean_template.png" alt="" class="w-[224px] h-[126px] object-cover rounded-[3px]" />{/if}
-        <span class="name pr-9">{t.name}</span>
+        <span class="name pr-9">{it.name}</span>
       </button>
-      <button type="button" onclick={() => (deleting = t)} aria-label="Hapus templat {t.name}" title="Hapus" class="absolute right-1.5 bottom-1.5 w-9 h-9 rounded-lg text-rose-300 hover:bg-rose-500/20 flex items-center justify-center cursor-pointer"><Icon name="trash" /></button>
+      <button type="button" onclick={() => (deleting = it)} aria-label={t("Hapus templat {name}", { name: it.name })} title={t("Hapus", { ctx: "buang" })} class="absolute right-1.5 bottom-1.5 w-9 h-9 rounded-lg text-rose-300 hover:bg-rose-500/20 flex items-center justify-center cursor-pointer"><Icon name="trash" /></button>
     </div>
   {/each}
-  <button type="button" onclick={() => ((name = ""), (error = ""), (naming = true))} class="row-btn"><Icon name="plus" />Simpan desain ini</button>
-  <button type="button" onclick={toFile} class="row-btn"><Icon name="save" />Simpan sebagai file</button>
-  <button type="button" onclick={() => input?.click()} class="row-btn"><Icon name="open" />Buka file desain</button>
-  <input bind:this={input} type="file" accept=".json,application/json" class="sr-only" tabindex="-1" aria-label="Buka file desain" onchange={fromFile} />
+  <button type="button" onclick={() => ((name = ""), (error = ""), (naming = true))} class="row-btn"><Icon name="plus" />{t("Simpan desain ini")}</button>
+  <button type="button" onclick={toFile} class="row-btn"><Icon name="save" />{t("Simpan sebagai file")}</button>
+  <button type="button" onclick={() => input?.click()} class="row-btn"><Icon name="open" />{t("Buka file desain")}</button>
+  <input bind:this={input} type="file" accept=".json,application/json" class="sr-only" tabindex="-1" aria-label={t("Buka file desain")} onchange={fromFile} />
 </div>
 
 {#if naming}
-  <Dialog title="Simpan desain ini" submit="Simpan" {busy} {error} disabled={!name.trim()} onclose={() => (naming = false)} onsubmit={save}>
-    <label class="block"><span class={LABEL}>Nama templat</span><input data-first type="text" bind:value={name} maxlength="60" placeholder="Contoh: Kejurda" class={FIELD} /></label>
+  <Dialog title={t("Simpan desain ini")} submit={t("Simpan")} {busy} {error} disabled={!name.trim()} onclose={() => (naming = false)} onsubmit={save}>
+    <label class="block"><span class={LABEL}>{t("Nama templat")}</span><input data-first type="text" bind:value={name} maxlength="60" placeholder={t("Contoh: Kejurda")} class={FIELD} /></label>
   </Dialog>
 {/if}
 {#if deleting}
-  <DeleteDialog name="templat {deleting.name}" kept={["Dokumen yang sudah memakainya tidak berubah"]} busy={removing} error={removeError} onclose={() => (deleting = null)} onconfirm={remove} />
+  <DeleteDialog name="templat {deleting.name}" kept={[t("Dokumen yang sudah memakainya tidak berubah")]} busy={removing} error={removeError} onclose={() => (deleting = null)} onconfirm={remove} />
 {/if}
 
 <style>

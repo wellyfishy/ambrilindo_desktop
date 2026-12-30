@@ -1,5 +1,6 @@
 <!-- Pages of the document: go there, move, hide, add. -->
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { flip } from "svelte/animate";
   import Icon from "$lib/components/print_design/Icon.svelte";
   import Popover from "$lib/components/print_design/Popover.svelte";
@@ -35,7 +36,7 @@
       store.activate(page.id, 0);
     }, 60);
   }
-  const blank = (size: SizeName) => insert({ id: newId("page"), kind: "custom", name: "Halaman baru", w: SIZES[size].w, h: SIZES[size].h, elements: [] });
+  const blank = (size: SizeName) => insert({ id: newId("page"), kind: "custom", name: t("Halaman baru"), w: SIZES[size].w, h: SIZES[size].h, elements: [] });
   /** A copy is a page of its own: lists and brackets stay where they are. */
   function duplicate(p: DesignPage) {
     const sheet = document.querySelector<HTMLElement>(`.booklet-workspace-container [data-sheet="${p.id}:0"]`);
@@ -54,8 +55,8 @@
   let renaming = $state<string | null>(null);
 </script>
 
-<Popover label="Tambah halaman" width={248} look="w-full h-11 rounded-xl bg-violet-500 hover:bg-violet-400 text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors">
-  {#snippet button()}<Icon name="plus" />Tambah halaman{/snippet}
+<Popover label={t("Tambah halaman")} width={248} look="w-full h-11 rounded-xl bg-violet-500 hover:bg-violet-400 text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors">
+  {#snippet button()}<Icon name="plus" />{t("Tambah halaman")}{/snippet}
   {#snippet children(close)}
     <div class="grid gap-1">
       {#each Object.entries(SIZES) as [size, s] (size)}
@@ -73,28 +74,28 @@
     {@const n = sheetsOf(p.id)}
     {@const line = pages.filter(movable)}
     <li animate:flip={{ duration: isCalm() ? 0 : 200 }} class="group rounded-xl p-2 flex gap-2.5 transition-colors {on ? 'bg-violet-500/20' : 'hover:bg-white/[0.06]'}">
-      <button type="button" onclick={() => onshow(p.id)} aria-label="Buka {nameOf(p)}" class="w-[92px] h-[72px] shrink-0 flex items-center justify-center cursor-pointer rounded-md focus-visible:outline-2 focus-visible:outline-white {p.hidden ? 'opacity-35' : ''}">
+      <button type="button" onclick={() => onshow(p.id)} aria-label={t("Buka {name}", { name: nameOf(p) })} class="w-[92px] h-[72px] shrink-0 flex items-center justify-center cursor-pointer rounded-md focus-visible:outline-2 focus-visible:outline-white {p.hidden ? 'opacity-35' : ''}">
         <SheetThumb sheet="{p.id}:{p.kind === 'bracket' && !pages.find((q) => q.kind === 'day-cover' && !q.hidden) ? 0 : p.kind === 'bracket' ? 1 : 0}" w={p.w} h={p.h} fill={p.fill} box={[92, 72]} key={[p, n]} />
       </button>
       <div class="flex-1 min-w-0 flex flex-col">
         {#if renaming === p.id}
           <!-- svelte-ignore a11y_autofocus -->
-          <input autofocus type="text" value={nameOf(p)} maxlength="60" aria-label="Nama halaman" onblur={(e) => { const name = e.currentTarget.value.trim(); renaming = null; if (name && name !== nameOf(p)) store.setPage(p.id, { name }); }} onkeydown={(e) => e.key === "Enter" && e.currentTarget.blur()} class="h-8 w-full px-2 rounded-md bg-[#111215] text-sm text-white outline-none border border-white/60" />
+          <input autofocus type="text" value={nameOf(p)} maxlength="60" aria-label={t("Nama halaman")} onblur={(e) => { const name = e.currentTarget.value.trim(); renaming = null; if (name && name !== nameOf(p)) store.setPage(p.id, { name }); }} onkeydown={(e) => e.key === "Enter" && e.currentTarget.blur()} class="h-8 w-full px-2 rounded-md bg-[#111215] text-sm text-white outline-none border border-white/60" />
         {:else}
           <button type="button" onclick={() => onshow(p.id)} ondblclick={() => p.kind === "custom" && (renaming = p.id)} class="text-left text-[13px] font-bold leading-snug cursor-pointer line-clamp-2 {p.hidden ? 'text-zinc-400' : 'text-white'}">{nameOf(p)}</button>
         {/if}
-        <span class="text-xs text-zinc-300">{p.hidden ? "Tidak dicetak" : n > 1 ? `${n} lembar` : n === 0 ? "Kosong" : ""}</span>
+        <span class="text-xs text-zinc-300">{p.hidden ? t("Tidak dicetak") : n > 1 ? t("{n} lembar", { n }) : n === 0 ? t("Kosong") : ""}</span>
         <div class="mt-auto -ml-1.5 flex">
-          <button type="button" class="tiny" onclick={() => store.setPage(p.id, { hidden: !p.hidden || undefined })} aria-label={p.hidden ? `Cetak ${nameOf(p)}` : `Jangan cetak ${nameOf(p)}`} title={p.hidden ? "Cetak halaman ini" : "Jangan cetak halaman ini"}><Icon name={p.hidden ? "eyeOff" : "eye"} size={16} /></button>
+          <button type="button" class="tiny" onclick={() => store.setPage(p.id, { hidden: !p.hidden || undefined })} aria-label={p.hidden ? t("Cetak {name}", { name: nameOf(p) }) : t("Jangan cetak {name}", { name: nameOf(p) })} title={p.hidden ? t("Cetak halaman ini") : t("Jangan cetak halaman ini")}><Icon name={p.hidden ? "eyeOff" : "eye"} size={16} /></button>
           {#if movable(p)}
-            <button type="button" class="tiny" disabled={line[0] === p} onclick={() => move(p, -1)} aria-label="Naikkan {nameOf(p)}" title="Naikkan"><Icon name="up" size={16} /></button>
-            <button type="button" class="tiny" disabled={line.at(-1) === p} onclick={() => move(p, 1)} aria-label="Turunkan {nameOf(p)}" title="Turunkan"><Icon name="down" size={16} /></button>
+            <button type="button" class="tiny" disabled={line[0] === p} onclick={() => move(p, -1)} aria-label={t("Naikkan {name}", { name: nameOf(p) })} title={t("Naikkan")}><Icon name="up" size={16} /></button>
+            <button type="button" class="tiny" disabled={line.at(-1) === p} onclick={() => move(p, 1)} aria-label={t("Turunkan {name}", { name: nameOf(p) })} title={t("Turunkan")}><Icon name="down" size={16} /></button>
           {/if}
           {#if p.kind === "cover" || p.kind === "back" || p.kind === "custom"}
-            <button type="button" class="tiny" onclick={() => duplicate(p)} aria-label="Gandakan {nameOf(p)}" title="Gandakan"><Icon name="copy" size={16} /></button>
+            <button type="button" class="tiny" onclick={() => duplicate(p)} aria-label={t("Gandakan {name}", { name: nameOf(p) })} title={t("Gandakan")}><Icon name="copy" size={16} /></button>
           {/if}
           {#if p.kind === "custom"}
-            <button type="button" class="tiny text-rose-300" onclick={() => remove(p)} aria-label="Hapus {nameOf(p)}" title="Hapus"><Icon name="trash" size={16} /></button>
+            <button type="button" class="tiny text-rose-300" onclick={() => remove(p)} aria-label={t("Hapus {name}", { name: nameOf(p) })} title={t("Hapus", { ctx: "buang" })}><Icon name="trash" size={16} /></button>
           {/if}
         </div>
       </div>

@@ -5,7 +5,9 @@ const number = { format: (n: number) => n.toLocaleString(locale()) };
 
 /** "3 hasil dan bagan 1 nomor tanding", or "" when nothing is missing. */
 export function missedLabel(u: UnsentChanges): string {
-  return [u.results && `${number.format(u.results)} hasil`, u.categories && `bagan ${number.format(u.categories)} nomor tanding`].filter(Boolean).join(" dan ");
+  const results = u.results ? t("{n} hasil", { n: number.format(u.results) }) : "";
+  const brackets = u.categories ? t("bagan {n} nomor tanding", { n: number.format(u.categories) }) : "";
+  return results && brackets ? t("{a} dan {b}", { a: results, b: brackets }) : results || brackets;
 }
 
 export type Trouble = "offline" | "missing" | "refused" | "busy" | "other";
@@ -25,46 +27,46 @@ export function troubleOf(error: string | null | undefined): Trouble {
 export function reasonText(error: string | null | undefined): string {
   switch (troubleOf(error)) {
     case "offline":
-      return "Laptop ini tidak bisa menghubungi web";
+      return t("Laptop ini tidak bisa menghubungi web");
     case "missing":
-      return "Partai ini belum ada di web";
+      return t("Partai ini belum ada di web");
     case "refused":
-      return "Web belum mengizinkan laptop ini mengirim ke event itu";
+      return t("Web belum mengizinkan laptop ini mengirim ke event itu");
     case "busy":
-      return "Web sedang sibuk atau bermasalah";
+      return t("Web sedang sibuk atau bermasalah");
     default:
-      return error?.trim() || "Web menolak data ini";
+      return error?.trim() || t("Web menolak data ini");
   }
 }
 
 /** What a queued message is. */
 export function rowTitle(item: Pick<SyncQueueEntry, "endpoint" | "payload">): string {
   const e = item.endpoint;
-  if (e.includes("final-result")) return "Juara";
-  if (e.includes("reopen")) return "Partai dibuka lagi";
-  if (e.includes("result")) return "Hasil partai";
-  if (e.includes("tatami-status")) return "Tatami live";
-  if (e.includes("status")) return "Partai dimulai";
-  if (e.includes("push-bagan")) return item.payload.includes('"prune_categories"') ? "Bagan dihapus" : "Bagan";
+  if (e.includes("final-result")) return t("Juara");
+  if (e.includes("reopen")) return t("Partai dibuka lagi");
+  if (e.includes("result")) return t("Hasil partai");
+  if (e.includes("tatami-status")) return t("Tatami live");
+  if (e.includes("status")) return t("Partai dimulai");
+  if (e.includes("push-bagan")) return item.payload.includes('"prune_categories"') ? t("Bagan dihapus") : t("Bagan");
   return e;
 }
 
 /** "Tatami 2 • Babak 1 partai 3 • 5 - 2 • AKA menang" */
 export function rowDetail(item: SyncQueueEntry): string {
-  const winner = { "Aka (Merah)": "AKA menang", "Ao (Biru)": "AO menang", Draw: "Seri" }[item.winner ?? ""] ?? item.winner;
-  return [item.ring && `Tatami ${item.ring}`, item.round && item.urutan && `Babak ${item.round} partai ${item.urutan}`, item.score, winner].filter(Boolean).join(" • ");
+  const winner = { "Aka (Merah)": t("AKA menang"), "Ao (Biru)": t("AO menang"), Draw: t("Seri") }[item.winner ?? ""] ?? item.winner;
+  return [item.ring && t("Tatami {number}", { number: item.ring }), item.round && item.urutan && t("Babak {round} partai {no}", { round: item.round, no: item.urutan }), item.score, winner].filter(Boolean).join(" • ");
 }
 
 export type RowState = { key: "sent" | "skipped" | "waiting" | "stuck" | "refused"; label: string };
 
 export function rowState(status: string, error: string | null): RowState {
   // a row that really went out has no error any more; "Lewati" leaves it
-  if (status === "synced") return error ? { key: "skipped", label: "Dilewati" } : { key: "sent", label: "Terkirim" };
+  if (status === "synced") return error ? { key: "skipped", label: t("Dilewati") } : { key: "sent", label: t("Terkirim") };
   // already on the web through "Kirim semua hasil"
-  if (status === "superseded") return { key: "sent", label: "Terkirim sekaligus" };
+  if (status === "superseded") return { key: "sent", label: t("Terkirim sekaligus") };
   // left over from the old sender, which skipped refused rows; outside the queue now
-  if (status === "abandoned") return { key: "refused", label: "Ditolak web" };
-  return error ? { key: "stuck", label: "Belum terkirim" } : { key: "waiting", label: "Menunggu" };
+  if (status === "abandoned") return { key: "refused", label: t("Ditolak web") };
+  return error ? { key: "stuck", label: t("Belum terkirim") } : { key: "waiting", label: t("Menunggu") };
 }
 
 /** Local time of a database stamp (UTC): "10.24", or with the day when that is not today. */
@@ -106,24 +108,24 @@ export interface SyncStatus {
 
 /** Where this event stands with the web, and the one thing to do about it. */
 export function syncStatus(s: SyncNow): SyncStatus {
-  const data = `${number.format(s.waiting)} data`;
-  const waiting = s.waiting > 0 ? `${data} menunggu` : "";
+  const data = t("{n} data", { n: number.format(s.waiting) });
+  const waiting = s.waiting > 0 ? t("{data} menunggu", { data }) : "";
   const missed = missedLabel(s.missed);
-  if (s.auth === "none") return { tone: "warn", title: "Butuh lisensi aktif untuk mengirim ke web", detail: waiting && `${waiting}, tetap tersimpan`, action: "license", button: "Buka lisensi" };
-  if (!s.linked) return { tone: "warn", title: "Event ini belum terhubung ke web", detail: "", action: "link", button: "Hubungkan" };
-  if (s.blocked) return { tone: "bad", title: "Web menolak laptop ini", detail: s.blocked, action: "retry", button: "Coba lagi" };
+  if (s.auth === "none") return { tone: "warn", title: t("Butuh lisensi aktif untuk mengirim ke web"), detail: waiting && t("{waiting}, tetap tersimpan", { waiting }), action: "license", button: t("Buka lisensi") };
+  if (!s.linked) return { tone: "warn", title: t("Event ini belum terhubung ke web"), detail: "", action: "link", button: t("Hubungkan") };
+  if (s.blocked) return { tone: "bad", title: t("Web menolak laptop ini"), detail: s.blocked, action: "retry", button: t("Coba lagi") };
   if (!s.live) {
-    const title = missed ? `${missed} belum ada di web` : waiting ? `${data} belum terkirim` : "Skor belum dikirim ke web";
-    return { tone: missed || waiting ? "warn" : "off", title, detail: "", action: "live", button: "Nyalakan" };
+    const title = missed ? t("{missed} belum ada di web", { missed }) : waiting ? t("{data} belum terkirim", { data }) : t("Skor belum dikirim ke web");
+    return { tone: missed || waiting ? "warn" : "off", title, detail: "", action: "live", button: t("Nyalakan") };
   }
   if (s.held) {
     const trouble = troubleOf(s.held);
-    if (trouble === "missing") return { tone: "bad", title: reasonText(s.held), detail: waiting, action: "bagan", button: "Kirim bagan" };
-    const title = trouble === "offline" ? "Tidak tersambung ke web" : trouble === "other" ? "Web menolak satu data" : reasonText(s.held);
-    return { tone: trouble === "offline" || trouble === "busy" ? "warn" : "bad", title, detail: trouble === "other" ? [reasonText(s.held), waiting].filter(Boolean).join(" • ") : waiting, action: "retry", button: "Coba lagi" };
+    if (trouble === "missing") return { tone: "bad", title: reasonText(s.held), detail: waiting, action: "bagan", button: t("Kirim bagan") };
+    const title = trouble === "offline" ? t("Tidak tersambung ke web") : trouble === "other" ? t("Web menolak satu data") : reasonText(s.held);
+    return { tone: trouble === "offline" || trouble === "busy" ? "warn" : "bad", title, detail: trouble === "other" ? [reasonText(s.held), waiting].filter(Boolean).join(" • ") : waiting, action: "retry", button: t("Coba lagi") };
   }
-  if (!s.auto) return { tone: "warn", title: waiting ? `${data} menunggu dikirim` : "Kirim otomatis sedang mati", detail: "", action: waiting ? "retry" : "auto", button: waiting ? "Kirim sekarang" : "Nyalakan" };
-  if (waiting) return { tone: "busy", title: `Mengirim ${data}`, detail: "" };
-  if (missed) return { tone: "warn", title: `${missed} belum ada di web`, detail: "", action: "missed", button: "Kirim sekarang" };
-  return { tone: "good", title: s.sent ? "Semua sudah terkirim" : "Siap mengirim skor ke web", detail: "" };
+  if (!s.auto) return { tone: "warn", title: waiting ? t("{data} menunggu dikirim", { data }) : t("Kirim otomatis sedang mati"), detail: "", action: waiting ? "retry" : "auto", button: waiting ? t("Kirim sekarang") : t("Nyalakan") };
+  if (waiting) return { tone: "busy", title: t("Mengirim {data}", { data }), detail: "" };
+  if (missed) return { tone: "warn", title: t("{missed} belum ada di web", { missed }), detail: "", action: "missed", button: t("Kirim sekarang") };
+  return { tone: "good", title: s.sent ? t("Semua sudah terkirim") : t("Siap mengirim skor ke web"), detail: "" };
 }
