@@ -17,7 +17,7 @@ export function rosterFullName(name: string): string {
 /** "TOURNAMENT SENIOR - KUMITE -60 KG PUTRA" is SENIOR, KUMITE -60 KG PUTRA. */
 export function rosterName(name: string): { group: string; title: string } {
   const clean = name.replace(/^\s*TOURNAMENT\s+/i, "").replace(/(\d)\s+KG\b/gi, "$1\u00a0KG").trim();
-  const m = clean.match(/^(.+?)\s+-\s+((?:KATA|KUMITE)\b.*)$/i);
+  const m = clean.match(/^(.+?)\s+-\s+((?:(?:TEAM|INDIVIDUAL)\s+)?(?:KATA|KUMITE)\b.*)$/i);
   return m ? { group: m[1], title: m[2] } : { group: "", title: clean };
 }
 

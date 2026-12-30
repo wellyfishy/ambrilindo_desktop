@@ -6,6 +6,7 @@ import { sortForDrawing } from "../drawingOrder";
 import { mixFit, mixNotes, parseFestivalCategory, suggestMultiCategoryBaganName } from "../festival_mix_helper";
 import { classBefore } from "../festival_roster";
 import { classFromName } from "../roster_adapter";
+import { rosterName } from "../roster_sheet";
 import cases from "./category_names.json";
 
 /** The same category in Indonesian and in English: every reader has to give the same answer. */
@@ -51,5 +52,10 @@ describe("category names", () => {
     expect(suggestMultiCategoryBaganName(["FESTIVAL KADET - KATA PERORANGAN PUTRA", "FESTIVAL CADET - KATA MALE"])).toBe("FESTIVAL KADET - KATA PERORANGAN PUTRA");
     expect(areEnglish(["KATA PERORANGAN CADET PUTRI"])).toBe(false);
     expect(writtenAge("KATA FEMALE AGES 12-13")).toBe("AGES 12-13");
+  });
+
+  it("splits a name made with the English quick buttons for the printed roster", () => {
+    expect(rosterName("TOURNAMENT CADET - TEAM KATA - MALE")).toEqual({ group: "CADET", title: "TEAM KATA - MALE" });
+    expect(rosterName("TOURNAMENT KADET - KATA BEREGU PUTRA")).toEqual({ group: "KADET", title: "KATA BEREGU PUTRA" });
   });
 });

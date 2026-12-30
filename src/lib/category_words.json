@@ -10,7 +10,7 @@
     ["\\bMIXED\\b", "CAMPURAN"],
     ["\\bCADETS?\\b", "KADET"],
     ["\\bJUNIORS\\b", "JUNIOR"],
-    ["\\b(?:SENIORS|ADULTS?|OVER 1[68]|1[68]\\s*(?:YEARS?|YRS?)?\\s*(?:&|AND)\\s*(?:OVER|ABOVE))\\b", "SENIOR"],
+    ["\\b(?:SENIORS|ADULTS?|OVER 18|18\\s*(?:YEARS?|YRS?)?\\s*(?:&|AND)\\s*(?:OVER|ABOVE))\\b", "SENIOR"],
     ["\\b(?:VETERANS|MASTERS)\\b", "VETERAN"]
   ],
   "ages": [
