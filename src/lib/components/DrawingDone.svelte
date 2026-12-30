@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import type { DrawingCategoryInfo, DrawingSummary } from "$lib/types";
   import { knockoutBouts } from "$lib/bagan_helpers";
   import { dealChildren } from "$lib/motion";
@@ -17,9 +18,9 @@
     what?: string;
     bouts?: number;
   }
-  let { summary, drawn, shuffleType, onopen, left = 0, onresume, what = "nomor tanding", bouts }: Props = $props();
+  let { summary, drawn, shuffleType, onopen, left = 0, onresume, what, bouts }: Props = $props();
 
-  const SAME = { both: "sekontingen atau seperguruan", kontingen: "sekontingen", perguruan: "seperguruan" };
+  const SAME = $derived({ both: t("sekontingen atau seperguruan"), kontingen: "sekontingen", perguruan: "seperguruan" });
 </script>
 
 <div class="flex flex-col items-center pt-2 pb-1">
@@ -27,21 +28,21 @@
     <circle class="ring" cx="40" cy="40" r="36" stroke="#34d399" stroke-width="5" pathLength="1" />
     <path class="check" d="M25 41l11 11 20-23" stroke="#34d399" stroke-width="7" pathLength="1" />
   </svg>
-  <p class="pt-4 text-3xl font-black text-white tracking-tight tabular-nums text-center" role="status">{summary.bagans_created} bagan siap</p>
-  <p class="pt-1.5 text-base text-zinc-300 tabular-nums">{summary.categories_processed} {what}, {bouts ?? knockoutBouts(drawn)} partai</p>
+  <p class="pt-4 text-3xl font-black text-white tracking-tight tabular-nums text-center" role="status">{t("{n} bagan siap", { n: summary.bagans_created })}</p>
+  <p class="pt-1.5 text-base text-zinc-300 tabular-nums">{t("{a} {what}, {b} partai", { a: summary.categories_processed, what: what ?? t("nomor tanding"), b: bouts ?? knockoutBouts(drawn) })}</p>
 </div>
 
 {#if summary.total_collisions > 0}
   <p class="mt-4 mx-auto max-w-xl px-4 py-3 rounded-xl bg-amber-500/10 border border-amber-400/35 text-sm text-amber-100">
-    {summary.total_collisions} partai babak pertama mempertemukan atlet {SAME[shuffleType]}.
+    {t("{n} partai babak pertama mempertemukan atlet {same}.", { n: summary.total_collisions, same: SAME[shuffleType] })}
   </p>
 {/if}
 
 <div class="pt-5 flex flex-col items-center gap-5">
   {#if drawn.length > 0}
     <div class="flex flex-wrap justify-center gap-2.5">
-      {#if left > 0}<button type="button" onclick={onresume} class="{SECONDARY} !h-12 !px-5 !text-base">Teruskan live, {left} nomor lagi</button>{/if}
-      <button type="button" onclick={() => onopen(drawn[0].id)} class="{PRIMARY} !h-12 !px-7 !text-base">Lihat bagan</button>
+      {#if left > 0}<button type="button" onclick={onresume} class="{SECONDARY} !h-12 !px-5 !text-base">{t("Teruskan live, {n} nomor tanding lagi", { n: left })}</button>{/if}
+      <button type="button" onclick={() => onopen(drawn[0].id)} class="{PRIMARY} !h-12 !px-7 !text-base">{t("Lihat bagan")}</button>
     </div>
   {/if}
   {#if drawn.length > 1}
@@ -50,7 +51,7 @@
         <li>
           <button type="button" onclick={() => onopen(c.id)} class="w-full h-11 px-4 flex items-center gap-3 text-sm text-left hover:bg-white/[0.05] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/60">
             <span class="flex-1 min-w-0 truncate font-semibold text-white">{c.nama_nomor_tanding}</span>
-            <span class="text-zinc-400 tabular-nums">{c.athlete_count} {c.is_beregu ? "tim" : "atlet"}</span>
+            <span class="text-zinc-400 tabular-nums">{c.athlete_count} {c.is_beregu ? t("tim", { n: c.athlete_count }) : t("atlet", { n: c.athlete_count })}</span>
             <svg class="w-4 h-4 text-zinc-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" /></svg>
           </button>
         </li>

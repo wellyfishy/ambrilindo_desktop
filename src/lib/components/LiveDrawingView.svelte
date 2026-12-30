@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   // Drawing live: one category at a time, in ceremony order, full screen for the coaches.
   // The host draws the category first (same anti-clash drawing as the normal button), then
   // the real bracket is shown in the usual bracket template: its first-round slots shuffle
@@ -10,7 +11,7 @@
   import { scale } from "svelte/transition";
   import { invoke } from "$lib/api_client";
   import type { BaganItem, DetailBaganItem, DrawingCategoryInfo, DrawingSummary, EnrichedAtletItem } from "$lib/types";
-  import { drawingGroup, DRAWING_GROUP_LABEL, saveLiveProgress, clearLiveProgress } from "$lib/drawingOrder";
+  import { drawingGroup, drawingGroupLabel, saveLiveProgress, clearLiveProgress } from "$lib/drawingOrder";
   import { getSharedAudioContext } from "$lib/sounds";
   import { computePodium, deriveBracketMeta, TREE_COL_GAP, TREE_COL_WIDTH, TREE_HEIGHT, treeWidthFor } from "$lib/bracket_layout";
   import BracketTree from "$lib/components/BracketTree.svelte";
@@ -221,7 +222,7 @@
   // stretched) to use the full width, so a wide TV has no empty sides and long names fit.
   const TREE_GAP_PX = 12;
   const POOL_LABEL_PX = 28;
-  const poolName = (i: number) => `Pool ${"ABCDEFGH"[i] ?? i + 1}`;
+  const poolName = (i: number) => t("Pool {letter}", { letter: "ABCDEFGH"[i] ?? i + 1 });
   /** The pool the operator wants to see, -1 = all of them. */
   let pickedView = $state<number | null>(null);
   let holdMs = $derived(draws.length > 1 ? HOLD_POOL_MS * draws.length : HOLD_MS);
@@ -400,7 +401,7 @@
     if (destroyed) return;
     if (draws.length === 0) {
       phase = "error";
-      errorMessage = "Bagannya jadi, tetapi tidak ada atlet di dalamnya.";
+      errorMessage = t("Bagannya jadi, tetapi tidak ada atlet di dalamnya.");
       return;
     }
 
@@ -549,7 +550,7 @@
     try {
       await invoke("toggle_athlete_priority", { id: a.id, isPriority: next });
     } catch (e) {
-      seedError = `Unggulan tidak tersimpan: ${reason(e)}`;
+      seedError = t("Unggulan belum tersimpan: {e}", { e: reason(e) });
       setLocal(!next);
     } finally {
       seedSaving = { ...seedSaving, [a.id]: false };
@@ -632,7 +633,7 @@
 <svelte:document onfullscreenchange={() => (fullscreen = !!document.fullscreenElement)} />
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div in:dim|global out:dim|global onclick={letGo} class="fixed inset-0 z-[70] bg-[#0d0e12] text-zinc-100 flex flex-col font-sans select-none" aria-label="Drawing live {eventName}">
+<div in:dim|global out:dim|global onclick={letGo} class="fixed inset-0 z-[70] bg-[#0d0e12] text-zinc-100 flex flex-col font-sans select-none" aria-label={t("Drawing live {name}", { name: eventName })}>
   <!-- For the audience: every category in ceremony order -->
   <div class="flex gap-1 shrink-0 px-4 pt-3" aria-hidden="true">
     {#each categories as c, i (c.id)}
@@ -648,13 +649,13 @@
           <!-- As big as the whole name allows: about 0.65em per capital. -->
           <h2 style="font-size: clamp(20px, {100 / (0.65 * Math.max(20, (current.nama_nomor_tanding || '').length))}cqw, 2.6vw)" class="font-black tracking-tight text-white leading-tight truncate" title={current.nama_nomor_tanding}>{current.nama_nomor_tanding}</h2>
           <p class="text-[clamp(15px,1.25vw,22px)] font-semibold text-zinc-300 tabular-nums">
-            <span class="text-amber-300">Nomor {index + 1} dari {categories.length}</span>, {current.athlete_count} {current.is_beregu ? "tim" : "atlet"}{#if phase === "ready" && seedCount > 0}, {seedCount} unggulan{/if}
+            <span class="text-amber-300">{t("Nomor tanding {i} dari {n}", { i: index + 1, n: categories.length })}</span>, {current.athlete_count} {current.is_beregu ? t("tim", { n: current.athlete_count }) : t("atlet", { n: current.athlete_count })}{#if phase === "ready" && seedCount > 0}{t(", {n} unggulan", { n: seedCount })}{/if}
             {#if view >= 0}{#key view}<span in:pop class="inline-block ml-3 px-3 rounded-lg bg-amber-300 text-black font-black">{poolName(view)}</span>{/key}{/if}
           </p>
         </div>
       {/key}
       {#if phase === "shuffle" && !manualStop && shown.length > 0}
-        <div class="ld-ring" class:is-final={!paused && secondsLeft <= FINAL_SECONDS} class:is-paused={paused} role="timer" aria-label="Sisa {secondsLeft} detik">
+        <div class="ld-ring" class:is-final={!paused && secondsLeft <= FINAL_SECONDS} class:is-paused={paused} role="timer" aria-label={t("Sisa {n} detik", { n: secondsLeft })}>
           <svg class="ld-ring-turn" viewBox="0 0 100 100" aria-hidden="true">
             <circle class="ld-ring-track" cx="50" cy="50" r="44" />
             <circle class="ld-ring-bar" cx="50" cy="50" r="44" style="stroke-dashoffset: {276.46 * (1 - countdownProgress)}" />
@@ -664,7 +665,7 @@
           {/key}
         </div>
       {:else if (phase === "reveal" || phase === "hold") && shown.length > 0}
-        <div class="ld-ring is-done" role="img" aria-label="Sudah drawing">
+        <div class="ld-ring is-done" role="img" aria-label={t("Sudah drawing")}>
           <svg viewBox="0 0 100 100" aria-hidden="true"><circle class="ld-ring-track" cx="50" cy="50" r="44" /></svg>
           <svg class="ld-ring-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7" /></svg>
         </div>
@@ -680,14 +681,14 @@
         <div out:bonesOut class="bones absolute inset-0 grid grid-cols-2 gap-x-4 gap-y-2 content-start" aria-hidden="true">
           {#each Array.from({ length: 16 }) as _, i (i)}<div class="bone h-12"></div>{/each}
         </div>
-        <p class="sr-only" role="status">Memuat atlet</p>
+        <p class="sr-only" role="status">{t("Memuat atlet")}</p>
       {:else if athletesError}
         <div class="h-full flex flex-col items-center justify-center gap-5 text-center">
           <p class="text-lg text-rose-200 max-w-2xl" role="alert">{athletesError}</p>
-          <button type="button" onclick={loadAthletes} class={PRIMARY}>Coba lagi</button>
+          <button type="button" onclick={loadAthletes} class={PRIMARY}>{t("Coba lagi")}</button>
         </div>
       {:else if currentAthletes.length === 0}
-        <p class="h-full flex items-center justify-center text-xl font-semibold text-zinc-300">Belum ada atlet di nomor ini</p>
+        <p class="h-full flex items-center justify-center text-xl font-semibold text-zinc-300">{t("Belum ada atlet di nomor tanding ini")}</p>
       {:else}
         {@const L = tableLayout}
         {#key current?.id}
@@ -695,10 +696,10 @@
             <div class="grid shrink-0" style="grid-template-columns: repeat({L.cols}, minmax(0, 1fr)); column-gap: {TABLE_COL_GAP_PX}px; height: {TABLE_HEAD_PX}px;">
               {#each Array.from({ length: L.cols }) as _, c (c)}
                 <div class="ld-th">
-                  <span>No</span>
-                  <span>{current?.is_beregu ? "Tim" : "Nama"}</span>
-                  <span>Kontingen</span>
-                  <svg class="w-5 h-5 justify-self-center text-amber-300" viewBox="0 0 24 24" fill="currentColor" role="img" aria-label="Unggulan"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" /></svg>
+                  <span>{t("No")}</span>
+                  <span>{current?.is_beregu ? t("Tim") : t("Nama")}</span>
+                  <span>{t("Kontingen")}</span>
+                  <svg class="w-5 h-5 justify-self-center text-amber-300" viewBox="0 0 24 24" fill="currentColor" role="img" aria-label={t("Unggulan")}><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" /></svg>
                 </div>
               {/each}
             </div>
@@ -715,8 +716,8 @@
                     type="button"
                     role="checkbox"
                     aria-checked={a.is_priority}
-                    aria-label="Unggulan {a.nama_atlet}"
-                    title={a.is_priority ? "Batal jadi unggulan" : "Jadikan unggulan"}
+                    aria-label={t("Unggulan {name}", { name: a.nama_atlet })}
+                    title={a.is_priority ? t("Batal jadi unggulan") : t("Jadikan unggulan")}
                     disabled={seedSaving[a.id]}
                     onclick={() => toggleSeed(a)}
                     class="ld-seed"
@@ -730,12 +731,12 @@
       {/if}
     {:else if phase === "error"}
       <div in:pop class="h-full flex flex-col items-center justify-center gap-5 text-center">
-        <p class="text-2xl font-black text-white">Drawing ini belum berhasil</p>
+        <p class="text-2xl font-black text-white">{t("Drawing ini belum berhasil")}</p>
         <p class="text-base text-rose-200 max-w-2xl select-text" role="alert">{errorMessage}</p>
-        <button type="button" onclick={runCategory} class={PRIMARY}>Drawing lagi</button>
+        <button type="button" onclick={runCategory} class={PRIMARY}>{t("Drawing lagi")}</button>
       </div>
     {:else if shown.length === 0}
-      <p class="h-full flex items-center justify-center text-2xl font-black text-white working" role="status">Drawing…</p>
+      <p class="h-full flex items-center justify-center text-2xl font-black text-white working" role="status">{t("Drawing…")}</p>
     {:else}
       <!-- Built anew when the result locks in: after thousands of quick changes the browser can leave
            pieces of an older picture behind. -->
@@ -777,8 +778,8 @@
     {/if}
     {#if paused && phase === "shuffle"}
       <div class="ld-paused" aria-hidden="true">
-        <span class="text-[min(16vh,14vw)] font-black leading-none text-white">Jeda</span>
-        {#if !manualStop}<span class="text-xl font-semibold text-amber-300">Nanti dihitung lagi dari {Math.round(durationMs / 1000)} detik</span>{/if}
+        <span class="text-[min(16vh,14vw)] font-black leading-none text-white">{t("Jeda")}</span>
+        {#if !manualStop}<span class="text-xl font-semibold text-amber-300">{t("Nanti dihitung lagi dari {n} detik", { n: Math.round(durationMs / 1000) })}</span>{/if}
       </div>
     {/if}
     <!-- Lock-in flash: every slot shows its real athlete at the same moment -->
@@ -792,12 +793,12 @@
   <!-- For the operator: every control in one bar that never moves -->
   <footer class="px-4 h-[68px] bg-[#14161b] border-t border-white/[0.1] flex items-center gap-2 shrink-0">
     {#if !(phase === "hold" && isLast)}
-      <button type="button" onclick={stop} class="{SECONDARY} !h-11">{perCategory.size === 0 && phase === "ready" ? "Tutup" : "Tutup, teruskan nanti"}</button>
+      <button type="button" onclick={stop} class="{SECONDARY} !h-11">{perCategory.size === 0 && phase === "ready" ? t("Tutup") : t("Tutup, teruskan nanti")}</button>
     {/if}
-    <button type="button" onclick={toggleSound} aria-pressed={soundOn} aria-label="Suara" title={soundOn ? "Matikan suara" : "Nyalakan suara"} class="{SECONDARY} !h-11 !w-11 !px-0 justify-center {soundOn ? '' : '!text-zinc-400'}">
+    <button type="button" onclick={toggleSound} aria-pressed={soundOn} aria-label={t("Suara")} title={soundOn ? t("Matikan suara") : t("Nyalakan suara")} class="{SECONDARY} !h-11 !w-11 !px-0 justify-center {soundOn ? '' : '!text-zinc-400'}">
       <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4V5z" />{#if soundOn}<path d="M15.5 8.5a5 5 0 010 7M18.5 5.5a9 9 0 010 13" />{:else}<path d="M16 9l6 6M22 9l-6 6" />{/if}</svg>
     </button>
-    <button type="button" onclick={toggleFullscreen} aria-pressed={fullscreen} aria-label="Layar penuh" title={fullscreen ? "Keluar dari layar penuh" : "Layar penuh"} class="{SECONDARY} !h-11 !w-11 !px-0 justify-center">
+    <button type="button" onclick={toggleFullscreen} aria-pressed={fullscreen} aria-label={t("Layar penuh")} title={fullscreen ? t("Keluar dari layar penuh") : t("Layar penuh")} class="{SECONDARY} !h-11 !w-11 !px-0 justify-center">
       <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={fullscreen ? "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" : "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"} /></svg>
     </button>
 
@@ -805,30 +806,30 @@
       {#if seedError}
         {seedError}
       {:else if paused}
-        Dijeda
+        {t("Dijeda")}
       {:else if phase === "ready" && currentAthletes.length > 0}
-        {introLeftMs > 0 ? `Drawing mulai ${Math.ceil(introLeftMs / 1000)} detik lagi` : "Klik bintang untuk atlet unggulan"}
+        {introLeftMs > 0 ? t("Drawing mulai {n} detik lagi", { n: Math.ceil(introLeftMs / 1000) }) : t("Klik bintang untuk memilih unggulan")}
       {:else if phase === "hold" && !isLast}
-        Berikutnya{holding ? ` ${Math.ceil(holdLeftMs / 1000)} detik lagi` : ""}: {categories[index + 1].nama_nomor_tanding}
+        {t("Berikutnya{when}: {name}", { when: holding ? ` ${t("{n} detik lagi", { n: Math.ceil(holdLeftMs / 1000) })}` : "", name: categories[index + 1].nama_nomor_tanding })}
       {:else if phase === "hold"}
-        Semua nomor sudah drawing
+        {t("Semua nomor tanding sudah drawing")}
       {/if}
     </p>
 
     {#if phase === "hold" && draws.length > 1}
-      <Segmented label="Pool yang tampil" value={view} onpick={(v) => (pickedView = v)} options={[{ value: -1, label: "Semua" }, ...draws.map((_, i) => ({ value: i, label: poolName(i) }))]} />
+      <Segmented label={t("Pool yang tampil")} value={view} onpick={(v) => (pickedView = v)} options={[{ value: -1, label: t("Semua") }, ...draws.map((_, i) => ({ value: i, label: poolName(i) }))]} />
     {/if}
     {#if canPause}
-      <button type="button" onclick={() => (paused = !paused)} aria-keyshortcuts="Space" title="Spasi" class="{SECONDARY} !h-11 {paused ? '!bg-white !text-black' : ''}">{paused ? "Teruskan" : "Jeda"}</button>
+      <button type="button" onclick={() => (paused = !paused)} aria-keyshortcuts="Space" title={t("Spasi")} class="{SECONDARY} !h-11 {paused ? '!bg-white !text-black' : ''}">{paused ? t("Teruskan") : t("Jeda")}</button>
     {/if}
     {#if phase === "ready" || phase === "error"}
-      {#if !isLast}<button type="button" onclick={next} class="{SECONDARY} !h-11">Lewati nomor ini</button>{/if}
-      {#if phase === "ready"}<button type="button" onclick={runCategory} disabled={currentAthletes.length === 0} title="Enter" class="{PRIMARY} !h-11 !px-7">Drawing sekarang</button>{/if}
+      {#if !isLast}<button type="button" onclick={next} class="{SECONDARY} !h-11">{t("Lewati nomor tanding ini")}</button>{/if}
+      {#if phase === "ready"}<button type="button" onclick={runCategory} disabled={currentAthletes.length === 0} title={t("Enter")} class="{PRIMARY} !h-11 !px-7">{t("Drawing sekarang")}</button>{/if}
     {:else if phase === "shuffle" || phase === "reveal"}
-      <button type="button" onclick={() => (manualStop ? (stopShuffle = true) : skipAnimation())} disabled={shown.length === 0 || phase === "reveal"} title="Enter" class="{manualStop ? PRIMARY : SECONDARY} !h-11 !px-7">Tampilkan hasil</button>
+      <button type="button" onclick={() => (manualStop ? (stopShuffle = true) : skipAnimation())} disabled={shown.length === 0 || phase === "reveal"} title={t("Enter")} class="{manualStop ? PRIMARY : SECONDARY} !h-11 !px-7">{t("Tampilkan hasil")}</button>
     {:else}
-      <button type="button" onclick={redraw} class="{SECONDARY} !h-11">Drawing ulang</button>
-      <button type="button" onclick={next} title="Enter" class="{PRIMARY} !h-11 !px-7">{isLast ? "Selesai" : "Nomor berikutnya"}</button>
+      <button type="button" onclick={redraw} class="{SECONDARY} !h-11">{t("Drawing ulang")}</button>
+      <button type="button" onclick={next} title={t("Enter")} class="{PRIMARY} !h-11 !px-7">{isLast ? t("Selesai") : t("Nomor tanding berikutnya")}</button>
     {/if}
   </footer>
 </div>

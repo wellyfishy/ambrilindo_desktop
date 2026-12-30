@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { pop, popOut } from "$lib/motion";
   import type { BookletJumpItem } from "$lib/bookletPreview";
 
@@ -8,7 +9,7 @@
   let open = $state(false);
   let search = $state("");
   let button = $state<HTMLButtonElement>();
-  let label = $derived(items.find((i) => i.id === current)?.label ?? "Halaman");
+  let label = $derived(items.find((i) => i.id === current)?.label ?? t("Halaman"));
   let shown = $derived.by(() => {
     const q = search.trim().toLowerCase();
     return q ? items.filter((i) => !i.isGroup && i.label.toLowerCase().includes(q)) : items;
@@ -55,7 +56,7 @@
     type="button"
     {disabled}
     aria-expanded={open}
-    aria-label="Halaman: {label}. Pindah ke halaman lain"
+    aria-label={t("Halaman: {label}. Pindah ke halaman lain", { label })}
     onclick={() => {
       search = "";
       open = !open;
@@ -66,11 +67,11 @@
     <svg class="w-4 h-4 shrink-0 text-zinc-400 transition-transform {open ? 'rotate-180' : ''}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" /></svg>
   </button>
   {#if open}
-    <button type="button" class="fixed inset-0 z-30 cursor-default" data-still tabindex="-1" aria-label="Tutup daftar halaman" onclick={close}></button>
+    <button type="button" class="fixed inset-0 z-30 cursor-default" data-still tabindex="-1" aria-label={t("Tutup daftar halaman")} onclick={close}></button>
     <div
       role="dialog"
       tabindex="-1"
-      aria-label="Halaman"
+      aria-label={t("Halaman")}
       {onkeydown}
       in:pop
       out:popOut
@@ -78,7 +79,7 @@
       class="absolute left-0 top-full mt-1.5 z-40 w-[400px] max-w-[70vw] origin-top-left bg-[#1b1e25] border border-white/[0.16] rounded-xl shadow-2xl p-1.5 flex flex-col"
     >
       {#if items.length > 12}
-        <input type="text" bind:value={search} placeholder="Cari bagan" aria-label="Cari bagan" class="h-10 mb-1.5 shrink-0 bg-[#111215] text-sm text-white px-3 rounded-lg border border-white/[0.1] focus:border-white outline-none placeholder:text-zinc-400 select-text" />
+        <input type="text" bind:value={search} placeholder={t("Cari bagan")} aria-label={t("Cari bagan")} class="h-10 mb-1.5 shrink-0 bg-[#111215] text-sm text-white px-3 rounded-lg border border-white/[0.1] focus:border-white outline-none placeholder:text-zinc-400 select-text" />
       {/if}
       <div class="max-h-[min(420px,60vh)] overflow-y-auto scrollbar-thin">
         {#each shown as item (item.id)}
@@ -91,7 +92,7 @@
               : 'font-semibold text-zinc-200'} {item.id === current ? 'bg-white/[0.12] text-white' : ''}">{item.label}</button
           >
         {:else}
-          <p class="px-3 py-4 text-center text-sm text-zinc-300">"{search.trim()}" tidak ditemukan</p>
+          <p class="px-3 py-4 text-center text-sm text-zinc-300">{t("\"{query}\" tidak ditemukan", { query: search.trim() })}</p>
         {/each}
       </div>
     </div>

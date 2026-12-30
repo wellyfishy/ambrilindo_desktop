@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { mixName, shortName, type MixUnit } from "$lib/festival_mix_helper";
   import Dialog from "./Dialog.svelte";
   import Tick from "./Tick.svelte";
@@ -28,12 +29,12 @@
 </script>
 
 <Dialog
-  title="Gabungkan saran"
+  title={t("Gabungkan saran")}
   width="max-w-2xl"
   {error}
   {busy}
-  submit={wanted.length > 0 ? `Gabungkan ${wanted.length} saran` : "Gabungkan"}
-  submitting="Menggabungkan…"
+  submit={wanted.length > 0 ? t("Gabungkan {n} saran", { n: wanted.length }) : t("Gabungkan")}
+  submitting={t("Menggabungkan…")}
   disabled={wanted.length === 0}
   {onclose}
   onsubmit={submit}
@@ -52,12 +53,12 @@
         <span class="flex-1 min-w-0">
           <span class="flex items-baseline gap-3 text-[15px] font-bold text-white">
             <span class="flex-1 min-w-0">{shortName(mixName(mix))}</span>
-            <span class="tabular-nums shrink-0">{mix.reduce((n, u) => n + u.athletes, 0)} atlet</span>
+            <span class="tabular-nums shrink-0">{t("{n} atlet", { n: mix.reduce((n, u) => n + u.athletes, 0) })}</span>
           </span>
           {#each mix.flatMap((u) => u.classes) as c (c.id)}
             <span class="flex items-baseline gap-3 pt-1 text-sm text-zinc-300">
               <span class="flex-1 min-w-0">{shortName(c.nama)}</span>
-              <span class="tabular-nums shrink-0 {c.athletes === 1 ? 'text-amber-300' : ''}">{c.athletes} atlet</span>
+              <span class="tabular-nums shrink-0 {c.athletes === 1 ? 'text-amber-300' : ''}">{t("{n} atlet", { n: c.athletes })}</span>
             </span>
           {/each}
         </span>

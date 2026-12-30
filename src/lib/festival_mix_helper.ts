@@ -1,3 +1,5 @@
+import { t } from "$lib/i18n.svelte";
+
 /**
  * Merging small festival classes, so that everybody has an opponent.
  *
@@ -217,14 +219,14 @@ export const fullName = (name: string) => `FESTIVAL ${shortName(name).trim().toU
 export function mixNotes(names: string[]): string[] {
   const all = names.map(parseFestivalCategory);
   const notes: string[] = [];
-  if (all.some((p) => p.discipline === "kata") && all.some((p) => p.discipline === "kumite")) notes.push("kata campur kumite");
-  if (all.some((p) => p.gender === "putra") && all.some((p) => p.gender === "putri")) notes.push("putra campur putri");
+  if (all.some((p) => p.discipline === "kata") && all.some((p) => p.discipline === "kumite")) notes.push(t("kata campur kumite"));
+  if (all.some((p) => p.gender === "putra") && all.some((p) => p.gender === "putri")) notes.push(t("putra campur putri"));
   const tiers = all.filter((p) => p.ageTier > 0).map((p) => p.ageTier);
   const years = tiers.length > 1 ? Math.max(...tiers) - Math.min(...tiers) : 0;
-  if (years > 0) notes.push(years === 1 ? "beda umur" : `beda umur ${years} tingkat`);
+  if (years > 0) notes.push(years === 1 ? t("beda umur") : t("beda umur {n} tingkat", { n: years }));
   const kg = all.filter((p) => p.discipline === "kumite" && p.weightVal !== null).map((p) => p.weightVal!);
   const gap = kg.length > 1 ? Math.max(...kg) - Math.min(...kg) : 0;
-  if (gap > 5) notes.push(`beda berat ${gap} kg`);
+  if (gap > 5) notes.push(t("beda berat {n} kg", { n: gap }));
   return notes;
 }
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { byFit, mixNotes, nearestFor, shortName, unitFit, type MixUnit } from "$lib/festival_mix_helper";
   import { pop } from "$lib/motion";
   import Dialog, { FIELD } from "./Dialog.svelte";
@@ -43,12 +44,12 @@
   }
 </script>
 
-<Dialog title="Gabungkan {shortName(unit.nama)} dengan" width="max-w-2xl" {error} {busy} submit="Gabungkan" submitting="Menggabungkan…" disabled={!choice} {onclose} onsubmit={submit}>
+<Dialog title={t("Gabungkan {name} dengan", { name: shortName(unit.nama) })} width="max-w-2xl" {error} {busy} submit={t("Gabungkan")} submitting={t("Menggabungkan…")} disabled={!choice} {onclose} onsubmit={submit}>
   <div class="relative pb-3">
     <svg class="w-4 h-4 absolute left-3.5 top-[22px] -translate-y-1/2 text-zinc-400 pointer-events-none" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z" /></svg>
-    <input type="text" bind:value={search} placeholder="Cari kelas" aria-label="Cari kelas" class="{FIELD} pl-10" />
+    <input type="text" bind:value={search} placeholder={t("Cari nomor tanding")} aria-label={t("Cari nomor tanding")} class="{FIELD} pl-10" />
   </div>
-  <div class="h-[min(46vh,400px)] overflow-y-auto -mr-3 pr-3 space-y-1.5" role="group" aria-label="Kelas">
+  <div class="h-[min(46vh,400px)] overflow-y-auto -mr-3 pr-3 space-y-1.5" role="group" aria-label={t("Nomor tanding")}>
     {#each shown as others (key(others))}
       {@const on = key(others) === picked}
       {@const played = others.some((u) => u.played)}
@@ -71,11 +72,11 @@
           <span class="block font-semibold {played ? 'text-zinc-400' : 'text-white'}">{others.map((u) => shortName(u.nama)).join(" + ")}</span>
           {#if notes.length > 0 && !played}<span class="block text-[13px] {others.some((u) => unitFit(unit, u) === null) ? 'text-amber-300' : 'text-zinc-300'}">{notes.join(" · ")}</span>{/if}
         </span>
-        {#if isTip}<span class="shrink-0 h-6 px-2.5 rounded-full bg-amber-400 text-black text-xs font-bold flex items-center">Saran</span>{/if}
-        <span class="shrink-0 tabular-nums text-right text-zinc-300">{played ? "Sudah bertanding" : `${others.reduce((n, u) => n + u.athletes, 0)} atlet`}</span>
+        {#if isTip}<span class="shrink-0 h-6 px-2.5 rounded-full bg-amber-400 text-black text-xs font-bold flex items-center">{t("Saran")}</span>{/if}
+        <span class="shrink-0 tabular-nums text-right text-zinc-300">{played ? t("Sudah bertanding") : t("{n} atlet", { n: others.reduce((n, u) => n + u.athletes, 0) })}</span>
       </button>
     {:else}
-      <p class="py-14 text-center text-base font-semibold text-zinc-200">Tidak ada "{search.trim()}"</p>
+      <p class="py-14 text-center text-base font-semibold text-zinc-200">{t("Tidak ada \"{query}\"", { query: search.trim() })}</p>
     {/each}
   </div>
 </Dialog>

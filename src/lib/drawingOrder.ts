@@ -1,3 +1,5 @@
+import { t } from "$lib/i18n.svelte";
+
 /**
  * Order of the drawing ceremony: kata perorangan → kata beregu → kumite → kumite beregu.
  * Inside a group: age class (pra-usia dini … senior), putra before putri, lighter before
@@ -25,7 +27,7 @@ export function drawingGroup(c: OrderableCategory): number {
   return c.is_beregu ? 3 : 2;
 }
 
-export const DRAWING_GROUP_LABEL = ["KATA PERORANGAN", "KATA BEREGU", "KUMITE PERORANGAN", "KUMITE BEREGU"];
+export const drawingGroupLabel = (group: number): string => [t("KATA PERORANGAN"), t("KATA BEREGU"), t("KUMITE PERORANGAN"), t("KUMITE BEREGU")][group];
 
 function ageRank(name: string): number {
   const up = name.toUpperCase();

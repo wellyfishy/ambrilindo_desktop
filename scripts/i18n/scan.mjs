@@ -172,7 +172,9 @@ export function scan(file, source = readFileSync(join(ROOT, file), "utf8")) {
       if (parent?.type === "SwitchCase" && parent.test === node) return;
       if (parent?.type === "MemberExpression") return;
       if (/^(CallExpression|NewExpression)$/.test(parent?.type) && NOT_TEXT_CALL.test(calleeName(parent.callee) ?? "")) return;
-      if (looksLikeText(node.value) || LOWER.has(node.value.trim())) add("string", node, node.value, [], up.slice(0, -1), { property: parent?.type === "Property" && parent.value === node ? parent : null });
+      // a lower-case word that is a choice, not a text: { value: "kontingen" }, $state("kontingen"), onDraw("bagan")
+      const choice = (parent?.type === "Property" && /^(value|type|id|key|kind|by)$/.test(parent.key.name ?? "")) || (parent?.type === "CallExpression" && /^(\$state|onDraw|onNavigate)$/.test(calleeName(parent.callee) ?? ""));
+      if (looksLikeText(node.value) || (LOWER.has(node.value.trim()) && !choice)) add("string", node, node.value, [], up.slice(0, -1), { property: parent?.type === "Property" && parent.value === node ? parent : null });
       return;
     }
     if (node.type === "TemplateLiteral") {

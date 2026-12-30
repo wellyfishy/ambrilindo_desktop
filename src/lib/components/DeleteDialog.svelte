@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import type { Snippet } from "svelte";
   import Dialog from "./Dialog.svelte";
   import Tick from "./Tick.svelte";
@@ -24,7 +25,9 @@
     children?: Snippet;
   }
 
-  let { name, verb = ["Hapus", "Menghapus…"], lost = [], kept = [], agree = "", locked = false, busy = false, error = "", onclose, onconfirm, children }: Props = $props();
+  let { name, verb: given, lost = [], kept = [], agree = "", locked = false, busy = false, error = "", onclose, onconfirm, children }: Props = $props();
+
+  let verb = $derived(given ?? [t("Hapus"), t("Menghapus…")]);
 
   // What was ticked, not only that something was: a dialog opened again while it still closes is
   // the same one for Svelte, and the tick for one thing must never count for another.
@@ -54,7 +57,7 @@
     {/each}
     <li class="flex items-start gap-2.5 text-zinc-300">
       <svg class="w-5 h-5 text-zinc-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v5m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
-      <span>Tidak bisa dibatalkan</span>
+      <span>{t("Tidak bisa dibatalkan")}</span>
     </li>
   </ul>
   {#if agree}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { onMount, tick } from "svelte";
   import { invoke } from "$lib/api_client";
   import { eventData, reason } from "$lib/eventData.svelte";
@@ -53,10 +54,10 @@
   };
   const count = (key: Tab) => list.value.filter(inTab[key]).length;
   let tabs = $derived<ListTab<Tab>[]>([
-    { key: "all", label: "Semua", count: list.value.length },
-    { key: "has_athletes", label: "Ada atlet", count: count("has_athletes") },
-    { key: "no_athletes", label: "Belum ada atlet", count: count("no_athletes") },
-    { key: "no_logo", label: "Belum ada logo", count: count("no_logo"), warn: count("no_logo") > 0 },
+    { key: "all", label: t("Semua"), count: list.value.length },
+    { key: "has_athletes", label: t("Ada atlet"), count: count("has_athletes") },
+    { key: "no_athletes", label: t("Belum ada atlet"), count: count("no_athletes") },
+    { key: "no_logo", label: t("Belum ada logo"), count: count("no_logo"), warn: count("no_logo") > 0 },
   ]);
 
   let rows = $derived.by(() => {
@@ -92,7 +93,7 @@
     reader.onload = () => {
       if (form) form.file = { name: file.name, data: String(reader.result) };
     };
-    reader.onerror = () => (formError = "Gambar itu tidak bisa dibaca. Coba gambar lain.");
+    reader.onerror = () => (formError = t("Gambar itu tidak bisa dibaca. Coba gambar lain."));
     reader.readAsDataURL(file);
   }
 
@@ -101,7 +102,7 @@
     const { id, file } = form;
     const name = form.name.trim().toUpperCase();
     if (!name) {
-      formError = "Isi nama kontingennya dulu.";
+      formError = t("Isi nama kontingennya dulu.");
       nameField?.focus();
       return;
     }
@@ -166,7 +167,7 @@
 
 <ListPage
   bind:this={page}
-  noun="kontingen"
+  noun={t("kontingen", { ctx: "daftar" })}
   total={list.value.length}
   {rows}
   loaded={list.loaded}
@@ -175,32 +176,32 @@
   {tabs}
   bind:tab
   bind:search
-  searchHint="Cari nama kontingen"
+  searchHint={t("Cari nama kontingen")}
   view={sort}
   columns={[
-    { label: "Kontingen", picture: true },
-    { label: "Atlet", width: "w-56" },
-    { label: "Tombol", width: "w-28", silent: true },
+    { label: t("Kontingen"), picture: true },
+    { label: t("Atlet"), width: "w-56" },
+    { label: t("Tombol"), width: "w-28", silent: true },
   ]}
   icon="M4 22V4M4 4h13l-2 4 2 4H4"
 >
   {#snippet actions()}
     <button type="button" onclick={() => (isBulkOpen = true)} disabled={list.value.length === 0} class={SECONDARY}>
       <svg class="w-4 h-4 text-sky-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16l4.6-4.6a2 2 0 012.8 0L16 16m-2-2l1.6-1.6a2 2 0 012.8 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
-      Isi banyak logo
+      {t("Isi banyak logo")}
     </button>
     <button type="button" onclick={() => openForm()} class={PRIMARY}>
       <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14" /></svg>
-      Tambah kontingen
+      {t("Tambah kontingen")}
     </button>
   {/snippet}
 
   {#snippet filters()}
-    <select bind:value={sort} aria-label="Urutkan" class="h-10 bg-[#181a20] border border-white/[0.1] text-sm text-zinc-200 rounded-xl px-3 outline-none focus:border-white transition-colors cursor-pointer">
-      <option value="name_asc">Nama A–Z</option>
-      <option value="name_desc">Nama Z–A</option>
-      <option value="athletes_desc">Atlet terbanyak</option>
-      <option value="athletes_asc">Atlet paling sedikit</option>
+    <select bind:value={sort} aria-label={t("Urutkan")} class="h-10 bg-[#181a20] border border-white/[0.1] text-sm text-zinc-200 rounded-xl px-3 outline-none focus:border-white transition-colors cursor-pointer">
+      <option value="name_asc">{t("Nama A–Z")}</option>
+      <option value="name_desc">{t("Nama Z–A")}</option>
+      <option value="athletes_desc">{t("Atlet terbanyak")}</option>
+      <option value="athletes_asc">{t("Atlet paling sedikit")}</option>
     </select>
   {/snippet}
 
@@ -216,32 +217,32 @@
         </div>
         <div class="min-w-0">
           <p class="font-semibold text-white break-words">{nameOf(c)}</p>
-          {#if !c.logo}<p class="text-[13px] text-amber-300">Belum ada logo</p>{/if}
+          {#if !c.logo}<p class="text-[13px] text-amber-300">{t("Belum ada logo")}</p>{/if}
         </div>
       </div>
     </td>
     <td class="px-4 py-2">
-      <AthleteCount count={athletesOf(c)} onclick={() => onNavigate({ type: "roster", id: "athletes", name: "Atlet", filter: { utusanId: c.id } })} />
+      <AthleteCount count={athletesOf(c)} onclick={() => onNavigate({ type: "roster", id: "athletes", name: t("Atlet"), filter: { utusanId: c.id } })} />
     </td>
     <td class="px-4 py-2"><RowActions name={nameOf(c)} onedit={() => openForm(c)} ondelete={() => ((deleteError = ""), (toDelete = c))} /></td>
   {/snippet}
 
   {#snippet empty()}
-    <button type="button" onclick={() => openForm()} class={PRIMARY}>Tambah kontingen</button>
+    <button type="button" onclick={() => openForm()} class={PRIMARY}>{t("Tambah kontingen")}</button>
   {/snippet}
 </ListPage>
 
 {#if form}
-  <Dialog title={form.id ? "Ubah kontingen" : "Tambah kontingen"} submit="Simpan" busy={isSaving} error={formError} width="max-w-lg" onclose={() => (form = null)} onsubmit={() => save()}>
-    <label for="contingent-name" class={LABEL}>Nama kontingen</label>
-    <input data-first bind:this={nameField} id="contingent-name" type="text" bind:value={form.name} oninput={() => (formError = "")} placeholder="Contoh: KOTA SAMARINDA" autocomplete="off" class="{FIELD} font-semibold uppercase placeholder:normal-case placeholder:font-normal" />
+  <Dialog title={form.id ? t("Ubah kontingen") : t("Tambah kontingen")} submit={t("Simpan")} busy={isSaving} error={formError} width="max-w-lg" onclose={() => (form = null)} onsubmit={() => save()}>
+    <label for="contingent-name" class={LABEL}>{t("Nama kontingen")}</label>
+    <input data-first bind:this={nameField} id="contingent-name" type="text" bind:value={form.name} oninput={() => (formError = "")} placeholder={t("Contoh: KOTA SAMARINDA")} autocomplete="off" class="{FIELD} font-semibold uppercase placeholder:normal-case placeholder:font-normal" />
 
-    <p class="{LABEL} mt-4">Logo</p>
+    <p class="{LABEL} mt-4">{t("Logo")}</p>
     <div class="flex items-center gap-4">
       <div class="w-20 h-20 shrink-0 rounded-xl flex items-center justify-center p-2 {preview ? 'bg-white/[0.05]' : 'border-2 border-dashed border-white/20'}">
         {#key preview}
           {#if preview}
-            <img in:pop src={preview} alt="Logo {form.name}" class="max-w-full max-h-full object-contain" />
+            <img in:pop src={preview} alt={t("Logo {name}", { name: form.name })} class="max-w-full max-h-full object-contain" />
           {:else}
             <svg in:pop class="w-7 h-7 text-zinc-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16l4.6-4.6a2 2 0 012.8 0L16 16m-2-2l1.6-1.6a2 2 0 012.8 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
           {/if}
@@ -249,18 +250,18 @@
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <label class="{SECONDARY} focus-within:ring-2 focus-within:ring-white/40">
-          Pilih gambar
+          {t("Pilih gambar")}
           <input type="file" accept="image/png,image/jpeg,image/webp" onchange={chooseFile} class="sr-only" />
         </label>
-        <button type="button" onclick={() => (pickingLogo = true)} class={SECONDARY}>Pakai logo perguruan</button>
+        <button type="button" onclick={() => (pickingLogo = true)} class={SECONDARY}>{t("Pakai logo perguruan")}</button>
         {#if preview}
-          <button type="button" onclick={() => form && ((form.logo = null), (form.file = null))} class="h-10 px-3 rounded-xl text-sm font-semibold text-rose-300 hover:text-rose-200 hover:bg-rose-500/10 transition-colors cursor-pointer">Hapus logo</button>
+          <button type="button" onclick={() => form && ((form.logo = null), (form.file = null))} class="h-10 px-3 rounded-xl text-sm font-semibold text-rose-300 hover:text-rose-200 hover:bg-rose-500/10 transition-colors cursor-pointer">{t("Hapus logo")}</button>
         {/if}
       </div>
     </div>
     {#snippet extra()}
       {#if !form?.id}
-        <button type="button" onclick={() => save(true)} disabled={isSaving} class={SECONDARY}>Simpan, tambah lagi</button>
+        <button type="button" onclick={() => save(true)} disabled={isSaving} class={SECONDARY}>{t("Simpan, tambah lagi")}</button>
       {/if}
     {/snippet}
   </Dialog>
@@ -283,10 +284,10 @@
 
 {#if isBulkOpen}
   <BulkPictureModal
-    title="Isi banyak logo kontingen"
-    picture="logo"
-    owner="kontingen"
-    example="kota samarinda.png"
+    title={t("Isi banyak logo kontingen")}
+    picture={t("logo")}
+    owner={t("kontingen")}
+    example={t("kota samarinda.png")}
     owners={list.value.map((c) => ({ id: c.id, name: nameOf(c), hasPicture: !!c.logo }))}
     match={(fileName) => matchContingentLogo(fileName, list.value)}
     save={saveLogo}
@@ -296,7 +297,7 @@
     }}
     onDone={(n) => {
       isBulkOpen = false;
-      onShowToast(`${n} logo kontingen tersimpan.`);
+      onShowToast(t("{n} logo kontingen tersimpan.", { n }));
       void list.reload();
     }}
   />
@@ -305,7 +306,7 @@
 {#if toDelete}
   <DeleteDialog
     name={nameOf(toDelete)}
-    kept={athletesOf(toDelete) > 0 ? [`${athletesOf(toDelete)} atletnya tetap ada, tapi tanpa kontingen`] : []}
+    kept={athletesOf(toDelete) > 0 ? [t("{n} atletnya tetap ada, tapi tanpa kontingen", { n: athletesOf(toDelete) })] : []}
     busy={isDeleting}
     error={deleteError}
     onclose={() => (toDelete = null)}

@@ -9,11 +9,13 @@
 </script>
 
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { pop, popOut } from "$lib/motion";
 
   /** A button with the things that are not needed often. Grows out of its button. */
-  let { items, label = "Lainnya", disabled = false, small = false }: { items: MenuItem[]; label?: string; disabled?: boolean; /** Only the three dots: for a menu that is on every row. */ small?: boolean } = $props();
+  let { items, label: given, disabled = false, small = false }: { items: MenuItem[]; label?: string; disabled?: boolean; /** Only the three dots: for a menu that is on every row. */ small?: boolean } = $props();
 
+  let label = $derived(given ?? t("Lainnya"));
   let open = $state(false);
   let button = $state<HTMLButtonElement>();
 
@@ -55,7 +57,7 @@
     {/if}
   </button>
   {#if open}
-    <button type="button" class="fixed inset-0 z-30 cursor-default" data-still tabindex="-1" aria-label="Tutup menu" onclick={close}></button>
+    <button type="button" class="fixed inset-0 z-30 cursor-default" data-still tabindex="-1" aria-label={t("Tutup menu")} onclick={close}></button>
     <div
       role="menu"
       tabindex="-1"

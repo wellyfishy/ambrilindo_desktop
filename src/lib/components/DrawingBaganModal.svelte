@@ -14,6 +14,7 @@
 </script>
 
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { onMount, tick } from "svelte";
   import { slide } from "svelte/transition";
   import { invoke } from "$lib/api_client";
@@ -25,7 +26,7 @@
   import {
     clearLiveProgress,
     drawingGroup,
-    DRAWING_GROUP_LABEL,
+    drawingGroupLabel,
     loadLiveProgress,
     saveLiveProgress,
     sortForDrawing,
@@ -53,7 +54,7 @@
     onShowToast?: (msg: string) => void;
   }
 
-  let { eventId, eventName = "Event", liveSync = false, initialCategoryId, onClose, onComplete, onShowToast }: Props = $props();
+  let { eventId, eventName = t("Event"), liveSync = false, initialCategoryId, onClose, onComplete, onShowToast }: Props = $props();
 
   type Step = "pick" | "draw" | "done";
   type Tab = "new" | "all" | "drawn" | "played";
@@ -137,10 +138,10 @@
     const on = preset === "all" ? kumite : preset === "official" ? kumite.filter((c) => OFFICIAL.test(c.nama_nomor_tanding)) : [];
     vrIds = [...others, ...on.map((c) => c.id)];
   }
-  const APART = { both: "kontingen dan perguruan", kontingen: "kontingen", perguruan: "perguruan" };
+  const APART = $derived({ both: t("kontingen dan perguruan"), kontingen: t("kontingen"), perguruan: t("perguruan") });
   let nowSet = $derived([
-    ...(kumite.length > 0 ? [vrOn.length === 0 ? "Tanpa video review" : `Video review di ${vrOn.length} dari ${kumite.length} kelas kumite`] : []),
-    `Dipisah menurut ${APART[shuffleType]}`,
+    ...(kumite.length > 0 ? [vrOn.length === 0 ? t("Tanpa video review") : t("Video review di {n} dari {total} nomor tanding kumite", { n: vrOn.length, total: kumite.length })] : []),
+    t("Dipisah menurut {by}", { by: APART[shuffleType] }),
   ]);
 
   async function load(): Promise<void> {
@@ -150,7 +151,7 @@
       chosen = chosen.filter((id) => categories.some((c) => c.id === id && !drawingBlocked(c)));
       loadError = "";
     } catch (err) {
-      if (loaded && !loadError) error = `Gagal memuat nomor tanding: ${reason(err)}`;
+      if (loaded && !loadError) error = t("Nomor tanding belum bisa dimuat: {err}", { err: reason(err) });
       else loadError = reason(err);
     }
     loaded = true;
@@ -259,7 +260,7 @@
       roundRobin = null;
       await load();
       onComplete({ silentToast: true });
-      onShowToast?.(`Bagan round robin ${c.nama_nomor_tanding} dibuat (${bouts(c)} partai).`);
+      onShowToast?.(t("Bagan round robin {name} dibuat ({n} partai).", { name: c.nama_nomor_tanding, n: bouts(c) }));
     } catch (err) {
       rrError = reason(err);
     } finally {
@@ -302,12 +303,12 @@
     if (!all) return [];
     const festival = all.filter((b) => isFestivalName(b.nama_bagan)).length;
     const bob = all.filter((b) => b.is_bob).length;
-    const also = [festival && `${festival} bagan festival`, bob && `${bob} bagan BOB`].filter(Boolean).join(" dan ");
+    const also = [festival && t("{n} bagan festival", { n: festival }), bob && t("{n} bagan Best of the Best", { n: bob })].filter(Boolean).join(", ");
     const done = all.reduce((n, b) => n + (b.finished_matches ?? 0), 0);
     return [
-      `Semua ${all.length} bagan${also ? `, termasuk ${also}` : ""}`,
-      ...(done > 0 ? [`Skor dan juara dari ${done} partai yang sudah selesai`] : []),
-      ...(liveSync ? ["Bagan yang sudah ada di web"] : []),
+      t("Semua {n} bagan{note}", { n: all.length, note: also ? t(", termasuk {also}", { also }) : "" }),
+      ...(done > 0 ? [t("Skor dan juara dari {n} partai yang sudah selesai", { n: done })] : []),
+      ...(liveSync ? [t("Bagan yang sudah ada di web")] : []),
     ];
   });
 
@@ -322,7 +323,7 @@
 {#snippet steps()}
   {#if step !== "done"}
     <ol class="flex items-center gap-1.5 text-sm font-semibold ml-auto mr-1">
-      {#each [["pick", "Pilih nomor"], ["draw", "Drawing"]] as [key, label], i (key)}
+      {#each [["pick", t("Pilih nomor tanding")], ["draw", t("Drawing")]] as [key, label], i (key)}
         {@const on = step === key}
         {#if i > 0}<li class="w-6 h-px bg-white/20" aria-hidden="true"></li>{/if}
         <li>
@@ -365,21 +366,21 @@
       {/if}
       <span class="flex-1 min-w-0 truncate font-semibold {blocked ? 'text-zinc-400' : 'text-white'}" title={c.nama_nomor_tanding}>{c.nama_nomor_tanding}</span>
       {#if (c.athletes_not_in_bagan ?? 0) > 0}
-        <span class="shrink-0 text-rose-300 font-semibold">{c.athletes_not_in_bagan} atlet belum masuk bagan</span>
+        <span class="shrink-0 text-rose-300 font-semibold">{t("{n} atlet belum masuk bagan", { n: c.athletes_not_in_bagan })}</span>
       {/if}
       {#if blocked}
         <span class="shrink-0 text-zinc-400">{blocked}</span>
       {:else if c.bagan_count > 0}
-        <span class="shrink-0 {on ? 'text-amber-300 font-semibold' : 'text-zinc-400'}">{on ? "Bagan lama diganti" : "Sudah drawing"}</span>
+        <span class="shrink-0 {on ? 'text-amber-300 font-semibold' : 'text-zinc-400'}">{on ? t("Bagan lama diganti") : t("Sudah drawing")}</span>
       {/if}
       {#if c.athlete_count > 0}
-        <span class="shrink-0 w-[4.5rem] text-right text-zinc-300 tabular-nums">{c.athlete_count} {c.is_beregu ? "tim" : "atlet"}</span>
+        <span class="shrink-0 w-[4.5rem] text-right text-zinc-300 tabular-nums">{c.is_beregu ? t("{n} tim", { n: c.athlete_count }) : t("{n} atlet", { n: c.athlete_count })}</span>
       {/if}
     </button>
     {#if c.bagan_count === 0 && c.athlete_count >= 2 && c.athlete_count <= 10}
-      <button type="button" onclick={() => ((rrError = ""), (roundRobin = c))} aria-label="Round robin untuk {c.nama_nomor_tanding}" class="h-9 px-3 rounded-lg text-[13px] font-semibold text-zinc-300 hover:text-white hover:bg-white/[0.08] border border-white/[0.12] transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">Round robin</button>
+      <button type="button" onclick={() => ((rrError = ""), (roundRobin = c))} aria-label={t("Round robin untuk {name}", { name: c.nama_nomor_tanding })} class="h-9 px-3 rounded-lg text-[13px] font-semibold text-zinc-300 hover:text-white hover:bg-white/[0.08] border border-white/[0.12] transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">{t("Round robin")}</button>
     {:else if c.bagan_count > 0}
-      <button type="button" onclick={() => ((deleteError = ""), (toDelete = c))} aria-label="Hapus bagan {c.nama_nomor_tanding}" title="Hapus bagan" class="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-400 hover:text-rose-300 hover:bg-rose-500/10 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300/60">
+      <button type="button" onclick={() => ((deleteError = ""), (toDelete = c))} aria-label={t("Hapus bagan {name}", { name: c.nama_nomor_tanding })} title={t("Hapus bagan")} class="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-400 hover:text-rose-300 hover:bg-rose-500/10 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300/60">
         <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
       </button>
     {/if}
@@ -389,14 +390,14 @@
 {#snippet pick()}
   <div class="flex flex-wrap items-center gap-2.5 pb-3">
     <Segmented
-      label="Tampilkan"
+      label={t("Tampilkan")}
       value={tab}
       onpick={(v) => (tab = v)}
-      options={([["all", "Semua"], ["new", "Belum drawing"], ["drawn", "Sudah drawing"], ["played", "Sudah bertanding"]] as [Tab, string][]).map(([value, label]) => ({ value, label, count: loaded && !loadError ? found.filter(inTab[value]).length : undefined }))}
+      options={([["all", t("Semua")], ["new", t("Belum drawing")], ["drawn", t("Sudah drawing")], ["played", t("Sudah bertanding")]] as [Tab, string][]).map(([value, label]) => ({ value, label, count: loaded && !loadError ? found.filter(inTab[value]).length : undefined }))}
     />
     <div class="relative flex-1 min-w-48">
       <svg class="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z" /></svg>
-      <input data-first type="text" bind:value={search} placeholder="Cari nomor tanding" aria-label="Cari nomor tanding" class="{FIELD} pl-10" />
+      <input data-first type="text" bind:value={search} placeholder={t("Cari nomor tanding")} aria-label={t("Cari nomor tanding")} class="{FIELD} pl-10" />
     </div>
   </div>
 
@@ -405,19 +406,19 @@
       <div out:bonesOut class="bones absolute inset-0 space-y-2 z-10" aria-hidden="true">
         {#each Array.from({ length: 9 }) as _, i (i)}<div class="bone h-12" style="opacity: {1 - i * 0.09}"></div>{/each}
       </div>
-      <p class="sr-only" role="status">Memuat nomor tanding</p>
+      <p class="sr-only" role="status">{t("Memuat nomor tanding")}</p>
     {:else if loadError}
       <div class="m-auto text-center space-y-4">
         <p class="text-sm text-rose-200 max-w-md select-text">{loadError}</p>
-        <button type="button" onclick={start} class="{PRIMARY} mx-auto">Coba lagi</button>
+        <button type="button" onclick={start} class="{PRIMARY} mx-auto">{t("Coba lagi")}</button>
       </div>
     {:else if categories.length === 0}
-      <p class="m-auto text-base font-semibold text-zinc-300">Belum ada nomor tanding</p>
+      <p class="m-auto text-base font-semibold text-zinc-300">{t("Belum ada nomor tanding")}</p>
     {:else if shown.length === 0}
       <div class="m-auto text-center space-y-4">
-        <p class="text-base font-semibold text-zinc-200">{search.trim() ? `Tidak ada "${search.trim()}" di sini` : tab === "new" ? "Semua nomor sudah drawing" : "Belum ada"}</p>
+        <p class="text-base font-semibold text-zinc-200">{search.trim() ? t("Tidak ada \"{query}\" di sini", { query: search.trim() }) : tab === "new" ? t("Semua nomor tanding sudah drawing") : t("Belum ada")}</p>
         {#if tab !== "all" || search}
-          <button type="button" onclick={() => ((search = ""), (tab = "all"))} class="{SECONDARY} mx-auto">Tampilkan semua</button>
+          <button type="button" onclick={() => ((search = ""), (tab = "all"))} class="{SECONDARY} mx-auto">{t("Tampilkan semua")}</button>
         {/if}
       </div>
     {:else}
@@ -425,10 +426,10 @@
         <div class="flex items-center justify-between gap-3 pb-2 shrink-0">
           <button type="button" role="checkbox" aria-checked={freeChosen === free.length ? true : freeChosen > 0 ? "mixed" : false} onclick={toggleShown} class="h-10 px-3.5 -ml-px rounded-xl flex items-center gap-3 text-sm font-semibold text-zinc-200 hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60">
             <Tick on={freeChosen === free.length} some={freeChosen > 0} />
-            Pilih semua yang tampil
+            {t("Pilih semua yang tampil")}
           </button>
           {#if chosen.length > 0}
-            <button type="button" in:pop onclick={() => (chosen = [])} class="h-10 px-3 rounded-xl text-sm font-semibold text-zinc-400 hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60">Kosongkan pilihan ({chosen.length})</button>
+            <button type="button" in:pop onclick={() => (chosen = [])} class="h-10 px-3 rounded-xl text-sm font-semibold text-zinc-400 hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60">{t("Kosongkan pilihan ({n})", { n: chosen.length })}</button>
           {/if}
         </div>
       {/if}
@@ -436,13 +437,13 @@
         <div class="space-y-1.5" use:dealChildren={tab}>
           {#each shown as c, i (c.id)}
             {#if i === 0 || drawingGroup(shown[i - 1]) !== drawingGroup(c)}
-              <h4 class="text-[13px] font-semibold text-zinc-400 {i > 0 ? 'pt-3' : ''} pb-0.5">{capital(DRAWING_GROUP_LABEL[drawingGroup(c)])}</h4>
+              <h4 class="text-[13px] font-semibold text-zinc-400 {i > 0 ? 'pt-3' : ''} pb-0.5">{capital(drawingGroupLabel(drawingGroup(c)))}</h4>
             {/if}
             {@render categoryRow(c)}
           {/each}
           {#if tab !== "new" && !search.trim() && categories.some((c) => c.bagan_count > 0)}
             <div class="pt-6 pb-1 flex justify-center">
-              <button type="button" onclick={askDeleteAll} class="h-10 px-4 rounded-xl text-sm font-semibold text-rose-300/90 hover:text-rose-200 hover:bg-rose-500/10 border border-rose-500/25 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300/60">Hapus semua bagan…</button>
+              <button type="button" onclick={askDeleteAll} class="h-10 px-4 rounded-xl text-sm font-semibold text-rose-300/90 hover:text-rose-200 hover:bg-rose-500/10 border border-rose-500/25 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300/60">{t("Hapus semua bagan…")}</button>
             </div>
           {/if}
         </div>
@@ -452,7 +453,7 @@
 {/snippet}
 
 {#snippet how()}
-  <div class="grid grid-cols-2 gap-3" role="group" aria-label="Cara drawing">
+  <div class="grid grid-cols-2 gap-3" role="group" aria-label={t("Cara drawing")}>
     {#each [false, true] as isLive (isLive)}
       {@const on = live.enabled === isLive}
       <button
@@ -466,7 +467,7 @@
         {:else}
           <svg class="w-12 h-12 shrink-0 {on ? 'text-amber-300' : 'text-zinc-400'} transition-colors" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 10h10v10H6M6 28h10v10H6M16 15h8v18h-8M24 24h8" /><path d="M34 24l3.5 3.5L43 20" /></svg>
         {/if}
-        <span class="text-base font-bold leading-snug">{isLive ? "Live di layar besar, satu per satu" : "Langsung jadi semua"}</span>
+        <span class="text-base font-bold leading-snug">{isLive ? t("Live di layar besar, satu per satu") : t("Langsung semuanya")}</span>
       </button>
     {/each}
   </div>
@@ -475,35 +476,35 @@
     {#if live.enabled}
       <div transition:slide={{ duration: isCalm() ? 0 : 240 }}>
         <div class="mb-3 p-3.5 rounded-xl bg-[#111215] border border-white/[0.1] grid grid-cols-[auto_1fr] items-center gap-x-5 gap-y-3 text-sm font-semibold text-zinc-300">
-          <span>Hasil muncul</span>
+          <span>{t("Hasil muncul")}</span>
           <div class="flex flex-wrap items-center gap-3">
-            <Segmented label="Hasil muncul" value={Number(live.durationSec) > 0} onpick={(auto) => (live.durationSec = auto ? seconds : 0)} options={[{ value: true, label: "Setelah hitung mundur" }, { value: false, label: "Saat tombol ditekan" }]} />
+            <Segmented label={t("Hasil muncul")} value={Number(live.durationSec) > 0} onpick={(auto) => (live.durationSec = auto ? seconds : 0)} options={[{ value: true, label: t("Setelah hitung mundur") }, { value: false, label: t("Saat tombol ditekan") }]} />
             {#if Number(live.durationSec) > 0}
               <span in:pop class="inline-flex items-center gap-1.5">
-                <button type="button" onclick={() => setSeconds(seconds - 1)} disabled={seconds <= 1} aria-label="Kurangi satu detik" class="w-10 h-10 rounded-xl border border-white/[0.12] text-lg text-zinc-200 hover:bg-white/[0.08] cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">−</button>
-                <input type="number" min="1" max="600" value={seconds} onchange={(e) => { setSeconds(Number(e.currentTarget.value)); e.currentTarget.value = String(seconds); }} aria-label="Lama hitung mundur dalam detik" class="w-14 h-10 bg-transparent text-center text-base font-bold text-white tabular-nums rounded-lg border border-white/[0.12] focus:border-white outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none" />
-                <button type="button" onclick={() => setSeconds(seconds + 1)} disabled={seconds >= 600} aria-label="Tambah satu detik" class="w-10 h-10 rounded-xl border border-white/[0.12] text-lg text-zinc-200 hover:bg-white/[0.08] cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">+</button>
-                <span class="text-zinc-300">detik</span>
+                <button type="button" onclick={() => setSeconds(seconds - 1)} disabled={seconds <= 1} aria-label={t("Kurangi satu detik")} class="w-10 h-10 rounded-xl border border-white/[0.12] text-lg text-zinc-200 hover:bg-white/[0.08] cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">−</button>
+                <input type="number" min="1" max="600" value={seconds} onchange={(e) => { setSeconds(Number(e.currentTarget.value)); e.currentTarget.value = String(seconds); }} aria-label={t("Lama hitung mundur (detik)")} class="w-14 h-10 bg-transparent text-center text-base font-bold text-white tabular-nums rounded-lg border border-white/[0.12] focus:border-white outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none" />
+                <button type="button" onclick={() => setSeconds(seconds + 1)} disabled={seconds >= 600} aria-label={t("Tambah satu detik")} class="w-10 h-10 rounded-xl border border-white/[0.12] text-lg text-zinc-200 hover:bg-white/[0.08] cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">+</button>
+                <span class="text-zinc-300">{t("detik")}</span>
               </span>
             {/if}
           </div>
-          <span>Pindah nomor</span>
-          <div><Segmented label="Pindah nomor" value={!!live.autoNext} onpick={(v) => (live.autoNext = v)} options={[{ value: true, label: "Otomatis" }, { value: false, label: "Saat tombol ditekan" }]} /></div>
-          <span>Nama diacak</span>
-          <div><Segmented label="Kecepatan mengacak nama" value={Number(live.shuffleMs)} onpick={(v) => (live.shuffleMs = v)} options={[{ value: 20, label: "Sangat cepat" }, { value: 50, label: "Cepat" }, { value: 100, label: "Sedang" }, { value: 200, label: "Pelan" }]} /></div>
+          <span>{t("Pindah nomor tanding")}</span>
+          <div><Segmented label={t("Pindah nomor tanding")} value={!!live.autoNext} onpick={(v) => (live.autoNext = v)} options={[{ value: true, label: t("Otomatis") }, { value: false, label: t("Saat tombol ditekan") }]} /></div>
+          <span>{t("Nama diacak")}</span>
+          <div><Segmented label={t("Kecepatan mengacak nama")} value={Number(live.shuffleMs)} onpick={(v) => (live.shuffleMs = v)} options={[{ value: 20, label: t("Sangat cepat") }, { value: 50, label: t("Cepat") }, { value: 100, label: t("Sedang") }, { value: 200, label: t("Pelan") }]} /></div>
         </div>
       </div>
     {/if}
 
-    <Fold title="Pengaturan" now={nowSet}>
+    <Fold title={t("Pengaturan")} now={nowSet}>
       <div class="space-y-2">
-        <h4 class="text-sm font-semibold text-zinc-300">Atlet dipisah menurut</h4>
-        <Segmented label="Atlet dipisah menurut" value={shuffleType} onpick={(v) => (shuffleType = v)} options={[{ value: "both", label: "Kontingen dan perguruan" }, { value: "kontingen", label: "Kontingen" }, { value: "perguruan", label: "Perguruan" }]} />
+        <h4 class="text-sm font-semibold text-zinc-300">{t("Atlet dipisah menurut")}</h4>
+        <Segmented label={t("Atlet dipisah menurut")} value={shuffleType} onpick={(v) => (shuffleType = v)} options={[{ value: "both", label: t("Kontingen dan perguruan") }, { value: "kontingen", label: t("Kontingen") }, { value: "perguruan", label: t("Perguruan") }]} />
       </div>
       {#if kumite.length > 0}
         <div class="space-y-2">
-          <h4 class="text-sm font-semibold text-zinc-300">Video review</h4>
-          <Segmented label="Video review" value={vrPreset} onpick={setVr} options={[{ value: "none", label: "Tidak dipakai" }, { value: "official", label: "Kadet, Junior, Senior" }, { value: "all", label: "Semua kumite" }]} />
+          <h4 class="text-sm font-semibold text-zinc-300">{t("Video review")}</h4>
+          <Segmented label={t("Video review")} value={vrPreset} onpick={setVr} options={[{ value: "none", label: t("Tidak dipakai") }, { value: "official", label: t("Kadet, Junior, Senior") }, { value: "all", label: t("Semua kumite") }]} />
           <div class="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto pt-0.5">
             {#each kumite as c (c.id)}
               {@const on = vrIds.includes(c.id)}
@@ -518,15 +519,15 @@
   </div>
 
   <div class="pt-4">
-    <h4 class="pb-2 text-sm font-semibold text-zinc-300">{live.enabled ? "Urutan drawing" : "Yang di-drawing"}</h4>
+    <h4 class="pb-2 text-sm font-semibold text-zinc-300">{live.enabled ? t("Urutan drawing") : "Yang di-drawing"}</h4>
     <ol class="rounded-xl border border-white/[0.08] bg-[#111215] divide-y divide-white/[0.05] text-sm">
       {#each picked as c, i (c.id)}
         <li class="flex items-center gap-3 px-3.5 h-10">
           <span class="w-6 text-right text-zinc-400 tabular-nums shrink-0">{i + 1}</span>
           <span class="flex-1 min-w-0 truncate font-semibold text-white" title={c.nama_nomor_tanding}>{c.nama_nomor_tanding}</span>
-          {#if c.is_kumite && vrIds.includes(c.id)}<span class="text-zinc-400 shrink-0">Video review</span>{/if}
-          {#if c.bagan_count > 0}<span class="text-amber-300 font-semibold shrink-0">Bagan lama diganti</span>{/if}
-          <span class="w-[4.5rem] text-right text-zinc-300 tabular-nums shrink-0">{c.athlete_count} {c.is_beregu ? "tim" : "atlet"}</span>
+          {#if c.is_kumite && vrIds.includes(c.id)}<span class="text-zinc-400 shrink-0">{t("Video review")}</span>{/if}
+          {#if c.bagan_count > 0}<span class="text-amber-300 font-semibold shrink-0">{t("Bagan lama diganti")}</span>{/if}
+          <span class="w-[4.5rem] text-right text-zinc-300 tabular-nums shrink-0">{c.is_beregu ? t("{n} tim", { n: c.athlete_count }) : t("{n} atlet", { n: c.athlete_count })}</span>
         </li>
       {/each}
     </ol>
@@ -535,16 +536,16 @@
 
 <div inert={!!ceremony}>
   <Dialog
-    title={step !== "done" ? "Drawing otomatis" : result?.stoppedLive ? "Drawing live berhenti dulu" : "Drawing selesai"}
+    title={step !== "done" ? t("Drawing otomatis") : result?.stoppedLive ? t("Drawing live dihentikan sementara") : t("Drawing selesai")}
     width="max-w-4xl"
     outside={false}
     aside={steps}
     {error}
     {busy}
-    submit={step === "pick" ? (picked.length > 0 ? `Lanjut dengan ${picked.length} nomor` : "Lanjut") : step === "draw" ? (live.enabled ? "Buka layar live" : `Drawing ${picked.length} nomor`) : undefined}
-    submitting="Drawing {picked.length} nomor…"
+    submit={step === "pick" ? (picked.length > 0 ? t("Lanjut dengan {n} nomor tanding", { n: picked.length }) : t("Lanjut")) : step === "draw" ? (live.enabled ? t("Buka layar live") : t("Drawing {n} nomor tanding", { n: picked.length })) : undefined}
+    submitting={t("Drawing {n} nomor tanding…", { n: picked.length })}
     disabled={picked.length === 0}
-    cancelLabel={step === "draw" ? "Kembali" : "Batal"}
+    cancelLabel={step === "draw" ? t("Kembali") : t("Batal")}
     oncancel={step === "draw" ? () => goto("pick") : onClose}
     onclose={onClose}
     onsubmit={() => (step === "pick" ? goto("draw") : begin())}
@@ -554,9 +555,9 @@
       {#if step === "pick" && resumeAt >= 0 && loaded}
         <div transition:slide={{ duration: isCalm() ? 0 : 220 }}>
           <div class="mb-4 pl-4 pr-2 py-2 rounded-xl bg-amber-500/10 border border-amber-400/35 flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
-            <span class="flex-1 min-w-60 text-amber-100">Drawing live berhenti sebelum <b class="text-white">{resumable[resumeAt].nama_nomor_tanding}</b> ({resumeAt} dari {resumable.length} sudah drawing)</span>
-            <button type="button" onclick={forgetStopped} class={SECONDARY}>Lupakan</button>
-            <button type="button" onclick={() => startLive(resumable, resumeAt)} class={PRIMARY}>Teruskan live</button>
+            <span class="flex-1 min-w-60 text-amber-100">{t("Drawing live berhenti sebelum")} <b class="text-white">{resumable[resumeAt].nama_nomor_tanding}</b> {t("({n} dari {total} sudah drawing)", { n: resumeAt, total: resumable.length })}</span>
+            <button type="button" onclick={forgetStopped} class={SECONDARY}>{t("Abaikan")}</button>
+            <button type="button" onclick={() => startLive(resumable, resumeAt)} class={PRIMARY}>{t("Teruskan live")}</button>
           </div>
         </div>
       {/if}
@@ -573,8 +574,8 @@
   </Dialog>
 
   {#if askReplace}
-    <Dialog title="Ganti bagan lama di {replaced.length} nomor?" submit={live.enabled ? "Ganti, buka layar live" : "Ganti dan drawing"} onclose={() => (askReplace = false)} onsubmit={draw}>
-      <p class="pb-3 text-sm text-amber-200 flex items-center gap-2.5">{@render star()}Susunan yang lama hilang, termasuk yang dibuat manual.</p>
+    <Dialog title={t("Ganti bagan lama di {n} nomor tanding?", { n: replaced.length })} submit={live.enabled ? t("Ganti, buka layar live") : t("Ganti dan drawing")} onclose={() => (askReplace = false)} onsubmit={draw}>
+      <p class="pb-3 text-sm text-amber-200 flex items-center gap-2.5">{@render star()}{t("Susunan yang lama hilang, termasuk yang dibuat manual.")}</p>
       <ul class="max-h-60 overflow-y-auto rounded-xl bg-[#111215] border border-white/[0.08] divide-y divide-white/[0.05] text-sm">
         {#each replaced as c (c.id)}<li class="px-3.5 py-2.5 text-zinc-200">{c.nama_nomor_tanding}</li>{/each}
       </ul>
@@ -582,9 +583,9 @@
   {/if}
 
   {#if roundRobin}
-    <Dialog title="Buat bagan round robin?" submit="Buat bagan" submitting="Membuat…" busy={rrBusy} error={rrError} onclose={() => (roundRobin = null)} onsubmit={createRoundRobin}>
+    <Dialog title={t("Buat bagan round robin?")} submit={t("Buat bagan")} submitting={t("Membuat…")} busy={rrBusy} error={rrError} onclose={() => (roundRobin = null)} onsubmit={createRoundRobin}>
       <p class="text-base font-bold text-white">{roundRobin.nama_nomor_tanding}</p>
-      <p class="pt-1.5 text-sm text-zinc-300">Semua {roundRobin.athlete_count} {roundRobin.is_beregu ? "tim" : "atlet"} saling bertemu: <b class="text-white">{bouts(roundRobin)} partai</b></p>
+      <p class="pt-1.5 text-sm text-zinc-300">{roundRobin.is_beregu ? t("Semua {n} tim saling bertemu:", { n: roundRobin.athlete_count }) : t("Semua {n} atlet saling bertemu:", { n: roundRobin.athlete_count })} <b class="text-white">{t("{n} partai", { n: bouts(roundRobin) })}</b></p>
     </Dialog>
   {/if}
 
@@ -592,9 +593,9 @@
     {@const c = toDelete}
     <DeleteDialog
       name="bagan {c.nama_nomor_tanding}"
-      lost={[`Susunan ${c.bagan_count} bagan`, ...(played(c) ? [`Skor dan juara dari ${c.finished_matches} partai yang sudah selesai`] : []), ...(liveSync ? ["Bagan ini di web"] : [])]}
-      kept={["Atletnya tetap terdaftar, nomor ini bisa di-drawing lagi"]}
-      agree={played(c) ? "Ya, hasil partainya boleh hilang" : ""}
+      lost={[t("Susunan {n} bagan", { n: c.bagan_count }), ...(played(c) ? [t("Skor dan juara dari {n} partai yang sudah selesai", { n: c.finished_matches })] : []), ...(liveSync ? [t("Bagan ini di web")] : [])]}
+      kept={[t("Atletnya tetap terdaftar dan bisa di-drawing lagi")]}
+      agree={played(c) ? t("Ya, hasil partainya boleh hilang") : ""}
       busy={deleting}
       error={deleteError}
       onclose={() => (toDelete = null)}
@@ -606,8 +607,8 @@
     <DeleteDialog
       name="semua bagan"
       lost={allLost}
-      kept={["Atlet, kontingen dan nomor tanding"]}
-      agree="Ya, hapus semua bagan di event ini"
+      kept={[t("Atlet, kontingen, dan nomor tanding")]}
+      agree={t("Ya, hapus semua bagan di event ini")}
       busy={deleting}
       error={deleteError}
       onclose={() => (all = null)}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { PERGURUAN_LOGOS, type PerguruanLogoItem } from "$lib/perguruan_logos";
   import Dialog, { FIELD } from "./Dialog.svelte";
 
@@ -17,12 +18,12 @@
   });
 </script>
 
-<Dialog title="Pilih logo perguruan" width="max-w-3xl" onclose={onClose}>
-  <input data-first type="text" bind:value={search} placeholder="Cari nama perguruan" aria-label="Cari nama perguruan" autocomplete="off" class={FIELD} />
+<Dialog title={t("Pilih logo perguruan")} width="max-w-3xl" onclose={onClose}>
+  <input data-first type="text" bind:value={search} placeholder={t("Cari nama perguruan")} aria-label={t("Cari nama perguruan")} autocomplete="off" class={FIELD} />
   <!-- As high as it can be, so the dialog does not shrink while typing -->
   <div class="mt-4 h-[52vh] overflow-y-auto -mx-1 px-1">
     {#if found.length === 0}
-      <p class="py-16 text-center text-sm text-zinc-300">"{search.trim()}" tidak ditemukan</p>
+      <p class="py-16 text-center text-sm text-zinc-300">{t("\"{query}\" tidak ditemukan", { query: search.trim() })}</p>
     {:else}
       <div class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2.5 py-1">
         {#each found as item (item.slug)}

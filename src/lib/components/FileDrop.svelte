@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { SECONDARY } from "./ListPage.svelte";
 
   interface Props {
@@ -76,7 +77,7 @@
     </label>
     {#if many}
       <label class="{SECONDARY} focus-within:ring-2 focus-within:ring-white/40">
-        Pilih folder
+        {t("Pilih folder")}
         <input type="file" multiple webkitdirectory {disabled} onchange={chosen} class="sr-only" />
       </label>
     {/if}

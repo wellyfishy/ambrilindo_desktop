@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { printWithOrientation } from "$lib/print_helper";
   import { FORKI_LOGO_DATA_URL, AMBRILINDO_LOGO_DATA_URL } from "$lib/assets_base64";
   import { modal } from "$lib/modal";
@@ -58,18 +59,18 @@
   );
 </script>
 
-<div use:modal={{ onescape: onclose }} role="dialog" aria-modal="true" aria-label="Cetak roster festival" class="fixed inset-0 z-50 bg-[#111215] flex flex-col overflow-y-auto px-6 pb-6 select-text text-black table-roster-modal-wrapper">
+<div use:modal={{ onescape: onclose }} role="dialog" aria-modal="true" aria-label={t("Cetak roster festival")} class="fixed inset-0 z-50 bg-[#111215] flex flex-col overflow-y-auto px-6 pb-6 select-text text-black table-roster-modal-wrapper">
   <div class="no-print sticky top-0 z-10 bg-[#111215] py-4 mb-2 flex flex-wrap items-center gap-3 text-zinc-200 w-full max-w-[210mm] mx-auto select-none">
-    <h3 class="text-lg font-black text-white tracking-tight">Cetak roster</h3>
+    <h3 class="text-lg font-black text-white tracking-tight">{t("Cetak roster")}</h3>
     <Segmented
-      label="Tatami yang dicetak"
+      label={t("Tatami yang dicetak")}
       value={tatamiId}
       onpick={(v) => (tatamiId = v)}
-      options={[{ value: "all", label: "Semua" }, ...data.sections.map((s) => ({ value: s.tatami_id, label: `Tatami ${s.tatami_number}`, off: s.categories.length === 0 ? "Belum ada kelas" : undefined }))]}
+      options={[{ value: "all", label: t("Semua") }, ...data.sections.map((s) => ({ value: s.tatami_id, label: t("Tatami {number}", { number: s.tatami_number }), off: s.categories.length === 0 ? t("Belum ada nomor tanding") : undefined }))]}
     />
     <div class="ml-auto flex items-center gap-2">
-      <button type="button" onclick={onclose} class={SECONDARY}>Tutup</button>
-      <button type="button" data-first onclick={() => printWithOrientation("portrait", "8mm")} disabled={printSections.length === 0} class={PRIMARY}>Cetak</button>
+      <button type="button" onclick={onclose} class={SECONDARY}>{t("Tutup")}</button>
+      <button type="button" data-first onclick={() => printWithOrientation("portrait", "8mm")} disabled={printSections.length === 0} class={PRIMARY}>{t("Cetak")}</button>
     </div>
   </div>
 
@@ -90,14 +91,14 @@
               <div class="roster-kop-meta">{printKopMeta}</div>
             {/if}
             <div class="roster-kop-doc">
-              ROSTER FESTIVAL{#if printEventLine}<span class="roster-kop-event">  •  {printEventLine}</span>{/if}
+              {t("ROSTER FESTIVAL")}{#if printEventLine}<span class="roster-kop-event">  •  {printEventLine}</span>{/if}
             </div>
           </div>
         </div>
 
         <div class="roster-tatami-banner">
-          <span class="roster-tatami-title">TATAMI {sec.tatami_number}</span>
-          <span class="roster-tatami-meta">{sec.categories.length} KATEGORI  •  {sec.total_athletes} ATLET</span>
+          <span class="roster-tatami-title">{t("TATAMI {number}", { number: sec.tatami_number })}</span>
+          <span class="roster-tatami-meta">{t("{n} KATEGORI • {athletes} ATLET", { n: sec.categories.length, athletes: sec.total_athletes })}</span>
         </div>
 
         <table class="roster-table">
@@ -111,12 +112,12 @@
           </colgroup>
           <thead>
             <tr>
-              <th>No</th>
-              <th class="text-left">Nama</th>
-              <th class="text-left">Perguruan</th>
-              <th class="text-left">Utusan</th>
-              <th>Sabuk</th>
-              <th>Checklist</th>
+              <th>{t("No")}</th>
+              <th class="text-left">{t("Nama")}</th>
+              <th class="text-left">{t("Perguruan")}</th>
+              <th class="text-left">{t("Kontingen")}</th>
+              <th>{t("Sabuk")}</th>
+              <th>{t("Cek")}</th>
             </tr>
           </thead>
           <tbody>

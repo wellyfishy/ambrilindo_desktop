@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { onMount, tick } from "svelte";
   import { invoke } from "$lib/api_client";
   import { eventData, reason } from "$lib/eventData.svelte";
@@ -39,9 +40,9 @@
 
   let withAthletes = $derived(list.value.filter((p) => p.athlete_count > 0).length);
   let tabs = $derived<ListTab<Tab>[]>([
-    { key: "all", label: "Semua", count: list.value.length },
-    { key: "has_athletes", label: "Ada atlet", count: withAthletes },
-    { key: "no_athletes", label: "Belum ada atlet", count: list.value.length - withAthletes },
+    { key: "all", label: t("Semua"), count: list.value.length },
+    { key: "has_athletes", label: t("Ada atlet"), count: withAthletes },
+    { key: "no_athletes", label: t("Belum ada atlet"), count: list.value.length - withAthletes },
   ]);
 
   let rows = $derived.by(() => {
@@ -71,8 +72,8 @@
     const { id } = form;
     const name = normal(form.name);
     formError = "";
-    if (!name) formError = "Isi nama perguruannya dulu.";
-    else if (list.value.some((p) => normal(nameOf(p)) === name && p.id !== id) && name !== form.was) formError = `${name} sudah ada di daftar.`;
+    if (!name) formError = t("Isi nama perguruannya dulu.");
+    else if (list.value.some((p) => normal(nameOf(p)) === name && p.id !== id) && name !== form.was) formError = t("{name} sudah ada di daftar.", { name });
     if (formError) {
       nameField?.focus();
       return;
@@ -115,9 +116,9 @@
         await invoke("create_perguruan", { eventId, event_id: eventId, namaPerguruan: name, nama_perguruan: name });
         added++;
       }
-      onShowToast(`${added} perguruan FORKI ditambahkan.`);
+      onShowToast(t("{n} perguruan FORKI ditambahkan.", { n: added }));
     } catch (err) {
-      onShowToast(`Baru ${added} dari ${names.length} perguruan yang masuk: ${reason(err)}`);
+      onShowToast(t("Baru {a} dari {b} perguruan yang masuk: {err}", { a: added, b: names.length, err: reason(err) }));
     } finally {
       await list.reload();
       isAddingForki = false;
@@ -151,13 +152,13 @@
 {#snippet forkiButton(style: string)}
   <button type="button" onclick={addForki} disabled={isAddingForki} class="{style} {isAddingForki ? 'working !opacity-100' : ''}">
     <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h9M4 12h9M4 18h5M17 11v8m-4-4h8" /></svg>
-    <span class="relative">{isAddingForki ? "Menambahkan…" : `Tambah ${missing.length} perguruan FORKI`}</span>
+    <span class="relative">{isAddingForki ? t("Menambahkan…") : t("Tambah {n} perguruan FORKI", { n: missing.length })}</span>
   </button>
 {/snippet}
 
 <ListPage
   bind:this={page}
-  noun="perguruan"
+  noun={t("perguruan", { ctx: "daftar" })}
   total={list.value.length}
   {rows}
   loaded={list.loaded}
@@ -166,12 +167,12 @@
   {tabs}
   bind:tab
   bind:search
-  searchHint="Cari nama perguruan"
+  searchHint={t("Cari nama perguruan")}
   view={sort}
   columns={[
-    { label: "Perguruan" },
-    { label: "Atlet", width: "w-56" },
-    { label: "Tombol", width: "w-28", silent: true },
+    { label: t("Perguruan") },
+    { label: t("Atlet"), width: "w-56" },
+    { label: t("Tombol"), width: "w-28", silent: true },
   ]}
   icon="M3 21h18M5 21V8l7-5 7 5v13M9 21v-6h6v6"
 >
@@ -179,40 +180,40 @@
     {#if missing.length > 0 && list.value.length > 0}{@render forkiButton(SECONDARY)}{/if}
     <button type="button" onclick={() => openForm()} class={PRIMARY}>
       <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14" /></svg>
-      Tambah perguruan
+      {t("Tambah perguruan")}
     </button>
   {/snippet}
 
   {#snippet filters()}
-    <select bind:value={sort} aria-label="Urutkan" class="h-10 bg-[#181a20] border border-white/[0.1] text-sm text-zinc-200 rounded-xl px-3 outline-none focus:border-white transition-colors cursor-pointer">
-      <option value="name_asc">Nama A–Z</option>
-      <option value="name_desc">Nama Z–A</option>
-      <option value="athletes_desc">Atlet terbanyak</option>
-      <option value="athletes_asc">Atlet paling sedikit</option>
+    <select bind:value={sort} aria-label={t("Urutkan")} class="h-10 bg-[#181a20] border border-white/[0.1] text-sm text-zinc-200 rounded-xl px-3 outline-none focus:border-white transition-colors cursor-pointer">
+      <option value="name_asc">{t("Nama A–Z")}</option>
+      <option value="name_desc">{t("Nama Z–A")}</option>
+      <option value="athletes_desc">{t("Atlet terbanyak")}</option>
+      <option value="athletes_asc">{t("Atlet paling sedikit")}</option>
     </select>
   {/snippet}
 
   {#snippet row(p)}
     <td class="px-4 py-2 font-semibold text-white break-words">{nameOf(p)}</td>
     <td class="px-4 py-2">
-      <AthleteCount count={p.athlete_count} onclick={() => onNavigate({ type: "roster", id: "athletes", name: "Atlet", filter: { perguruanId: p.id } })} />
+      <AthleteCount count={p.athlete_count} onclick={() => onNavigate({ type: "roster", id: "athletes", name: t("Atlet"), filter: { perguruanId: p.id } })} />
     </td>
     <td class="px-4 py-2"><RowActions name={nameOf(p)} onedit={() => openForm(p)} ondelete={() => ((deleteError = ""), (toDelete = p))} /></td>
   {/snippet}
 
   {#snippet empty()}
     {@render forkiButton(PRIMARY)}
-    <button type="button" onclick={() => openForm()} class={SECONDARY}>Tulis sendiri</button>
+    <button type="button" onclick={() => openForm()} class={SECONDARY}>{t("Tulis sendiri")}</button>
   {/snippet}
 </ListPage>
 
 {#if form}
-  <Dialog title={form.id ? "Ubah perguruan" : "Tambah perguruan"} submit="Simpan" busy={isSaving} error={formError} onclose={() => (form = null)} onsubmit={() => save()}>
-    <label for="perguruan-name" class={LABEL}>Nama perguruan</label>
-    <input data-first bind:this={nameField} id="perguruan-name" type="text" bind:value={form.name} oninput={() => (formError = "")} placeholder="Contoh: INKAI" autocomplete="off" class="{FIELD} font-semibold uppercase placeholder:normal-case placeholder:font-normal" />
+  <Dialog title={form.id ? t("Ubah perguruan") : t("Tambah perguruan")} submit={t("Simpan")} busy={isSaving} error={formError} onclose={() => (form = null)} onsubmit={() => save()}>
+    <label for="perguruan-name" class={LABEL}>{t("Nama perguruan")}</label>
+    <input data-first bind:this={nameField} id="perguruan-name" type="text" bind:value={form.name} oninput={() => (formError = "")} placeholder={t("Contoh: INKAI")} autocomplete="off" class="{FIELD} font-semibold uppercase placeholder:normal-case placeholder:font-normal" />
     {#snippet extra()}
       {#if !form?.id}
-        <button type="button" onclick={() => save(true)} disabled={isSaving} class={SECONDARY}>Simpan, tambah lagi</button>
+        <button type="button" onclick={() => save(true)} disabled={isSaving} class={SECONDARY}>{t("Simpan, tambah lagi")}</button>
       {/if}
     {/snippet}
   </Dialog>
@@ -221,7 +222,7 @@
 {#if toDelete}
   <DeleteDialog
     name={nameOf(toDelete)}
-    kept={toDelete.athlete_count > 0 ? [`${toDelete.athlete_count} atletnya tetap ada, tapi tanpa perguruan`] : []}
+    kept={toDelete.athlete_count > 0 ? [t("{n} atletnya tetap ada, tapi tanpa perguruan", { n: toDelete.athlete_count })] : []}
     busy={isDeleting}
     error={deleteError}
     onclose={() => (toDelete = null)}

@@ -26,6 +26,15 @@
   "src/lib/components/BaganView.svelte": [
     "AMBRILINDO KARATE CHAMPIONSHIP"
   ],
+  "src/lib/components/BobDrawingModal.svelte": [
+    "BEST OF THE BEST {x} SENIOR {x2}",
+    "KATA",
+    "KUMITE",
+    "PUTRI",
+    "PUTRA",
+    "putra",
+    "putri"
+  ],
   "src/lib/components/BoutCorners.svelte": [
     "AKA"
   ],
@@ -82,6 +91,10 @@
     "AKA",
     "AO"
   ],
+  "src/lib/components/FestivalRosterPrint.svelte": [
+    "FORKI",
+    "Ambrilindo"
+  ],
   "src/lib/components/JudgeStickMonitor.svelte": [
     "AKA",
     "seri",
@@ -97,11 +110,24 @@
   "src/lib/components/LicensePanel.svelte": [
     "AMBR-XXXXX-XXXXX-XXXXX-XXXXX"
   ],
+  "src/lib/components/LiveDrawingView.svelte": [
+    "Ambrilindo",
+    "FORKI"
+  ],
   "src/lib/components/LoadNextMatchModal.svelte": [
     "POOL",
     "AKA",
     "VS",
     "AO"
+  ],
+  "src/lib/components/NomorTandingView.svelte": [
+    "TOURNAMENT",
+    "FESTIVAL",
+    "KUMITE",
+    "PUTRA",
+    "PUTRI",
+    "MIX",
+    "Bagan #{first_bagan_id}"
   ],
   "src/lib/components/RosterSettingsFields.svelte": [
     "WIB",
@@ -183,6 +209,51 @@
     "Ambrilindo",
     "width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
   ],
+  "src/lib/components/WasitManagerView.svelte": [
+    "Wasit WKF / AKF",
+    "Wasit Nasional A",
+    "Wasit Nasional B",
+    "Juri Nasional A",
+    "Juri Nasional B",
+    "Wasit Daerah",
+    "Juri Daerah"
+  ],
+  "src/lib/festival_mix_helper.ts": [
+    "PRA USIA DINI",
+    "Pra Usia Dini",
+    "PRA-USIA DINI",
+    "USIA DINI",
+    "Usia Dini",
+    "PRA PEMULA",
+    "Pra Pemula",
+    "PRA-PEMULA",
+    "PEMULA",
+    "Pemula",
+    "KADET",
+    "Kadet",
+    "CADET",
+    "JUNIOR",
+    "Junior",
+    "UNDER 21",
+    "Under 21",
+    "UNDER-21",
+    "SENIOR",
+    "Senior",
+    "putri",
+    "putra",
+    "KUMITE",
+    "KATA & KUMITE",
+    "PUTRA",
+    "PUTRI",
+    "FESTIVAL {x}{discipline} {gender}",
+    "FESTIVAL {toUpperCase}",
+    "KATA PERORANGAN"
+  ],
+  "src/lib/festival_roster.ts": [
+    "pra usia dini",
+    "usia dini",
+    "pra pemula"
+  ],
   "src/lib/judgeSticks.ts": [
     "YUKO",
     "WAZA-ARI",
@@ -206,6 +277,19 @@
     "Ambrilindo Kumite",
     "Ambrilindo Drawing",
     "Kata / Kumite"
+  ],
+  "src/lib/listMotion.ts": [
+    "data",
+    "width: {width}px"
+  ],
+  "src/lib/motion.ts": [
+    "{x}px {y}px",
+    "{dx}px {dy}px",
+    "{near}px {near2}px",
+    "{x}px {x2}px"
+  ],
+  "src/lib/punch.ts": [
+    "{x}px {x2}px"
   ],
   "src/lib/refereeSeats.ts": [
     "AKA",

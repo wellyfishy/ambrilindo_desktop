@@ -27,6 +27,7 @@
 </script>
 
 <script lang="ts" generics="T extends { id: number }, K extends string">
+  import { t } from "$lib/i18n.svelte";
   import { tick, type Snippet } from "svelte";
   import { listRows, showRow } from "$lib/listMotion";
   import { bonesOut, glideMark, pop, popOut } from "$lib/motion";
@@ -146,7 +147,7 @@
 <div class="h-full flex flex-col gap-3 px-6 py-5 select-none bg-[#14161b] text-zinc-200 overflow-hidden font-sans relative" aria-busy={!loaded}>
   <!-- What there is (click to filter), and what can be done -->
   <div class="flex flex-wrap items-center gap-x-4 gap-y-3 shrink-0">
-    <div class="flex-1 grid gap-2" style="min-width: {tabs.length * 124}px; grid-template-columns: repeat({tabs.length}, minmax(0, 1fr))" role="radiogroup" aria-label="Tampilkan {noun}">
+    <div class="flex-1 grid gap-2" style="min-width: {tabs.length * 124}px; grid-template-columns: repeat({tabs.length}, minmax(0, 1fr))" role="radiogroup" aria-label={t("Tampilkan {noun}", { noun })}>
       {#each tabs as t (t.key)}
         <button
           type="button"
@@ -196,14 +197,14 @@
         class="w-full h-10 bg-[#181a20] text-sm text-white pl-9 pr-10 rounded-xl border border-white/[0.1] focus:border-white outline-none transition-colors placeholder:text-zinc-400 select-text"
       />
       {#if search}
-        <button type="button" in:pop out:popOut onclick={() => (search = "")} aria-label="Hapus pencarian" class="absolute right-1 top-1 w-8 h-8 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] flex items-center justify-center cursor-pointer">
+        <button type="button" in:pop out:popOut onclick={() => (search = "")} aria-label={t("Hapus pencarian")} class="absolute right-1 top-1 w-8 h-8 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] flex items-center justify-center cursor-pointer">
           <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
         </button>
       {/if}
     </div>
     {@render filters?.()}
     {#if isFiltered && phase !== "nothing"}
-      <button type="button" in:pop out:popOut onclick={reset} class="h-10 px-3 rounded-xl text-sm font-semibold text-zinc-300 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer whitespace-nowrap">Tampilkan semua</button>
+      <button type="button" in:pop out:popOut onclick={reset} class="h-10 px-3 rounded-xl text-sm font-semibold text-zinc-300 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer whitespace-nowrap">{t("Tampilkan semua")}</button>
     {/if}
   </div>
 
@@ -221,21 +222,21 @@
       </div>
       <div class="bg-[#111215] border-t border-white/[0.08] px-4 h-12 flex items-center justify-between text-[13px] text-zinc-400 shrink-0">
         <div class="flex items-center gap-4 tabular-nums">
-          <span role="status">{pages > 1 ? `${first + 1}–${first + shown.length} dari ` : ""}{rows.length}{pages === 1 && rows.length < total ? ` dari ${total}` : ""} {noun}</span>
+          <span role="status">{pages > 1 ? `${t("{first}–{x} dari", { first: first + 1, x: first + shown.length })} ` : ""}{rows.length}{pages === 1 && rows.length < total ? ` ${t("dari {n}", { n: total })}` : ""} {noun}</span>
           {#if rows.length > 50 || size !== 50}
             <label class="flex items-center gap-2">
-              <span>Per halaman</span>
+              <span>{t("Per halaman")}</span>
               <select bind:value={size} class="h-8 bg-[#181a20] text-zinc-200 text-[13px] px-2 rounded-lg border border-white/[0.1] outline-none focus:border-white cursor-pointer">
                 {#each SIZES as n (n)}<option value={n}>{n}</option>{/each}
-                <option value={-1}>Semua</option>
+                <option value={-1}>{t("Semua")}</option>
               </select>
             </label>
           {/if}
         </div>
         {#if pages > 1}
           <div class="flex items-center gap-1">
-            {#each [{ step: -1, label: "Halaman sebelumnya", d: "M15 19l-7-7 7-7" }, { step: 1, label: "Halaman berikutnya", d: "M9 5l7 7-7 7" }] as b (b.step)}
-              {#if b.step === 1}<span class="min-w-[92px] text-center text-zinc-300 tabular-nums">Halaman {page}/{pages}</span>{/if}
+            {#each [{ step: -1, label: t("Halaman sebelumnya"), d: "M15 19l-7-7 7-7" }, { step: 1, label: t("Halaman berikutnya"), d: "M9 5l7 7-7 7" }] as b (b.step)}
+              {#if b.step === 1}<span class="min-w-[92px] text-center text-zinc-300 tabular-nums">{t("Halaman {page}/{pages}", { page, pages })}</span>{/if}
               <button
                 type="button"
                 disabled={page + b.step < 1 || page + b.step > pages}
@@ -257,16 +258,16 @@
           </div>
           {#if phase === "failed"}
             <div role="alert">
-              <p class="text-base font-bold text-white">Daftar {noun} gagal dibuka</p>
+              <p class="text-base font-bold text-white">{t("Daftar {noun} belum bisa dibuka", { noun })}</p>
               <p class="mt-1 text-sm text-zinc-300 max-w-md break-words select-text">{error}</p>
             </div>
-            <button type="button" onclick={onretry} class={PRIMARY}>Coba lagi</button>
+            <button type="button" onclick={onretry} class={PRIMARY}>{t("Coba lagi")}</button>
           {:else if phase === "empty"}
-            <p class="text-base font-bold text-white">Belum ada {noun}</p>
+            <p class="text-base font-bold text-white">{t("Belum ada {noun}", { noun })}</p>
             <div class="flex flex-wrap items-center justify-center gap-2">{@render empty?.()}</div>
           {:else}
-            <p class="text-base font-bold text-white">{search.trim() ? `"${search.trim()}" tidak ditemukan` : `Tidak ada ${noun} di pilihan ini`}</p>
-            <button type="button" onclick={reset} class={PRIMARY}>Tampilkan semua</button>
+            <p class="text-base font-bold text-white">{search.trim() ? t("\"{query}\" tidak ditemukan", { query: search.trim() }) : t("Tidak ada {noun} di pilihan ini", { noun })}</p>
+            <button type="button" onclick={reset} class={PRIMARY}>{t("Tampilkan semua")}</button>
           {/if}
         </div>
       {/key}
@@ -274,7 +275,7 @@
 
     {#if !loaded}
       <div out:bonesOut class="bones absolute inset-0 z-10 bg-[#181a20]" role="status">
-        <span class="sr-only">Membuka daftar {noun}</span>
+        <span class="sr-only">{t("Membuka daftar {noun}", { noun })}</span>
         <table class="w-full table-fixed text-left border-collapse" aria-hidden="true">
           {@render head()}
           <tbody>

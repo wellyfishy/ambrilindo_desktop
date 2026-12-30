@@ -1,3 +1,4 @@
+import { t } from "$lib/i18n.svelte";
 import type { BaganItem, BracketGroup } from "./types";
 
 export type DayFilterValue = "all" | number;
@@ -70,7 +71,7 @@ export function extractDayOptions(
     byDay.set(g.day_id, {
       dayId: g.day_id,
       order: g.day_order,
-      label: `Day ${g.day_order + 1}`,
+      label: t("Hari {n}", { n: g.day_order + 1 }),
       date: g.day_date ?? null,
       normalizedDate: normalized,
       isToday: normalized !== null && normalized === todayIso,
@@ -90,7 +91,7 @@ export function extractTatamiOptions(groups: BracketGroup[]): TatamiFilterOption
     .sort((a, b) => a - b)
     .map((n) => ({
       tatamiNumber: n,
-      label: `Tatami ${n}`,
+      label: t("Tatami {number}", { number: n }),
       shortLabel: `T${n}`,
     }));
 }

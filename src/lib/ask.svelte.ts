@@ -1,3 +1,5 @@
+import { t } from "$lib/i18n.svelte";
+
 /**
  * Questions and messages of a match window, in place of the browser's own `confirm` and `alert`.
  * They behave the same: one at a time, Enter answers yes, Esc answers no, and the code that asked
@@ -39,7 +41,7 @@ export function ask(question: Question): Promise<boolean> {
 }
 
 export async function tell(title: string, ...lines: string[]): Promise<void> {
-  await ask({ title, lines, yes: "Mengerti" });
+  await ask({ title, lines, yes: t("Mengerti") });
 }
 
 /** The window is closing: nobody can answer any more. */

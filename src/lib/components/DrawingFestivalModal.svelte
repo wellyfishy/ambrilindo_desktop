@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { onMount, tick } from "svelte";
   import { slide } from "svelte/transition";
   import { invoke } from "$lib/api_client";
@@ -48,7 +49,7 @@
     return sortForDrawing(units.map((unit): Row => ({ ...byId.get(unit.id)!, unit, old: unit.classes.some((c) => byId.get(c.id)!.bagan_count > 0), nama_nomor_tanding: shortName(unit.nama), athlete_count: unit.athletes })));
   });
 
-  const blocked = (r: Row) => (r.unit.played ? "Sudah bertanding" : r.athlete_count < 1 ? "Belum ada atlet" : null);
+  const blocked = (r: Row) => (r.unit.played ? t("Sudah bertanding") : r.athlete_count < 1 ? t("Belum ada atlet") : null);
   const inTab: Record<Tab, (r: Row) => boolean> = {
     all: () => true,
     new: (r) => r.bagan_count === 0 && !r.unit.played,
@@ -123,7 +124,7 @@
   let merging = $state(false);
   /** What was merged or split has to be drawn (again), so it is chosen at once. Gives back what went wrong. */
   async function changeMix(next: FestivalMixGroupData[], touched: number[]): Promise<string> {
-    if (merging || busy) return "Tunggu sebentar, perubahan sebelumnya masih diproses.";
+    if (merging || busy) return t("Tunggu sebentar, perubahan sebelumnya masih diproses.");
     merging = true;
     error = "";
     try {
@@ -211,28 +212,28 @@
       {/if}
       <span class="flex-1 min-w-0">
         <span class="block font-semibold {why ? 'text-zinc-400' : 'text-white'}">{r.nama_nomor_tanding}</span>
-        {#if r.unit.merged}<span class="block pt-0.5 text-[13px] text-zinc-400">Gabungan {r.unit.classes.map((c) => `${shortName(c.nama)} (${c.athletes})`).join(" + ")}</span>{/if}
+        {#if r.unit.merged}<span class="block pt-0.5 text-[13px] text-zinc-400">{t("Gabungan {list}", { list: r.unit.classes.map((c) => `${shortName(c.nama)} (${c.athletes})`).join(" + ") })}</span>{/if}
       </span>
       {#if why}
         <span class="shrink-0 text-zinc-400">{why}</span>
       {:else if r.old && on}
-        <span class="shrink-0 text-amber-300 font-semibold">Bagan lama diganti</span>
+        <span class="shrink-0 text-amber-300 font-semibold">{t("Bagan lama diganti")}</span>
       {:else if r.bagan_count > 0}
-        <span class="shrink-0 text-zinc-400">Sudah drawing</span>
+        <span class="shrink-0 text-zinc-400">{t("Sudah drawing")}</span>
       {/if}
       {#if r.athlete_count > 0}
         <span class="shrink-0 text-right tabular-nums w-32 {r.athlete_count === 1 && !why ? 'text-amber-300 font-semibold' : 'text-zinc-300'}">
-          {r.athlete_count === 1 ? "1 atlet" : `${r.athlete_count} atlet, ${festivalGroups(r.athlete_count)} grup`}
+          {r.athlete_count === 1 ? t("1 atlet") : t("{n} atlet, {groups} grup", { n: r.athlete_count, groups: festivalGroups(r.athlete_count) })}
         </span>
       {/if}
     </button>
     {#if r.unit.merged && !r.unit.played}
-      <button type="button" disabled={merging} onclick={async () => (error = await split(r.unit))} aria-label="Pisahkan {r.nama_nomor_tanding}" class="h-9 px-3 rounded-lg text-[13px] font-semibold text-zinc-200 hover:text-white hover:bg-white/[0.1] border border-white/[0.14] transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">Pisahkan</button>
+      <button type="button" disabled={merging} onclick={async () => (error = await split(r.unit))} aria-label={t("Pisahkan {name}", { name: r.nama_nomor_tanding })} class="h-9 px-3 rounded-lg text-[13px] font-semibold text-zinc-200 hover:text-white hover:bg-white/[0.1] border border-white/[0.14] transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">{t("Pisahkan")}</button>
     {/if}
     {#if !why && r.athlete_count === 1}
-      <button type="button" disabled={merging} onclick={() => (pickFor = r.unit)} aria-label="Gabungkan {r.nama_nomor_tanding}" class="h-8 px-3 rounded-lg text-[13px] font-bold bg-amber-500/15 enabled:hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 whitespace-nowrap transition-colors enabled:cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/60">Gabungkan</button>
+      <button type="button" disabled={merging} onclick={() => (pickFor = r.unit)} aria-label={t("Gabungkan {name}", { name: r.nama_nomor_tanding })} class="h-8 px-3 rounded-lg text-[13px] font-bold bg-amber-500/15 enabled:hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 whitespace-nowrap transition-colors enabled:cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/60">{t("Gabungkan")}</button>
     {:else if !why && r.athlete_count > 1}
-      <button type="button" disabled={merging} onclick={() => (pickFor = r.unit)} aria-label="Gabungkan {r.nama_nomor_tanding} dengan kelas lain" title="Gabungkan dengan kelas lain" class="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/[0.1] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">
+      <button type="button" disabled={merging} onclick={() => (pickFor = r.unit)} aria-label={t("Gabungkan {name} dengan nomor tanding lain", { name: r.nama_nomor_tanding })} title={t("Gabungkan dengan nomor tanding lain")} class="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/[0.1] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">
         <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 5h4c4 0 4 7 8 7h4M4 19h4c4 0 4-7 8-7M17 8.5l3.5 3.5-3.5 3.5" /></svg>
       </button>
     {/if}
@@ -240,13 +241,13 @@
 {/snippet}
 
 <Dialog
-  title={result ? "Drawing festival selesai" : "Drawing festival"}
+  title={result ? t("Drawing festival selesai") : t("Drawing festival")}
   width="max-w-4xl"
   outside={false}
   {error}
   {busy}
-  submit={result ? undefined : picked.length > 0 ? `Drawing ${picked.length} kelas jadi ${bagans} bagan` : "Drawing"}
-  submitting="Drawing {picked.length} kelas…"
+  submit={result ? undefined : picked.length > 0 ? t("Drawing {n} nomor tanding jadi {bagans} bagan", { n: picked.length, bagans }) : t("Drawing")}
+  submitting={t("Drawing {n} nomor tanding…", { n: picked.length })}
   disabled={picked.length === 0}
   onclose={onClose}
   onsubmit={begin}
@@ -255,7 +256,7 @@
   <div role="presentation" class="swap" use:glideHeight={!!result} onkeydown={(e) => e.key === "Enter" && e.target instanceof HTMLInputElement && e.preventDefault()}>
     {#if result}
       <div in:swapIn={{ from: 1 }}>
-        <DrawingDone summary={{ ...result.summary, categories_processed: result.drawn.length }} drawn={result.drawn} what="kelas festival" bouts={result.drawn.reduce((n, r) => n + festivalBouts(r.athlete_count), 0)} {shuffleType} onopen={openBagan} />
+        <DrawingDone summary={{ ...result.summary, categories_processed: result.drawn.length }} drawn={result.drawn} what={t("nomor tanding festival")} bouts={result.drawn.reduce((n, r) => n + festivalBouts(r.athlete_count), 0)} {shuffleType} onopen={openBagan} />
       </div>
     {:else}
       <div out:swapOut={{ to: -1 }}>
@@ -264,22 +265,22 @@
             <div transition:slide={{ duration: isCalm() ? 0 : 220 }}>
               <div class="mb-4 pl-4 pr-2 py-2 rounded-xl bg-amber-500/10 border border-amber-400/35 flex flex-wrap items-center gap-x-3 gap-y-2 text-sm text-amber-100">
                 {@render warning()}
-                <span class="flex-1 min-w-60"><b class="text-white">{lonely.length} kelas</b> hanya punya satu atlet</span>
-                <button type="button" aria-pressed={onlyAlone} onclick={() => ((onlyAlone = !onlyAlone), (search = ""), (tab = "all"))} class={SECONDARY}>{onlyAlone ? "Tampilkan semua" : "Tampilkan"}</button>
-                {#if suggested.length > 0}<button type="button" onclick={() => (suggesting = true)} class={PRIMARY}>Gabungkan saran ({suggested.length})</button>{/if}
+                <span class="flex-1 min-w-60"><b class="text-white">{t("{n} nomor tanding", { n: lonely.length })}</b> {t("hanya punya satu atlet")}</span>
+                <button type="button" aria-pressed={onlyAlone} onclick={() => ((onlyAlone = !onlyAlone), (search = ""), (tab = "all"))} class={SECONDARY}>{onlyAlone ? t("Tampilkan semua") : t("Tampilkan")}</button>
+                {#if suggested.length > 0}<button type="button" onclick={() => (suggesting = true)} class={PRIMARY}>{t("Gabungkan saran ({n})", { n: suggested.length })}</button>{/if}
               </div>
             </div>
           {/if}
           <div class="flex flex-wrap items-center gap-2.5 pb-3">
             <Segmented
-              label="Tampilkan"
+              label={t("Tampilkan")}
               value={tab}
               onpick={(v) => ((tab = v), (onlyAlone = false))}
-              options={([["all", "Semua"], ["new", "Belum drawing"], ["drawn", "Sudah drawing"], ["played", "Sudah bertanding"]] as [Tab, string][]).map(([value, label]) => ({ value, label, count: loaded && !loadError ? found.filter(inTab[value]).length : undefined }))}
+              options={([["all", t("Semua")], ["new", t("Belum drawing")], ["drawn", t("Sudah drawing")], ["played", t("Sudah bertanding")]] as [Tab, string][]).map(([value, label]) => ({ value, label, count: loaded && !loadError ? found.filter(inTab[value]).length : undefined }))}
             />
             <div class="relative flex-1 min-w-48">
               <svg class="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z" /></svg>
-              <input data-first type="text" bind:value={search} oninput={() => (onlyAlone = false)} placeholder="Cari kelas" aria-label="Cari kelas" class="{FIELD} pl-10" />
+              <input data-first type="text" bind:value={search} oninput={() => (onlyAlone = false)} placeholder={t("Cari nomor tanding")} aria-label={t("Cari nomor tanding")} class="{FIELD} pl-10" />
             </div>
           </div>
         </div>
@@ -289,28 +290,28 @@
             <div out:bonesOut class="bones absolute inset-0 space-y-2 z-10" aria-hidden="true">
               {#each { length: 8 } as _, i (i)}<div class="bone h-12" style="opacity: {1 - i * 0.1}"></div>{/each}
             </div>
-            <p class="sr-only" role="status">Memuat kelas festival</p>
+            <p class="sr-only" role="status">{t("Memuat nomor tanding festival")}</p>
           {:else if loadError}
             <div class="m-auto text-center space-y-4" role="alert">
               <p class="text-sm text-rose-200 max-w-md select-text">{loadError}</p>
-              <button type="button" onclick={start} class="{PRIMARY} mx-auto">Coba lagi</button>
+              <button type="button" onclick={start} class="{PRIMARY} mx-auto">{t("Coba lagi")}</button>
             </div>
           {:else if rows.length === 0}
-            <p class="m-auto text-base font-semibold text-zinc-300 text-center max-w-sm">Belum ada nomor tanding yang namanya memuat kata FESTIVAL</p>
+            <p class="m-auto text-base font-semibold text-zinc-300 text-center max-w-sm">{t("Belum ada nomor tanding yang namanya memuat kata FESTIVAL")}</p>
           {:else if shown.length === 0}
             <div class="m-auto text-center space-y-4">
-              <p class="text-base font-semibold text-zinc-200">{search.trim() ? `Tidak ada "${search.trim()}" di sini` : onlyAlone ? "Semua kelas sudah punya lawan" : tab === "new" ? "Semua kelas sudah drawing" : "Belum ada"}</p>
-              {#if tab !== "all" || search || onlyAlone}<button type="button" onclick={() => ((search = ""), (tab = "all"), (onlyAlone = false))} class="{SECONDARY} mx-auto">Tampilkan semua</button>{/if}
+              <p class="text-base font-semibold text-zinc-200">{search.trim() ? t("Tidak ada \"{query}\" di sini", { query: search.trim() }) : onlyAlone ? t("Semua nomor tanding sudah punya lawan") : tab === "new" ? t("Semua nomor tanding sudah drawing") : t("Belum ada")}</p>
+              {#if tab !== "all" || search || onlyAlone}<button type="button" onclick={() => ((search = ""), (tab = "all"), (onlyAlone = false))} class="{SECONDARY} mx-auto">{t("Tampilkan semua")}</button>{/if}
             </div>
           {:else}
             {#if free.length > 0}
               <div class="flex items-center justify-between gap-3 pb-2 shrink-0">
                 <button type="button" role="checkbox" aria-checked={freeChosen === free.length ? true : freeChosen > 0 ? "mixed" : false} onclick={toggleShown} class="h-10 px-3.5 -ml-px rounded-xl flex items-center gap-3 text-sm font-semibold text-zinc-200 hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60">
                   <Tick on={freeChosen === free.length} some={freeChosen > 0} />
-                  Pilih semua yang tampil
+                  {t("Pilih semua yang tampil")}
                 </button>
                 {#if chosen.length > 0}
-                  <button type="button" in:pop onclick={() => (chosen = [])} class="h-10 px-3 rounded-xl text-sm font-semibold text-zinc-400 hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60">Kosongkan pilihan ({chosen.length})</button>
+                  <button type="button" in:pop onclick={() => (chosen = [])} class="h-10 px-3 rounded-xl text-sm font-semibold text-zinc-400 hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60">{t("Kosongkan pilihan ({n})", { n: chosen.length })}</button>
                 {/if}
               </div>
             {/if}
@@ -318,7 +319,7 @@
               <div class="space-y-1.5" use:dealChildren={`${tab}|${onlyAlone}`}>
                 {#each shown as r, i (r.id)}
                   {#if i === 0 || shown[i - 1].is_kumite !== r.is_kumite}
-                    <h4 class="text-[13px] font-semibold text-zinc-400 {i > 0 ? 'pt-3' : ''} pb-0.5">{r.is_kumite ? "Kumite" : "Kata"}</h4>
+                    <h4 class="text-[13px] font-semibold text-zinc-400 {i > 0 ? 'pt-3' : ''} pb-0.5">{r.is_kumite ? t("Kumite") : t("Kata")}</h4>
                   {/if}
                   {@render row(r)}
                 {/each}
@@ -328,10 +329,10 @@
         </div>
 
         <div class="pt-4">
-          <Fold title="Pengaturan" now={[`Dipisah menurut ${shuffleType}`]}>
+          <Fold title={t("Pengaturan")} now={[t("Dipisah menurut {by}", { by: shuffleType === "kontingen" ? t("kontingen") : t("perguruan") })]}>
             <div class="space-y-2">
-              <h4 class="text-sm font-semibold text-zinc-300">Atlet dipisah menurut</h4>
-              <Segmented label="Atlet dipisah menurut" value={shuffleType} onpick={(v) => (shuffleType = v)} options={[{ value: "kontingen", label: "Kontingen" }, { value: "perguruan", label: "Perguruan" }]} />
+              <h4 class="text-sm font-semibold text-zinc-300">{t("Atlet dipisah menurut")}</h4>
+              <Segmented label={t("Atlet dipisah menurut")} value={shuffleType} onpick={(v) => (shuffleType = v)} options={[{ value: "kontingen", label: t("Kontingen") }, { value: "perguruan", label: t("Perguruan") }]} />
             </div>
           </Fold>
         </div>
@@ -341,18 +342,18 @@
 </Dialog>
 
 {#if ask === "alone"}
-  <Dialog title="{alone.length} kelas hanya punya satu atlet" submit="Tetap drawing" onclose={() => (ask = null)} onsubmit={agreed}>
+  <Dialog title={t("{n} nomor tanding hanya punya satu atlet", { n: alone.length })} submit={t("Tetap drawing")} onclose={() => (ask = null)} onsubmit={agreed}>
     {#snippet extra()}
-      <button type="button" onclick={() => ((ask = null), (search = ""), (tab = "all"), (onlyAlone = true))} class={SECONDARY}>Gabungkan dulu</button>
+      <button type="button" onclick={() => ((ask = null), (search = ""), (tab = "all"), (onlyAlone = true))} class={SECONDARY}>{t("Gabungkan dulu")}</button>
     {/snippet}
-    <p class="pb-3 text-sm text-amber-200 flex items-center gap-2.5">{@render warning()}Tidak ada lawannya, jadi atletnya langsung juara.</p>
+    <p class="pb-3 text-sm text-amber-200 flex items-center gap-2.5">{@render warning()}{t("Tidak ada lawannya, jadi atletnya langsung juara.")}</p>
     <ul class="max-h-60 overflow-y-auto rounded-xl bg-[#111215] border border-white/[0.08] divide-y divide-white/[0.05] text-sm">
       {#each alone as r (r.id)}<li class="px-3.5 py-2.5 text-zinc-200">{r.nama_nomor_tanding}</li>{/each}
     </ul>
   </Dialog>
 {:else if ask === "replace"}
-  <Dialog title="Ganti bagan lama di {replaced.length} kelas?" submit="Ganti dan drawing" onclose={() => (ask = null)} onsubmit={draw}>
-    <p class="pb-3 text-sm text-amber-200 flex items-center gap-2.5">{@render warning()}Susunan yang lama hilang.</p>
+  <Dialog title={t("Ganti bagan lama di {n} nomor tanding?", { n: replaced.length })} submit={t("Ganti dan drawing")} onclose={() => (ask = null)} onsubmit={draw}>
+    <p class="pb-3 text-sm text-amber-200 flex items-center gap-2.5">{@render warning()}{t("Susunan yang lama hilang.")}</p>
     <ul class="max-h-60 overflow-y-auto rounded-xl bg-[#111215] border border-white/[0.08] divide-y divide-white/[0.05] text-sm">
       {#each replaced as r (r.id)}<li class="px-3.5 py-2.5 text-zinc-200">{r.nama_nomor_tanding}</li>{/each}
     </ul>

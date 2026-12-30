@@ -1,10 +1,11 @@
+import { t } from "$lib/i18n.svelte";
 import { untrack } from "svelte";
 
 /** What went wrong, in words, whatever the command threw. */
 export function reason(err: unknown): string {
   if (typeof err === "string") return err;
   const message = (err as { message?: unknown } | null)?.message;
-  return typeof message === "string" && message ? message : "Terjadi kesalahan yang tidak dikenal.";
+  return typeof message === "string" && message ? message : t("Terjadi kesalahan yang tidak dikenal.");
 }
 
 /**
@@ -29,7 +30,7 @@ export function eventData<T>(eventId: () => number, empty: T, read: (eventId: nu
     } catch (err) {
       if (mine !== turn) return;
       console.error("Gagal memuat data event:", err);
-      if (loaded && !error) onStale(`Gagal memuat data terbaru: ${reason(err)}`);
+      if (loaded && !error) onStale(t("Data terbaru belum bisa dimuat: {err}", { err: reason(err) }));
       else error = reason(err);
       loaded = true;
     }

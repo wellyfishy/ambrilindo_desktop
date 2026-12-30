@@ -91,8 +91,8 @@ describe("baganFilter", () => {
   it("extracts sorted day and tatami options and marks today", () => {
     const days = extractDayOptions(sampleGroups, "2026-12-21");
     expect(days.map((d) => [d.label, d.dayId, d.isToday])).toEqual([
-      ["Day 1", 10, false],
-      ["Day 2", 20, true],
+      ["Hari 1", 10, false],
+      ["Hari 2", 20, true],
     ]);
 
     const tatamis = extractTatamiOptions(sampleGroups);
