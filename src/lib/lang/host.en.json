@@ -198,5 +198,17 @@
   "32 BESAR": "ROUND OF 32",
   "64 BESAR": "ROUND OF 64",
   "FINAL": "FINAL",
-  "PEREMPAT FINAL": "QUARTERFINAL"
+  "PEREMPAT FINAL": "QUARTERFINAL",
+  "Perintah destruktif massal hanya bisa dijalankan langsung dari laptop Host / Solo.": "This can only be done on the main laptop.",
+  "Server hanya bisa dinyalakan/dihentikan dari laptop host.": "This can only be done on the main laptop.",
+  "Lisensi hanya bisa diatur dari laptop host / solo.": "The licence can only be changed on the main laptop.",
+  "PIN Venue hanya bisa diatur dari laptop host / solo.": "The PIN can only be changed on the main laptop.",
+  "PIN Venue diperlukan atau tidak sesuai.": "The PIN is missing or wrong.",
+  "Format slot tidak valid: {}": "The places in the bracket cannot be read: {}",
+  "Data susunan bagan tidak valid: {}": "The bracket data cannot be read: {}",
+  "Partai beregu tidak dikenali (bout_id kosong)": "This team bout is not known",
+  "Data stick log tidak valid: {}": "The stick data cannot be read: {}",
+  "Data impor tidak valid: {}": "The import data cannot be read: {}",
+  "Data panel tidak valid: {}": "The referee team cannot be read: {}",
+  "Payload tidak valid: {}": "The data cannot be read: {}"
 }

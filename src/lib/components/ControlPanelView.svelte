@@ -4552,7 +4552,7 @@
             <button
               type="button"
               onclick={() => selectWinner("2")}
-              class="px-3 h-10 rounded-lg text-[13px] leading-4 font-black transition shrink-0 flex items-center gap-1.5 {matchWinner === '2' ? 'bg-gradient-to-r from-blue-600 to-blue-700 text-white border-2 border-blue-400 shadow-lg shadow-blue-600/60' : 'bg-[#1e2029] border border-[#2b2d31] text-zinc-300 hover:text-white'}"
+              class="px-3 h-10 min-w-[132px] justify-center rounded-lg text-[13px] leading-4 font-black transition shrink-0 flex items-center gap-1.5 {matchWinner === '2' ? 'bg-gradient-to-r from-blue-600 to-blue-700 text-white border-2 border-blue-400 shadow-lg shadow-blue-600/60' : 'bg-[#1e2029] border border-[#2b2d31] text-zinc-300 hover:text-white'}"
             >
               <svg class="w-4 h-4 {matchWinner === '2' ? 'text-amber-300' : 'text-zinc-400'}" fill="currentColor" viewBox="0 0 20 20">
                 <path d="M10 2a1 1 0 011 1v1h3a1 1 0 011 1v2a3 3 0 01-3 3h-1.1a4.99 4.99 0 01-1.9 3.1V15h2a1 1 0 110 2H8a1 1 0 110-2h2v-1.9A4.99 4.99 0 018.1 10H7a3 3 0 01-3-3V5a1 1 0 011-1h3V3a1 1 0 011-1z" />
@@ -4816,7 +4816,7 @@
             <button
               type="button"
               onclick={() => selectWinner("1")}
-              class="px-3 h-10 rounded-lg text-[13px] leading-4 font-black transition shrink-0 flex items-center gap-1.5 {matchWinner === '1' ? 'bg-gradient-to-r from-red-600 to-red-700 text-white border-2 border-red-400 shadow-lg shadow-red-600/60' : 'bg-[#1e2029] border border-[#2b2d31] text-zinc-300 hover:text-white'}"
+              class="px-3 h-10 min-w-[132px] justify-center rounded-lg text-[13px] leading-4 font-black transition shrink-0 flex items-center gap-1.5 {matchWinner === '1' ? 'bg-gradient-to-r from-red-600 to-red-700 text-white border-2 border-red-400 shadow-lg shadow-red-600/60' : 'bg-[#1e2029] border border-[#2b2d31] text-zinc-300 hover:text-white'}"
             >
               <svg class="w-4 h-4 {matchWinner === '1' ? 'text-amber-300' : 'text-zinc-400'}" fill="currentColor" viewBox="0 0 20 20">
                 <path d="M10 2a1 1 0 011 1v1h3a1 1 0 011 1v2a3 3 0 01-3 3h-1.1a4.99 4.99 0 01-1.9 3.1V15h2a1 1 0 110 2H8a1 1 0 110-2h2v-1.9A4.99 4.99 0 018.1 10H7a3 3 0 01-3-3V5a1 1 0 011-1h3V3a1 1 0 011-1z" />

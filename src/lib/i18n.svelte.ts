@@ -71,6 +71,12 @@ export function setLanguage(language: Language) {
   apply(language);
   try {
     localStorage.setItem(KEY, language);
+    // the address of a QR code names a language too, and would win again at the next reload
+    const url = new URL(location.href);
+    if (url.searchParams.has("lang")) {
+      url.searchParams.delete("lang");
+      history.replaceState(history.state, "", url);
+    }
   } catch {
     // Storage unavailable: the choice lasts until the app closes.
   }
