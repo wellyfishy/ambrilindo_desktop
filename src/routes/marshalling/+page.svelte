@@ -273,7 +273,7 @@
 
 <div class="h-screen w-screen bg-[#0d0e12] text-zinc-100 flex flex-col overflow-hidden font-sans select-none touch-manipulation">
   <!-- Top Stadium Header -->
-  <VenueHeader role="Panggilan atlet" status={isLive ? "live" : typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : httpOk ? "backup" : "connecting"}
+  <VenueHeader role={t("Panggilan atlet")} status={isLive ? "live" : typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : httpOk ? "backup" : "connecting"}
     match={overview?.event_name ?? ""} onRefresh={() => loadData(true)} refreshing={isLoading} fullscreen>
     <span class="hidden md:block px-4 py-1.5 rounded-xl bg-[#0d0e12] border border-white/10 text-xl font-black text-amber-300 tabular-nums">{currentTime}</span>
     <button type="button" onclick={openManualCallModal} class="h-11 px-4 shrink-0 rounded-xl bg-red-600 hover:bg-red-500 text-white text-sm font-black flex items-center gap-2 active:scale-95 transition cursor-pointer">

@@ -499,7 +499,7 @@
     <Fold title={t("Pengaturan")} now={nowSet}>
       <div class="space-y-2">
         <h4 class="text-sm font-semibold text-zinc-300">{t("Atlet dipisah menurut")}</h4>
-        <Segmented label={t("Atlet dipisah menurut")} value={shuffleType} onpick={(v) => (shuffleType = v)} options={[{ value: "both", label: t("Kontingen dan perguruan") }, { value: "kontingen", label: t("Kontingen") }, { value: "perguruan", label: t("Perguruan") }]} />
+        <Segmented label={t("Atlet dipisah menurut")} value={shuffleType} onpick={(v) => (shuffleType = v)} options={[{ value: "both", label: t("Kontingen dan perguruan") }, { value: "kontingen", label: t("Kontingen", { ctx: "satu" }) }, { value: "perguruan", label: t("Perguruan", { ctx: "satu" }) }]} />
       </div>
       {#if kumite.length > 0}
         <div class="space-y-2">

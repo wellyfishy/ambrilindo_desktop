@@ -170,7 +170,7 @@
   searchHint={t("Cari nama perguruan")}
   view={sort}
   columns={[
-    { label: t("Perguruan") },
+    { label: t("Perguruan", { ctx: "satu" }) },
     { label: t("Atlet"), width: "w-56" },
     { label: t("Tombol"), width: "w-28", silent: true },
   ]}

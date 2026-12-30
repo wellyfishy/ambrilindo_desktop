@@ -565,7 +565,7 @@
 
 <div class="fixed inset-0 bg-[#0c0e12] text-zinc-100 flex flex-col select-none font-sans overflow-hidden touch-manipulation">
   <VenueHeader
-    role="Juri kata"
+    role={t("Juri kata")}
     tatami={tatamiNumber}
     status={connection}
     exitWarning={hasMatch && ready && !locked ? t("Nilai yang kamu isi belum dikirim.") : null}

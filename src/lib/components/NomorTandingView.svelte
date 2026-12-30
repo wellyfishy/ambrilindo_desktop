@@ -207,7 +207,7 @@
     gender = "all";
   }}
   columns={[
-    { label: t("Nomor tanding"), second: true },
+    { label: t("Nomor tanding", { ctx: "satu" }), second: true },
     { label: t("Peserta"), width: "w-28 xl:w-36" },
     { label: t("Bagan"), width: "w-36 xl:w-60" },
     { label: t("Video review"), width: "w-28 xl:w-32", center: true, button: true },

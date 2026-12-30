@@ -98,7 +98,7 @@
     </div>
     {/if}
 
-    <div style="width: {TREE_BOX_W}px; height: {TREE_BOX_H}px; position: relative;" {...bare ? {} : piece("isi", t("Bagan"))} data-block>
+    <div style="width: {TREE_BOX_W}px; height: {TREE_BOX_H}px; position: relative;" {...bare ? {} : piece("isi", t("Bagan", { ctx: "satu" }))} data-block>
       {#if kind === "festival"}
         <FestivalBracketSheet
           {categoryName}

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { locale, t } from "$lib/i18n.svelte";
+  import { inIndonesian, language, locale, t } from "$lib/i18n.svelte";
   import { reason } from "$lib/eventData.svelte";
   import { hostWords } from "$lib/host_words";
   import { onMount, onDestroy, untrack, tick } from "svelte";
@@ -501,7 +501,7 @@
   // Operator asks for a review (same as "Request Review" in Ambrilindo Local)
   function requestVr(side: VrSide, points?: number) {
     startVrChallenge(side, points);
-    recordAdminAction(side, points ? t("Minta VR ({n} poin)", { n: points }) : t("Minta VR"));
+    recordAdminAction(side, points ? t("Minta VR ({n} poin)", { n: points }) : t("Minta VR", { ctx: "riwayat" }));
   }
 
   /**
@@ -2397,7 +2397,7 @@
   // A kumite bout inside a team match or a round robin may end in a draw
   let canHikiwake = $derived(!isKata && (!!teamMatchInfo?.is_team_match || isRoundRobinBout));
 
-  let roundLabel = $derived.by(() => {
+  function roundName(): string {
     const isTeam = !!(teamMatchInfo && teamMatchInfo.is_team_match);
     const parentRound = isTeam
       ? (allMatchesInBagan.find((m) => m.id === teamMatchInfo?.parent_match_id)?.round ?? null)
@@ -2438,7 +2438,8 @@
       return t("BABAK {r}", { r });
     }
     return r === 4 ? t("FINAL") : r === 3 ? t("SEMIFINAL") : t("BABAK {r}", { r });
-  });
+  }
+  let roundLabel = $derived.by(roundName);
 
   // ==================== REALTIME LOCAL IPC BROADCAST ====================
   function broadcastLiveState() {
@@ -2448,7 +2449,7 @@
       baganId: match.bagan_id || baganInfo?.id || null,
       eventName: eventName || "",
       category: baganName,
-      round: roundLabel,
+      round: inIndonesian(roundName),
       matchNumber: match.urutan || 1,
       timerMs,
       timerSeconds: Math.ceil(timerMs / 1000),
@@ -3676,7 +3677,7 @@
             : 'bg-[#1a1c22] hover:bg-[#252830] border-white/10 text-zinc-300 hover:text-white'}"
           title={isSelected ? t("Hentikan waktu tunggu {minutes} menit", { minutes: preset.minutes }) : t("Mulai waktu tunggu {minutes} menit", { minutes: preset.minutes })}
         >
-          {t("{minutes} mnt", { minutes: String(preset.minutes).replace(".", ",") })}
+          {t("{minutes} mnt", { minutes: String(preset.minutes).replace(".", language() === "id" ? "," : ".") })}
         </button>
       {/each}
     </div>
@@ -3793,7 +3794,7 @@
         </span>
       {/if}
       <span class="text-zinc-200 font-bold uppercase truncate max-w-[320px]">
-        {baganName || t("Nomor tanding")}
+        {baganName || t("Nomor tanding", { ctx: "satu" })}
       </span>
       <span class="text-zinc-400">•</span>
       <span class="text-zinc-300 font-semibold">{t("Partai {no}", { no: match.urutan || 1 })}</span>
@@ -4200,7 +4201,7 @@
             <table class="w-full text-center border-collapse">
               <thead>
                 <tr class="text-[13px] leading-4 font-bold text-zinc-400 border-b border-[#2b2d31]">
-                  <th class="py-1.5 px-3 text-left w-[240px]">{t("Atlet")}</th>
+                  <th class="py-1.5 px-3 text-left w-[240px]">{t("Atlet", { ctx: "satu" })}</th>
                   {#each judgeIdx as idx (idx)}
                     {@const jNum = idx + 1}
                     {@const decision = judgeComparisons.decisions[idx]}

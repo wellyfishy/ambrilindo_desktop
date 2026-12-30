@@ -96,7 +96,7 @@
   {#if isElimination && narrow}
     <div class="shrink-0 px-3 pt-3">
       <div class="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#111317] border border-white/10" role="group" aria-label={t("Tampilan")}>
-        {#each [[false, t("Daftar partai")], [true, t("Bagan")]] as const as [tree, label] (label)}
+        {#each [[false, t("Daftar partai")], [true, t("Bagan", { ctx: "satu" })]] as const as [tree, label] (label)}
           <button
             type="button"
             aria-pressed={treeOnPhone === tree}

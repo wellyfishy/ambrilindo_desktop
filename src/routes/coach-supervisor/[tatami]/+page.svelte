@@ -141,7 +141,7 @@
 
 <div class="min-h-screen bg-[#0e1014] text-zinc-100 flex flex-col font-sans select-none touch-manipulation">
   <!-- Header -->
-  <VenueHeader role="Coach supervisor" tatami={tatamiNumber} {status}
+  <VenueHeader role={t("Coach supervisor")} tatami={tatamiNumber} {status}
     match={[view.isTeamMatch && view.totalBouts > 0 ? t("Partai {no} dari {n}", { no: view.activeBoutRound, n: view.totalBouts }) : view.matchNumber ? t("Partai {no}", { no: view.matchNumber }) : "", hostWords(view.round), view.category].filter(Boolean).join(" · ")}
     onRefresh={() => link?.refresh()} fullscreen />
 

@@ -262,7 +262,7 @@
         <thead>
           <tr>
             <th rowspan="2" scope="col">{t("Pos")}</th>
-            <th rowspan="2" scope="col" class="left">{t("Atlet")}</th>
+            <th rowspan="2" scope="col" class="left">{t("Atlet", { ctx: "satu" })}</th>
             <th rowspan="2" scope="col">{t("Main")}</th>
             <th rowspan="2" scope="col">{t("Menang")}</th>
             {#if !data.is_kata}<th rowspan="2" scope="col">{t("Seri")}</th>{/if}
@@ -346,7 +346,7 @@
       <table class="matrix">
         <thead>
           <tr>
-            <th scope="col" class="left">{t("Atlet")}</th>
+            <th scope="col" class="left">{t("Atlet", { ctx: "satu" })}</th>
             {#each data.standings as s (s.athlete_id)}
               <th scope="col" title={s.athlete_name}><span class="col-rank">{s.rank}</span><span class="col-name">{s.athlete_name}</span></th>
             {/each}

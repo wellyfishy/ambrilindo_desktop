@@ -179,7 +179,7 @@
   searchHint={t("Cari nama kontingen")}
   view={sort}
   columns={[
-    { label: t("Kontingen"), picture: true },
+    { label: t("Kontingen", { ctx: "satu" }), picture: true },
     { label: t("Atlet"), width: "w-56" },
     { label: t("Tombol"), width: "w-28", silent: true },
   ]}

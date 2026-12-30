@@ -148,7 +148,7 @@ const bersih: Make = {
     elements: [
       shape("ellipse", { ...box(196, 42, 150, 150), fill: p.main }),
       shape("ring", { ...box(216, 62, 110, 110), fill: "#ffffff", opacity: 0.9 }),
-      text(t("Bagan"), 22, 72, 150, 22, { font: INTER, weight: 700, color: p.deep }),
+      text(t("Bagan", { ctx: "satu" }), 22, 72, 150, 22, { font: INTER, weight: 700, color: p.deep }),
       text("{judul_pembatas}", 22, 83, 172, 46, { font: INTER, weight: 900, color: "#0f172a", spacing: -0.03 }),
       rect(22, 108, 40, 1.4, { fill: p.main }),
       text("{nama_event}", 22, 114, 160, 16, { font: INTER, weight: 600, color: "#334155", maxLines: 2, h: 14 }),

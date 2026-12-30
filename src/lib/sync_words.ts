@@ -48,7 +48,7 @@ export function rowTitle(item: Pick<SyncQueueEntry, "endpoint" | "payload">): st
   if (e.includes("result")) return t("Hasil partai");
   if (e.includes("tatami-status")) return t("Tatami live");
   if (e.includes("status")) return t("Partai dimulai");
-  if (e.includes("push-bagan")) return item.payload.includes('"prune_categories"') ? t("Bagan dihapus") : t("Bagan");
+  if (e.includes("push-bagan")) return item.payload.includes('"prune_categories"') ? t("Bagan dihapus") : t("Bagan", { ctx: "satu" });
   return e;
 }
 

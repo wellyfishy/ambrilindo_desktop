@@ -734,7 +734,7 @@
   });
 
   onMount(() =>
-    registerUnsavedGuard({ label: t("Bagan"), isDirty: () => isEditDirty, save: saveEditMode })
+    registerUnsavedGuard({ label: t("Bagan", { ctx: "satu" }), isDirty: () => isEditDirty, save: saveEditMode })
   );
 
   let menuItems = $derived<MenuItem[]>([
@@ -1095,11 +1095,11 @@
         <input data-first id="late-name" type="text" bind:value={lateName} oninput={() => (lateError = "")} autocomplete="off" class="{FIELD} font-semibold uppercase" />
       </div>
       <div>
-        <label for="late-utusan" class={LABEL}>{t("Kontingen")}</label>
+        <label for="late-utusan" class={LABEL}>{t("Kontingen", { ctx: "satu" })}</label>
         <FuzzySelect id="late-utusan" bind:value={lateUtusanId} items={lateUtusanList.map((u) => ({ value: u.id, label: u.nama_utusan }))} placeholder={t("Pilih kontingen")} allowClear clearLabel={t("Tanpa kontingen")} clearValue={null} class="w-full" />
       </div>
       <div>
-        <label for="late-perguruan" class={LABEL}>{t("Perguruan")}</label>
+        <label for="late-perguruan" class={LABEL}>{t("Perguruan", { ctx: "satu" })}</label>
         <FuzzySelect id="late-perguruan" bind:value={latePerguruanId} items={latePerguruanList.map((p) => ({ value: p.id, label: p.nama_perguruan }))} placeholder={t("Pilih perguruan")} allowClear clearLabel={t("Tanpa perguruan")} clearValue={null} class="w-full" />
       </div>
     </div>

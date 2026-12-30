@@ -574,7 +574,7 @@
 
 <div class="fixed inset-0 bg-[#0c0e12] text-zinc-100 flex flex-col select-none font-sans overflow-hidden touch-manipulation">
   <!-- Header -->
-  <VenueHeader role="LO" tatami={tatamiNumber}
+  <VenueHeader role={t("LO")} tatami={tatamiNumber}
     status={linkStatus === "live" ? "live" : viaHttp ? "backup" : linkStatus}
     onRefresh={() => refreshAll(true)} refreshing={isLoading} />
 

@@ -271,7 +271,7 @@
   {/snippet}
 
   {#snippet filters()}
-    <FuzzySelect items={usedPerguruans} bind:value={perguruan} placeholder={t("Perguruan")} allowClear clearLabel={t("Semua perguruan")} clearValue="all" class="w-44" />
+    <FuzzySelect items={usedPerguruans} bind:value={perguruan} placeholder={t("Perguruan", { ctx: "satu" })} allowClear clearLabel={t("Semua perguruan")} clearValue="all" class="w-44" />
     <button
       type="button"
       role="switch"
@@ -359,7 +359,7 @@
       </div>
       <div class="grid grid-cols-2 gap-x-3 gap-y-4">
         <div>
-          <label for="wasit-perguruan" class={LABEL}>{t("Perguruan")}</label>
+          <label for="wasit-perguruan" class={LABEL}>{t("Perguruan", { ctx: "satu" })}</label>
           <FuzzySelect id="wasit-perguruan" items={perguruanOptions} bind:value={form.perguruan} placeholder={t("Tanpa perguruan")} allowClear clearLabel={t("Tanpa perguruan")} clearValue={null} class="w-full" />
         </div>
         <div>

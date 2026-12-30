@@ -332,7 +332,7 @@
           <Fold title={t("Pengaturan")} now={[t("Dipisah menurut {by}", { by: shuffleType === "kontingen" ? t("kontingen") : t("perguruan") })]}>
             <div class="space-y-2">
               <h4 class="text-sm font-semibold text-zinc-300">{t("Atlet dipisah menurut")}</h4>
-              <Segmented label={t("Atlet dipisah menurut")} value={shuffleType} onpick={(v) => (shuffleType = v)} options={[{ value: "kontingen", label: t("Kontingen") }, { value: "perguruan", label: t("Perguruan") }]} />
+              <Segmented label={t("Atlet dipisah menurut")} value={shuffleType} onpick={(v) => (shuffleType = v)} options={[{ value: "kontingen", label: t("Kontingen", { ctx: "satu" }) }, { value: "perguruan", label: t("Perguruan", { ctx: "satu" }) }]} />
             </div>
           </Fold>
         </div>

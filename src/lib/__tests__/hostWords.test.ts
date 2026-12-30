@@ -26,7 +26,8 @@ describe("language", () => {
 describe("hostWords", () => {
   it("knows messages that the main program really says", () => {
     const files = import.meta.glob<string>("../../../src-tauri/src/*.rs", { query: "?raw", import: "default", eager: true });
-    const said = Object.values(files).join("\n").replace(/\\\r?\n\s*/g, "").replaceAll('\\"', '"').replace(/\{[\w:?]*\}/g, "{}").replace(/ {2,}/g, " ");
+    const pages = import.meta.glob<string>(["../bracket_layout.ts", "../components/ControlPanelView.svelte"], { query: "?raw", import: "default", eager: true }); // names the scoring panel sends
+    const said = [...Object.values(files), ...Object.values(pages)].join("\n").replace(/\\\r?\n\s*/g, "").replaceAll('\\"', '"').replace(/\{[\w:?]*\}/g, "{}").replace(/ {2,}/g, " ");
     // written by the licence server (backend/views/license_api.py), or put together from two pieces
     const elsewhere = /^(Format data|Key |Lisensi ini sudah dicabut|Lisensi sudah expired|Server lisensi belum|Terlalu banyak|Komputer ini tidak lagi|HTTP \{\}: |Modul |Berhasil menarik|\{\} \{\} antrean)/;
     const gone = Object.keys(messages).filter((id) => !elsewhere.test(id) && !said.includes(id));

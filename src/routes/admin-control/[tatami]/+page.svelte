@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from "$lib/i18n.svelte";
+  import { hostWords } from "$lib/host_words";
   // Admin Control: watch which buttons the 4 judges press on their sticks (mouse mode) for
   // one tatami, from any device. The kumite control panel scores the sticks and sends its
   // monitor as it computed it (stick_monitor), so this page shows exactly the same votes,
@@ -75,7 +76,7 @@
     if (!Number.isNaN(n) && s === String(n)) {
       return n === 4 ? t("Final") : n === 3 ? t("Semifinal") : t("Babak {r}", { r: n });
     }
-    return s;
+    return hostWords(s);
   }
 
   function applyLive(d: any) {
@@ -164,7 +165,7 @@
 
 <div class="fixed inset-0 bg-[#0c0e12] text-zinc-100 flex flex-col select-none font-sans overflow-hidden">
   <!-- Header -->
-  <VenueHeader role="Monitor stick juri" tatami={tatamiNumber} status={linkStatus}
+  <VenueHeader role={t("Monitor stick juri")} tatami={tatamiNumber} status={linkStatus}
     match={live ? [live.matchNumber ? t("Partai {no}", { no: live.matchNumber }) : "", live.round, live.category].filter(Boolean).join(" · ") : ""}
     onRefresh={handleManualRefresh} refreshing={isRefreshing} fullscreen />
 

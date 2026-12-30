@@ -20,7 +20,7 @@
   let medals = $derived(kind === "klasemen-kontingen" || kind === "klasemen-perguruan");
   let WORDS = $derived<[string, string][]>(
     medals
-      ? [["judul", t("Judul tabel")], ["rank", t("Rank")], ["nama", kind === "klasemen-perguruan" ? t("Perguruan") : t("Kontingen")], ["emas", t("Emas")], ["perak", t("Perak")], ["perunggu", t("Perunggu")], ["total", t("Total")], ["jumlah", t("Total Keseluruhan")]]
+      ? [["judul", t("Judul tabel")], ["rank", t("Rank")], ["nama", kind === "klasemen-perguruan" ? t("Perguruan", { ctx: "satu" }) : t("Kontingen", { ctx: "satu" })], ["emas", t("Emas")], ["perak", t("Perak")], ["perunggu", t("Perunggu")], ["total", t("Total")], ["jumlah", t("Total Keseluruhan")]]
       : [],
   );
   let PARTS = $derived<[string, string][]>(

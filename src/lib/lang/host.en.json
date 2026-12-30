@@ -190,5 +190,13 @@
   "Sudut Merah": "Red side",
   "Sudut Biru": "Blue side",
   "Pakai wasit partai sebelumnya": "Referees of the bout before",
-  "Ditolak Chief Referee": "Refused by the chief referee"
+  "Ditolak Chief Referee": "Refused by the chief referee",
+  "FINAL REPECHAGE (JUARA 3)": "REPECHAGE FINAL (3RD PLACE)",
+  "REPECHAGE BABAK {}": "REPECHAGE ROUND {}",
+  "8 BESAR": "ROUND OF 8",
+  "16 BESAR": "ROUND OF 16",
+  "32 BESAR": "ROUND OF 32",
+  "64 BESAR": "ROUND OF 64",
+  "FINAL": "FINAL",
+  "PEREMPAT FINAL": "QUARTERFINAL"
 }

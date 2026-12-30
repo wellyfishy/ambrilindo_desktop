@@ -114,8 +114,8 @@
             <tr>
               <th>{t("No")}</th>
               <th class="text-left">{t("Nama")}</th>
-              <th class="text-left">{t("Perguruan")}</th>
-              <th class="text-left">{t("Kontingen")}</th>
+              <th class="text-left">{t("Perguruan", { ctx: "satu" })}</th>
+              <th class="text-left">{t("Kontingen", { ctx: "satu" })}</th>
               <th>{t("Sabuk")}</th>
               <th>{t("Cek")}</th>
             </tr>

@@ -171,7 +171,7 @@ export const KIND_NAMES: Record<PageKind, string> = {
   get juara() { return t("Juara per bagan"); },
   get roster() { return t("Roster"); },
   get "day-cover"() { return t("Pembatas hari dan tatami"); },
-  get bracket() { return t("Bagan"); },
+  get bracket() { return t("Bagan", { ctx: "satu" }); },
   get custom() { return t("Halaman baru"); },
 };
 

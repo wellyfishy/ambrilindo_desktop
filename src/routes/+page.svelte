@@ -658,6 +658,8 @@
     master: t("Cadangan dan reset"),
     festival: t("Roster festival"),
   });
+  /** What the open page is called now: the name kept in the channel stays in the language it was opened in. */
+  let pageName = $derived(CHANNEL_LABELS[activeChannel.type] ?? activeChannel.name);
 
   async function handleSelectChannel(channel: ActiveChannel) {
     const label = CHANNEL_LABELS[channel.type];
@@ -965,7 +967,7 @@
 </script>
 
 <svelte:head>
-  <title>Ambrilindo — {activeChannel.name}</title>
+  <title>Ambrilindo — {pageName}</title>
 </svelte:head>
 
 <div style:view-transition-name={shellMoving && appMode !== "landing" ? "tournament" : undefined} class="app-shell h-dvh w-screen bg-[#0d0e12] text-zinc-200 flex overflow-hidden font-sans select-none">
@@ -1036,7 +1038,7 @@
     <div class="workspace-column flex-1 flex flex-col min-w-0 bg-[#14161b] overflow-hidden">
       <!-- Top Navbar (Channel Header) -->
       <TopNavbar
-        {activeChannel}
+        activeChannel={{ ...activeChannel, name: pageName }}
         onServerChange={handleServerChange}
         onShowToast={showToast}
       />

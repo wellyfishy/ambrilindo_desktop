@@ -239,7 +239,7 @@
         {#if format === "elimination"}
           <div class="space-y-2" transition:slide={{ duration: isCalm() ? 0 : 180 }}>
             <h4 class="text-sm font-semibold text-zinc-300">{t("Juara dipisah menurut")}</h4>
-            <Segmented label={t("Juara dipisah menurut")} value={apart} onpick={(v) => (apart = v)} options={[{ value: "kontingen", label: t("Kontingen") }, { value: "perguruan", label: t("Perguruan") }]} />
+            <Segmented label={t("Juara dipisah menurut")} value={apart} onpick={(v) => (apart = v)} options={[{ value: "kontingen", label: t("Kontingen", { ctx: "satu" }) }, { value: "perguruan", label: t("Perguruan", { ctx: "satu" }) }]} />
           </div>
         {/if}
         {#if discipline === "2"}

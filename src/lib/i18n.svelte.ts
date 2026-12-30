@@ -89,11 +89,26 @@ function isOne(params: Params | undefined): boolean {
   return false;
 }
 
+let sending = false;
+/**
+ * For what is sent to other devices, which may show another language: always Indonesian, like
+ * the messages of the main program. The receiver puts it through `hostWords`.
+ */
+export function inIndonesian<T>(make: () => T): T {
+  const before = sending;
+  sending = true;
+  try {
+    return make();
+  } finally {
+    sending = before;
+  }
+}
+
 export function t(id: string, params?: Params): string {
-  const found = TEXTS[current.language]?.[params?.ctx ? `${id}|${params.ctx}` : id];
+  const found = sending ? undefined : TEXTS[current.language]?.[params?.ctx ? `${id}|${params.ctx}` : id];
   const text = found === undefined ? id : typeof found === "string" ? found : isOne(params) ? found.one : found.other;
   const filled = params ? text.replace(/\{(\w+)\}/g, (all, name) => (name in params ? String(params[name] ?? "") : all)) : text;
-  return brackets ? `[${filled}]` : filled;
+  return brackets && !sending ? `[${filled}]` : filled;
 }
 
 /** For dates and numbers: day before month in both languages. */

@@ -86,7 +86,7 @@
       { key: "tournament", label: t("Prestasi"), count: count("tournament") },
       { key: "festival", label: t("Festival"), count: count("festival") },
       ...(bob > 0 ? [{ key: "bob" as const, label: t("Best of the Best"), count: bob }] : []),
-      { key: "seed", label: t("Unggulan"), count: count("seed"), star: true },
+      { key: "seed", label: t("Unggulan", { ctx: "daftar" }), count: count("seed"), star: true },
       ...(usesNik ? [{ key: "no_nik" as const, label: t("Belum ada NIK"), count: noNik, warn: noNik > 0 }] : []),
     ];
   });
@@ -118,9 +118,9 @@
   }
 
   let columns = $derived<ListColumn[]>([
-    { label: t("Atlet"), width: "w-[24%]", second: usesNik },
-    { label: t("Kontingen"), width: "w-[22%]", second: true },
-    { label: t("Nomor tanding"), second: true },
+    { label: t("Atlet", { ctx: "satu" }), width: "w-[24%]", second: usesNik },
+    { label: t("Kontingen", { ctx: "satu" }), width: "w-[22%]", second: true },
+    { label: t("Nomor tanding", { ctx: "satu" }), second: true },
     { label: t("Unggulan"), width: "w-24", center: true, button: true },
     { label: t("Tombol"), width: "w-28", silent: true },
   ]);
@@ -279,9 +279,9 @@
   {/snippet}
 
   {#snippet filters()}
-    <FuzzySelect items={categoryOptions} bind:value={category} placeholder={t("Nomor tanding")} allowClear clearLabel={t("Semua nomor tanding")} clearValue="all" class="w-52" />
-    <FuzzySelect items={perguruanOptions} bind:value={perguruan} placeholder={t("Perguruan")} allowClear clearLabel={t("Semua perguruan")} clearValue="all" class="w-44" />
-    <FuzzySelect items={contingentOptions} bind:value={contingent} placeholder={t("Kontingen")} allowClear clearLabel={t("Semua kontingen")} clearValue="all" class="w-44" />
+    <FuzzySelect items={categoryOptions} bind:value={category} placeholder={t("Nomor tanding", { ctx: "satu" })} allowClear clearLabel={t("Semua nomor tanding")} clearValue="all" class="w-52" />
+    <FuzzySelect items={perguruanOptions} bind:value={perguruan} placeholder={t("Perguruan", { ctx: "satu" })} allowClear clearLabel={t("Semua perguruan")} clearValue="all" class="w-44" />
+    <FuzzySelect items={contingentOptions} bind:value={contingent} placeholder={t("Kontingen", { ctx: "satu" })} allowClear clearLabel={t("Semua kontingen")} clearValue="all" class="w-44" />
   {/snippet}
 
   {#snippet row(a)}
@@ -347,16 +347,16 @@
         <input data-first bind:this={nameField} id="athlete-name" type="text" bind:value={form.name} oninput={() => (formError = "")} placeholder={t("Contoh: AHMAD FADILLAH")} autocomplete="off" class="{FIELD} font-semibold uppercase placeholder:normal-case placeholder:font-normal" />
       </div>
       <div>
-        <label for="athlete-category" class={LABEL}>{t("Nomor tanding")}</label>
+        <label for="athlete-category" class={LABEL}>{t("Nomor tanding", { ctx: "satu" })}</label>
         <FuzzySelect id="athlete-category" items={categoryOptions} bind:value={form.category} placeholder={t("Belum pilih nomor tanding")} allowClear clearLabel={t("Belum pilih nomor tanding")} clearValue={null} class="w-full" />
       </div>
       <div class="grid grid-cols-2 gap-3">
         <div>
-          <label for="athlete-perguruan" class={LABEL}>{t("Perguruan")}</label>
+          <label for="athlete-perguruan" class={LABEL}>{t("Perguruan", { ctx: "satu" })}</label>
           <FuzzySelect id="athlete-perguruan" items={perguruanOptions} bind:value={form.perguruan} placeholder={t("Tanpa perguruan")} allowClear clearLabel={t("Tanpa perguruan")} clearValue={null} class="w-full" />
         </div>
         <div>
-          <label for="athlete-contingent" class={LABEL}>{t("Kontingen")}</label>
+          <label for="athlete-contingent" class={LABEL}>{t("Kontingen", { ctx: "satu" })}</label>
           <FuzzySelect id="athlete-contingent" items={contingentOptions} bind:value={form.contingent} placeholder={t("Belum ada kontingen")} allowClear clearLabel={t("Belum ada kontingen")} clearValue={null} class="w-full" />
         </div>
         <div>

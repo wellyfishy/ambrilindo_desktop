@@ -786,7 +786,7 @@
 
 <div class="fixed inset-0 bg-[#0c0e12] text-zinc-100 flex flex-col select-none font-sans overflow-hidden touch-manipulation">
   <!-- Header -->
-  <VenueHeader role="Tatami manager" tatami={tatamiNumber}
+  <VenueHeader role={t("Tatami manager")} tatami={tatamiNumber}
     status={linkStatus === "live" ? "live" : viaHttp ? "backup" : linkStatus}
     onRefresh={refreshAll} refreshing={isLoading}>
     <button type="button" onclick={openTeam} class="h-11 px-4 shrink-0 rounded-xl bg-white hover:bg-zinc-200 text-black font-black text-sm active:scale-95 transition">{t("Tim wasit")}</button>

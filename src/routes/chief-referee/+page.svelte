@@ -315,7 +315,7 @@
 />
 
 <div class="fixed inset-0 bg-[#0c0e12] text-zinc-100 flex flex-col select-none font-sans overflow-hidden touch-manipulation">
-  <VenueHeader role="Chief referee" status={linkLive ? "live" : httpOk ? "backup" : typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : "connecting"} match={eventName}
+  <VenueHeader role={t("Chief referee")} status={linkLive ? "live" : httpOk ? "backup" : typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : "connecting"} match={eventName}
     onRefresh={() => load(true)} refreshing={isRefreshing}>
     <button
       type="button"

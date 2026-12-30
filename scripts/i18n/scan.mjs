@@ -140,7 +140,9 @@ export function scan(file, source = readFileSync(join(ROOT, file), "utf8")) {
       return node.nodes.forEach((n) => visit(n, up));
     }
     if (node.type === "Attribute") {
-      if (Array.isArray(node.value) && !NOT_TEXT_ATTR.test(node.name)) {
+      // `role` on a component of ours is the name of a screen: <VenueHeader role="Wasit VR">
+      const forProgram = NOT_TEXT_ATTR.test(node.name) && !(node.name === "role" && parents.at(-1)?.type === "Component");
+      if (Array.isArray(node.value) && !forProgram) {
         const owner = parents.at(-1);
         const plain = node.value.length === 1 && node.value[0].type === "Text" ? node.value[0].data : null;
         const known = /^(title|placeholder|alt|label|aria-label|aria-description|aria-valuetext)$/.test(node.name);
@@ -150,7 +152,7 @@ export function scan(file, source = readFileSync(join(ROOT, file), "utf8")) {
           if (last?.kind === "attr" && last.start === node.start - shift) last.attr = node.name;
         }
       }
-      return NOT_TEXT_ATTR.test(node.name) && node.name !== "name" && node.name !== "class" ? visitProgram(node.value, up) : node.name === "class" ? undefined : visitProgram(node.value, up);
+      return forProgram && node.name !== "name" && node.name !== "class" ? visitProgram(node.value, up) : node.name === "class" ? undefined : visitProgram(node.value, up);
     }
     visitProgram(node, up, true);
   }

@@ -251,7 +251,7 @@
         <div class="flex-1 min-h-0 overflow-y-auto scrollbar-thin">
           <div class="{COLS} sticky top-0 z-10 h-11 bg-[#111215] text-zinc-300 text-[13px] font-semibold shadow-[inset_0_-1px_0_rgb(255_255_255/0.08)]">
             <span class="text-center">{t("Peringkat")}</span>
-            <span>{activeTab === "perguruan" ? t("Perguruan") : t("Kontingen")}</span>
+            <span>{activeTab === "perguruan" ? t("Perguruan", { ctx: "satu" }) : t("Kontingen", { ctx: "satu" })}</span>
             <span class="flex items-center justify-center gap-1.5">{@render dot("bg-amber-400")}{t("Emas")}</span>
             <span class="flex items-center justify-center gap-1.5">{@render dot("bg-slate-300")}{t("Perak")}</span>
             <span class="flex items-center justify-center gap-1.5">{@render dot("bg-orange-600")}{t("Perunggu")}</span>
@@ -272,7 +272,7 @@
                   <span class="flex justify-center">
                     {#if top}<Medal place={item.rank} big={item.rank === 1} />{:else}<span class="text-sm font-bold text-zinc-400 tabular-nums">{item.total > 0 ? item.rank : "–"}</span>{/if}
                   </span>
-                  <span class="flex items-center gap-3 min-w-0 py-1.5">
+                  <span class="flex flex-wrap items-center gap-x-3 min-w-0 py-1.5">
                     {#if item.logo && logoMap[item.logo]}
                       <img src={logoMap[item.logo]} alt="" class="{top ? 'w-9 h-9' : 'w-7 h-7'} object-contain shrink-0" onerror={(e) => ((e.currentTarget as HTMLElement).style.display = "none")} />
                     {/if}

@@ -159,7 +159,7 @@
 
 <div class="min-h-screen bg-[#0e1014] text-zinc-100 flex flex-col font-sans select-none touch-manipulation">
   <!-- Header -->
-  <VenueHeader role="Wasit VR" tatami={tatamiNumber} {status}
+  <VenueHeader role={t("Wasit VR")} tatami={tatamiNumber} {status}
     match={[view.isTeamMatch && view.totalBouts > 0 ? t("Partai {no} dari {n}", { no: view.activeBoutRound, n: view.totalBouts }) : view.matchNumber ? t("Partai {no}", { no: view.matchNumber }) : "", hostWords(view.round), view.category].filter(Boolean).join(" · ")}
     onRefresh={() => link?.refresh()} fullscreen>
     <span class="hidden sm:inline px-3 py-1.5 rounded-lg bg-black/40 border border-white/10 text-base font-black tabular-nums">{formatClock(view.timerMs)}</span>
