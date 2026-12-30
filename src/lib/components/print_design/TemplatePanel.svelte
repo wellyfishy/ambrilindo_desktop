@@ -67,7 +67,7 @@
       ontoast?.(t("Templat disimpan"));
       await load();
     } catch (err) {
-      error = err instanceof Error ? err.message : reason(err);
+      error = reason(err);
     } finally {
       busy = false;
     }
@@ -133,7 +133,7 @@
       const pages: DesignPage[] = design.pages.map((p) => ({ ...p, elements: p.elements?.map((x) => (x.type === "image" && place.has(x.src) ? { ...x, src: place.get(x.src)! } : x)) ?? null }));
       apply({ version: 1, pages }, file.name.replace(/\.json$/i, ""), true);
     } catch (err) {
-      ontoast?.(err instanceof SyntaxError ? t("Ini bukan file desain cetak.") : err instanceof Error ? err.message : reason(err));
+      ontoast?.(err instanceof SyntaxError ? t("Ini bukan file desain cetak.") : reason(err));
     }
   }
 </script>

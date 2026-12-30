@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from "$lib/i18n.svelte";
+  import { reason } from "$lib/eventData.svelte";
   import { onMount } from "svelte";
   import { invoke } from "$lib/api_client";
   import { isAsking } from "$lib/ask.svelte";
@@ -483,7 +484,7 @@
         }
       }
     } catch (err: any) {
-      loadError = err?.message || String(err);
+      loadError = reason(err);
     } finally {
       isLoading = false;
     }

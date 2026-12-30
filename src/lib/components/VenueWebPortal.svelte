@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { t } from "$lib/i18n.svelte";
+  import { LANGUAGE_LABEL, LANGUAGES, language, setLanguage, t } from "$lib/i18n.svelte";
+  import Segmented from "$lib/components/Segmented.svelte";
   import { onMount } from "svelte";
   import type { EventItem, TatamiItem } from "$lib/types";
   import { getVenuePin, setVenuePin, venueFetch } from "$lib/api_client";
@@ -288,6 +289,11 @@
 <!-- Scrolls on its own: the page shell around it is fixed to the screen height -->
 <div class="flex-1 h-full w-full overflow-y-auto overscroll-contain bg-[#0c0e12] text-zinc-100 font-sans select-none touch-manipulation">
   <div class="min-h-full max-w-3xl mx-auto flex flex-col gap-6 p-4 sm:p-6">
+    <!-- Always in English: who cannot read the page has to find it -->
+    <div lang="en" class="flex items-center justify-end gap-2.5 [&_button]:h-11">
+      <span class="text-sm font-semibold text-zinc-300" aria-hidden="true">{LANGUAGE_LABEL}</span>
+      <Segmented label={LANGUAGE_LABEL} options={LANGUAGES} value={language()} onpick={setLanguage} />
+    </div>
     <header class="flex items-center gap-3">
       <img src="/img/ambrilindo-mark.png" alt="" class="w-11 h-11 object-contain shrink-0" />
       <h1 class="flex-1 min-w-0 text-xl font-black text-white">Ambrilindo</h1>

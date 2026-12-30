@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from "$lib/i18n.svelte";
+  import { hostWords } from "$lib/host_words";
   import { onMount } from "svelte";
   import { invoke } from "$lib/api_client";
   import { eventData, onePerRow, reason } from "$lib/eventData.svelte";
@@ -131,7 +132,7 @@
     isPulling = true;
     try {
       const res = await invoke<PullResult>("pull_athletes_from_hosted", { localEventId: eventId });
-      onShowToast(res.message);
+      onShowToast(hostWords(res.message));
       await data.reload();
     } catch (err) {
       onShowToast(t("Atlet belum bisa diambil: {err}", { err: reason(err) }));

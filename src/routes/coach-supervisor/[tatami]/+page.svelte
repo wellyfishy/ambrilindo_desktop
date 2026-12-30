@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from "$lib/i18n.svelte";
+  import { hostWords } from "$lib/host_words";
   // Coach supervisor tablet (as in Ambrilindo Local): one tap on 1 / 2 / 3 asks
   // for a Video Review of that value for a corner. The VR referee decides on the
   // VR tablet; everything shown here comes from the control panel's live state,
@@ -141,7 +142,7 @@
 <div class="min-h-screen bg-[#0e1014] text-zinc-100 flex flex-col font-sans select-none touch-manipulation">
   <!-- Header -->
   <VenueHeader role="Coach supervisor" tatami={tatamiNumber} {status}
-    match={[view.isTeamMatch && view.totalBouts > 0 ? t("Partai {no} dari {n}", { no: view.activeBoutRound, n: view.totalBouts }) : view.matchNumber ? t("Partai {no}", { no: view.matchNumber }) : "", view.round, view.category].filter(Boolean).join(" · ")}
+    match={[view.isTeamMatch && view.totalBouts > 0 ? t("Partai {no} dari {n}", { no: view.activeBoutRound, n: view.totalBouts }) : view.matchNumber ? t("Partai {no}", { no: view.matchNumber }) : "", hostWords(view.round), view.category].filter(Boolean).join(" · ")}
     onRefresh={() => link?.refresh()} fullscreen />
 
   <!-- Which corners this tablet shows -->

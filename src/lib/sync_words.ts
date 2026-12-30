@@ -1,4 +1,5 @@
 import { locale, t } from "$lib/i18n.svelte";
+import { hostWords } from "$lib/host_words";
 import type { SyncQueueEntry, UnsentChanges } from "./types";
 
 const number = { format: (n: number) => n.toLocaleString(locale()) };
@@ -35,7 +36,7 @@ export function reasonText(error: string | null | undefined): string {
     case "busy":
       return t("Web sedang sibuk atau bermasalah");
     default:
-      return error?.trim() || t("Web menolak data ini");
+      return hostWords(error?.trim() ?? "") || t("Web menolak data ini");
   }
 }
 
@@ -113,7 +114,7 @@ export function syncStatus(s: SyncNow): SyncStatus {
   const missed = missedLabel(s.missed);
   if (s.auth === "none") return { tone: "warn", title: t("Butuh lisensi aktif untuk mengirim ke web"), detail: waiting && t("{waiting}, tetap tersimpan", { waiting }), action: "license", button: t("Buka lisensi") };
   if (!s.linked) return { tone: "warn", title: t("Event ini belum terhubung ke web"), detail: "", action: "link", button: t("Hubungkan") };
-  if (s.blocked) return { tone: "bad", title: t("Web menolak laptop ini"), detail: s.blocked, action: "retry", button: t("Coba lagi") };
+  if (s.blocked) return { tone: "bad", title: t("Web menolak laptop ini"), detail: hostWords(s.blocked), action: "retry", button: t("Coba lagi") };
   if (!s.live) {
     const title = missed ? t("{missed} belum ada di web", { missed }) : waiting ? t("{data} belum terkirim", { data }) : t("Skor belum dikirim ke web");
     return { tone: missed || waiting ? "warn" : "off", title, detail: "", action: "live", button: t("Nyalakan") };

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { t } from "$lib/i18n.svelte";
+  import { t, withLanguage } from "$lib/i18n.svelte";
   import { onMount, onDestroy } from "svelte";
   import { invoke, withVenuePin } from "$lib/api_client";
   import { initLiveSync, subscribeLiveSync, subscribeBracketUpdates, subscribeRefereeUpdates } from "$lib/liveSync";
@@ -86,7 +86,7 @@
     } else if (role === "operator") {
       url = `${cleanHost}/control-panel?tatami=${tNum}&event=${eventId}`;
     }
-    return withVenuePin(url, pin);
+    return withLanguage(withVenuePin(url, pin));
   }
 
   let effectiveTatamis = $derived(tatamis ?? []);

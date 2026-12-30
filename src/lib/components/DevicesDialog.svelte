@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { t } from "$lib/i18n.svelte";
+  import { t, withLanguage } from "$lib/i18n.svelte";
   import { onMount } from "svelte";
   import { invoke, isHostUi, withVenuePin } from "$lib/api_client";
   import { reason } from "$lib/eventData.svelte";
@@ -38,7 +38,7 @@
 
   async function show(network: NetworkInfo) {
     const code = host ? await invoke<string | null>("get_venue_pin") : null;
-    const url = withVenuePin(network.server_url, code);
+    const url = withLanguage(withVenuePin(network.server_url, code));
     const svg = url === network.server_url ? network.qr_svg : await invoke<string>("generate_qr_svg", { url });
     info = network;
     pin = code;

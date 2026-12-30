@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
-import rust from "../../../src-tauri/src/license.rs?raw";
 import { eventStatus } from "../eventStatus";
-import { hostWords, LICENSE_RS } from "../host_words";
+import { hostWords } from "../host_words";
+import messages from "../lang/host.en.json";
 import { LANGUAGE_LABEL, LANGUAGES, language, setLanguage, t } from "../i18n.svelte";
 import type { EventOverview } from "../types";
 
@@ -24,9 +24,19 @@ describe("language", () => {
 });
 
 describe("hostWords", () => {
-  it("knows messages that license.rs really says", () => {
-    const said = rust.replace(/\{\w*\}/g, "{}");
-    for (const [id] of LICENSE_RS) expect(said, id).toContain(`"${id}"`);
+  it("knows messages that the main program really says", () => {
+    const files = import.meta.glob<string>("../../../src-tauri/src/*.rs", { query: "?raw", import: "default", eager: true });
+    const said = Object.values(files).join("\n").replace(/\\\r?\n\s*/g, "").replaceAll('\\"', '"').replace(/\{[\w:?]*\}/g, "{}").replace(/ {2,}/g, " ");
+    // written by the licence server (backend/views/license_api.py), or put together from two pieces
+    const elsewhere = /^(Format data|Key |Lisensi ini sudah dicabut|Lisensi sudah expired|Server lisensi belum|Terlalu banyak|Komputer ini tidak lagi|HTTP \{\}: |Modul |Berhasil menarik|\{\} \{\} antrean)/;
+    const gone = Object.keys(messages).filter((id) => !elsewhere.test(id) && !said.includes(id));
+    expect(gone).toEqual([]);
+  });
+  it("translates what is inside a message, and keeps the detail of a failure", () => {
+    setLanguage("en");
+    expect(hostWords("Penghapusan di web belum selesai, jadi event ini belum dihapus. Web tidak bisa dihubungi. Periksa internet, lalu coba lagi.")).toBe("Deleting on the website is not finished, so this event is not deleted. The website cannot be reached. Check the internet and try again.");
+    expect(hostWords("Modul Drawing terkunci: belum ada lisensi. Buka menu Lisensi untuk aktivasi.")).toBe("Module Drawing is locked: no licence yet. Open Licence to activate one.");
+    expect(hostWords("Gagal memuat revisi: disk I/O error")).toBe("This did not work: disk I/O error");
   });
   it("keeps what differs, and leaves unknown messages alone", () => {
     const full = "Key ini sudah dipakai di 2 dari 3 komputer. Lepas lisensi dari komputer lain atau hubungi Ambrilindo.";

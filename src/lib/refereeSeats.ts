@@ -4,6 +4,7 @@
  * file-name matching and WebP conversion.
  */
 import { t } from "$lib/i18n.svelte";
+import { hostWords } from "$lib/host_words";
 import type { BoutPanel, BoutWasit, RefereeBusy, WasitItem, WasitTatamiAssignment } from "$lib/types";
 
 export interface Seat {
@@ -198,7 +199,7 @@ export function isPanelConflict(e: unknown): boolean {
 
 /** "Panel partai ini baru saja diubah…" without the marker */
 export function panelConflictText(e: unknown): string {
-  return String((e as any)?.message ?? e).replace(/^.*KONFLIK_PANEL:\s*/, "");
+  return hostWords(String((e as any)?.message ?? e).replace(/^.*KONFLIK_PANEL:\s*/, ""));
 }
 
 /**

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from "$lib/i18n.svelte";
+  import { hostWords } from "$lib/host_words";
   // The arena scoreboard itself, shared by the TV page (/scoreboard) and the
   // control panel preview. It only draws live state it is given; fetching that
   // state (Tauri IPC, LAN socket, BroadcastChannel) is the caller's job.
@@ -201,6 +202,8 @@
   let eventName = $state("");
   let categoryName = $state("");
   let matchRound = $state("");
+  /** The main program names rounds in Indonesian. */
+  let roundText = $derived(hostWords(matchRound));
   let matchNumber = $state("");
   let isKata = $state(true);
   let matchWinner = $state("");
@@ -1166,7 +1169,7 @@
           </div>
         {/if}
         <div class="sb-winner-foot" in:fly|global={riseIn(3)} out:fade|global={{ duration: 180 }}>
-          {categoryName} · {matchRound} · {tr.totalBouts === 0 ? t("0 PARTAI") : t("{finishedBouts}/{totalBouts} PARTAI SELESAI", { finishedBouts: tr.finishedBouts, totalBouts: tr.totalBouts })}
+          {categoryName} · {roundText} · {tr.totalBouts === 0 ? t("0 PARTAI") : t("{finishedBouts}/{totalBouts} PARTAI SELESAI", { finishedBouts: tr.finishedBouts, totalBouts: tr.totalBouts })}
         </div>
       </div>
     {:else}
@@ -1233,7 +1236,7 @@
         </div>
 
         <div class="sb-winner-foot" in:fly|global={riseIn(3)} out:fade|global={{ duration: 180 }}>
-          {t("{categoryName} · {matchRound} · {finishedBouts}/{totalBouts} PARTAI SELESAI{draws}", { categoryName, matchRound, finishedBouts: tr.finishedBouts, totalBouts: tr.totalBouts, draws: tr.draws > 0 ? ` · ${tr.draws} HIKIWAKE` : "" })}
+          {t("{categoryName} · {matchRound} · {finishedBouts}/{totalBouts} PARTAI SELESAI{draws}", { categoryName, matchRound: roundText, finishedBouts: tr.finishedBouts, totalBouts: tr.totalBouts, draws: tr.draws > 0 ? ` · ${tr.draws} HIKIWAKE` : "" })}
         </div>
       </div>
     {/if}
@@ -1257,7 +1260,7 @@
           {/each}
         </div>
         <div class="sb-winner-foot" in:fly|global={riseIn(3)} out:fade|global={{ duration: winnerInstant ? 0 : 180 }}>
-          {t("{categoryName} · {matchRound} · PARTAI {matchNumber}", { categoryName, matchRound, matchNumber })}
+          {t("{categoryName} · {matchRound} · PARTAI {matchNumber}", { categoryName, matchRound: roundText, matchNumber })}
         </div>
       </div>
     {:else}
@@ -1311,7 +1314,7 @@
         </div>
 
         <div class="sb-winner-foot" in:fly|global={riseIn(3)} out:fade|global={{ duration: winnerInstant ? 0 : 180 }}>
-          {t("{categoryName} · {matchRound} · PARTAI {matchNumber}", { categoryName, matchRound, matchNumber })}
+          {t("{categoryName} · {matchRound} · PARTAI {matchNumber}", { categoryName, matchRound: roundText, matchNumber })}
         </div>
       </div>
     {/if}
@@ -1396,7 +1399,7 @@
     <div class="sb-header-center">
       <span class="sb-header-cat">{categoryName}</span>
       <span class="sb-header-sep">·</span>
-      <span class="sb-header-round">{matchRound}</span>
+      <span class="sb-header-round">{roundText}</span>
       <span class="sb-header-sep">·</span>
       <span class="sb-header-partai">{t("PARTAI {matchNumber}", { matchNumber })}</span>
     </div>

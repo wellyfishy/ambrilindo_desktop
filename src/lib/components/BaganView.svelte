@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from "$lib/i18n.svelte";
+  import { hostWords } from "$lib/host_words";
   import { flushSync, onMount, tick, untrack } from "svelte";
   import { slide } from "svelte/transition";
   import { invoke, withHostParam } from "$lib/api_client";
@@ -259,7 +260,7 @@
     } catch (err) {
       const msg = reason(err);
       // Another laptop finished a bout meanwhile: ask explicitly
-      if (/partai selesai/i.test(msg)) deleteRefused = true;
+      if (/partai selesai/i.test(String((err as { message?: string })?.message ?? err))) deleteRefused = true;
       deleteBaganError = t("Bagan belum terhapus. {msg}", { msg });
     } finally {
       isDeletingBagan = false;
@@ -313,7 +314,7 @@
     try {
       const res = await invoke<RepechageResult>("generate_repechage_bracket", { mainBaganId: baganId });
       showRepechageConfirm = false;
-      onShowToast(res.message, "success");
+      onShowToast(hostWords(res.message), "success");
       await loadBracketData();
       onBaganUpdated?.();
     } catch (err) {
@@ -337,7 +338,7 @@
     } catch (err: any) {
       console.error("Gagal menyimpan hasil partai:", err);
       // Never show an unsaved result as saved: the operator must see that it was refused.
-      onShowToast?.(t("Hasil partai belum tersimpan: {x}", { x: err?.message || err }), "error");
+      onShowToast?.(t("Hasil partai belum tersimpan: {x}", { x: reason(err) }), "error");
       throw err;
     }
   }
@@ -358,7 +359,7 @@
         await handleOpenMatchControl(found);
       }
     } catch (err: any) {
-      onShowToast?.(t("Partai berikutnya belum bisa dimuat: {x}", { x: err?.message || err }), "error");
+      onShowToast?.(t("Partai berikutnya belum bisa dimuat: {x}", { x: reason(err) }), "error");
     }
   }
 
@@ -745,12 +746,12 @@
             {
               label: t("Buat ulang repechage"),
               run: () => requestGenerateRepechage(true),
-              off: repechageInfo.can_generate ? undefined : (repechageInfo.blocked_reason ?? t("Partai repechage sudah dimainkan")),
+              off: repechageInfo.can_generate ? undefined : (hostWords(repechageInfo.blocked_reason ?? "") || t("Partai repechage sudah dimainkan")),
             },
           ]
         : repechageInfo.can_generate || isBobBagan
           ? []
-          : [{ label: t("Buat repechage"), run: () => {}, off: repechageInfo.blocked_reason ?? t("Belum bisa dibuat") }]),
+          : [{ label: t("Buat repechage"), run: () => {}, off: hostWords(repechageInfo.blocked_reason ?? "") || t("Belum bisa dibuat") }]),
     ...(canDeleteBagan ? [{ label: t("Hapus bagan"), run: openDeleteBagan, danger: true }] : []),
   ]);
 

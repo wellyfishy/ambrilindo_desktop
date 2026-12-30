@@ -1,11 +1,12 @@
+import { hostWords } from "$lib/host_words";
 import { t } from "$lib/i18n.svelte";
 import { untrack } from "svelte";
 
 /** What went wrong, in words, whatever the command threw. */
 export function reason(err: unknown): string {
-  if (typeof err === "string") return err;
+  if (typeof err === "string") return hostWords(err);
   const message = (err as { message?: unknown } | null)?.message;
-  return typeof message === "string" && message ? message : t("Terjadi kesalahan yang tidak dikenal.");
+  return typeof message === "string" && message ? hostWords(message) : t("Terjadi kesalahan yang tidak dikenal.");
 }
 
 /**

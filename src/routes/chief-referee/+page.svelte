@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from "$lib/i18n.svelte";
+  import { reason } from "$lib/eventData.svelte";
   // Chief Referee: bouts whose operator wants to start, from every tatami, with the officials
   // the Tatami Manager submitted. Terima → the control panel opens; Tolak (+ reason) → the
   // bout is a draft again and the Tatami Manager is told; Revisi → the chief referee changes
@@ -119,7 +120,7 @@
       httpOk = true;
     } catch (e: any) {
       httpOk = false;
-      loadError = typeof e === "string" ? e : e?.message || t("Permintaan belum bisa dibuka");
+      loadError = reason(e);
     } finally {
       isLoadingQueue = false;
       isInitialLoading = false;
@@ -136,7 +137,7 @@
       panels = rest;
       await load();
     } catch (e: any) {
-      actionError = typeof e === "string" ? e : e?.message || t("Keputusan belum tersimpan. Coba lagi.");
+      actionError = reason(e);
       await load();
     } finally {
       busyId = null;
@@ -205,7 +206,7 @@
         const { [id]: _stale, ...rest } = panels;
         panels = rest;
       } else {
-        actionError = typeof e === "string" ? e : e?.message || t("Perubahan belum tersimpan. Coba lagi.");
+        actionError = reason(e);
       }
       await load();
     } finally {

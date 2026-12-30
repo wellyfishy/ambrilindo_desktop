@@ -330,7 +330,7 @@
         put(mine, [image(path, { w: h * ratio, h })], at && { x: at.x + i * 6, y: at.y + i * 6 });
       }
     } catch (err) {
-      onShowToast?.(err instanceof Error ? err.message : reason(err));
+      onShowToast?.(reason(err));
     } finally {
       taking = false;
     }
@@ -345,7 +345,7 @@
       const path = await store.storePicture(url);
       store.update((x) => (x.type === "image" ? { ...x, src: path, crop: undefined, flip: undefined, fit: x.crop || x.fit === "cover" ? "cover" : "contain", name: x.locked ? x.name : undefined } : x), "", [id]);
     } catch (err) {
-      onShowToast?.(err instanceof Error ? err.message : reason(err));
+      onShowToast?.(reason(err));
     }
   }
   function askPicture(id: string) {

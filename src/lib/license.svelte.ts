@@ -1,5 +1,6 @@
 import { apiCall, isClientMode } from "./api_client";
 import { t } from "./i18n.svelte";
+import { hostWords } from "$lib/host_words";
 
 export type LicenseModule = "kata" | "kumite" | "drawing";
 
@@ -99,7 +100,7 @@ export function isLicenseError(err: unknown): boolean {
 }
 
 export function errorText(err: unknown): string {
-  return typeof err === "string" ? err : (err as any)?.message ?? String(err);
+  return hostWords(typeof err === "string" ? err : (err as any)?.message ?? String(err));
 }
 
 export function openLicensePanel(): void {

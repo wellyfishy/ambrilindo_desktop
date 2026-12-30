@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { parse } from "svelte/compiler";
 
 export const ROOT = fileURLToPath(new URL("../..", import.meta.url));
-const SKIP_FILES = /(__tests__|\.test\.ts$|[\\/]lang[\\/]|i18n\.svelte\.ts$|assets_base64|host_words|kata_data|perguruan_logos\.ts$)/;
+const SKIP_FILES = /(__tests__|\.test\.ts$|[\\/]lang[\\/]|i18n\.svelte\.ts$|assets_base64|kata_data|perguruan_logos\.ts$)/;
 
 export function sourceFiles(dir = join(ROOT, "src")) {
   return readdirSync(dir, { withFileTypes: true, recursive: true })

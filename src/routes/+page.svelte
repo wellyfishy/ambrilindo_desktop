@@ -22,6 +22,7 @@
   } from "$lib/types";
 
   import { t } from "$lib/i18n.svelte";
+  import { reason } from "$lib/eventData.svelte";
   import LandingGateway from "$lib/components/LandingGateway.svelte";
   import ChannelSidebar from "$lib/components/ChannelSidebar.svelte";
   import TopNavbar from "$lib/components/TopNavbar.svelte";
@@ -628,7 +629,7 @@
       showToast(toastMessage);
       if (appMode === "landing") await openHere(newEv.id);
     } catch (err: any) {
-      const msg = typeof err === "string" ? err : err?.message || t("Gagal menambahkan event.");
+      const msg = reason(err);
       return msg;
     } finally {
       isCreatingEvent = false;

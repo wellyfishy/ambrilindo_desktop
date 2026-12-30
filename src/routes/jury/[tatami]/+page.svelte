@@ -8,6 +8,7 @@
 -->
 <script lang="ts">
   import { t } from "$lib/i18n.svelte";
+  import { hostWords } from "$lib/host_words";
   import { onMount } from "svelte";
   import { page } from "$app/state";
   import { connectTatamiSocket, type TatamiSocket } from "$lib/liveSync";
@@ -250,7 +251,7 @@
     const nextAkaKata = d.aka?.kataName || d.kata1 || "";
     const nextAoKata = d.ao?.kataName || d.kata2 || "";
     const nextCategory = d.category || d.kategori || "";
-    const nextRound = d.round ? (d.round === 4 ? t("Final") : d.round === 3 ? t("Semifinal") : (typeof d.round === "number" ? t("Babak {r}", { r: d.round }) : String(d.round))) : "";
+    const nextRound = d.round ? (d.round === 4 ? t("Final") : d.round === 3 ? t("Semifinal") : (typeof d.round === "number" ? t("Babak {r}", { r: d.round }) : hostWords(String(d.round)))) : "";
     const nextMatchNumber = d.matchNumber ?? d.urutan ?? "";
 
     // Comprehensive detection of match change:

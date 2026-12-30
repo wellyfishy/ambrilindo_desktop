@@ -1,5 +1,7 @@
 <script lang="ts">
   import { locale, t } from "$lib/i18n.svelte";
+  import { reason } from "$lib/eventData.svelte";
+  import { hostWords } from "$lib/host_words";
   import { onMount, onDestroy, untrack, tick } from "svelte";
   import AskHost from "$lib/components/AskHost.svelte";
   import { ask, tell, isAsking, dropQuestions } from "$lib/ask.svelte";
@@ -1010,7 +1012,7 @@
       resetAllMatchData();
       isResetTeamModalOpen = false;
     } catch (err: any) {
-      resetTeamError = typeof err === "string" ? err : err?.message || String(err);
+      resetTeamError = reason(err);
     } finally {
       isResettingTeam = false;
     }
@@ -1049,7 +1051,7 @@
       await onFinishTeamMatch(selectedTeamWinner, teamUndecided && allowUnplayed);
       isFinishTeamModalOpen = false;
     } catch (err: any) {
-      finishTeamError = typeof err === "string" ? err : err?.message || String(err);
+      finishTeamError = reason(err);
     } finally {
       isFinishingTeam = false;
     }
@@ -3267,7 +3269,7 @@
         {lockedMessage(requiredModule).split(". ")[0]}
       </h2>
       {#if license.status?.message}
-        <p class="mt-2 text-[13px] leading-4 font-medium text-zinc-300">{license.status.message}</p>
+        <p class="mt-2 text-[13px] leading-4 font-medium text-zinc-300">{hostWords(license.status.message)}</p>
       {/if}
       <p class="mt-3 text-base font-semibold text-white">{t("Di laptop utama, buka Pengaturan lalu Lisensi")}</p>
       {#if isFestival && manualDiscipline}

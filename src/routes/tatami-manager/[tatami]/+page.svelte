@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from "$lib/i18n.svelte";
+  import { reason } from "$lib/eventData.svelte";
   // Tatami Manager: the brackets of a tatami (kata and kumite), like LO Kata, to assign the
   // referee and judges of each bout. Every bout uses its tatami's team unless a seat is
   // changed for that bout; the team of any tatami can be set here too.
@@ -147,7 +148,7 @@
   }
 
   function errText(e: any): string {
-    return typeof e === "string" ? e : e?.message || String(e);
+    return reason(e);
   }
 
   async function loadWasits() {

@@ -76,6 +76,11 @@ export function setLanguage(language: Language) {
   }
 }
 
+/** For a QR code: the phone that scans it opens in the language of this laptop. */
+export function withLanguage(url: string): string {
+  return current.language === "id" ? url : `${url}${url.includes("?") ? "&" : "?"}lang=${current.language}`;
+}
+
 /** One of a thing? The first number among the parameters decides. */
 function isOne(params: Params | undefined): boolean {
   for (const v of Object.values(params ?? {})) {

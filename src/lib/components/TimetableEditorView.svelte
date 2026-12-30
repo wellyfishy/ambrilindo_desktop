@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from "$lib/i18n.svelte";
+  import { reason } from "$lib/eventData.svelte";
   import { cellDisplayName, missingSplitParts, splitPartShare, SPLIT_PART_LABEL, MIN_SPLIT_ENTRIES } from "$lib/timetable_split";
   import { onMount, tick, type Snippet } from "svelte";
   import { slide } from "svelte/transition";
@@ -212,7 +213,7 @@
         notify(t("Perubahan yang belum disimpan dibuang."));
       }
     } catch (err: any) {
-      notify(t("Belum berhasil: {reason}", { reason: err?.message || err }));
+      notify(t("Belum berhasil: {reason}", { reason: reason(err) }));
     } finally {
       isConfirmLoading = false;
     }
@@ -495,7 +496,7 @@
         // No editing: an empty schedule must not be saved over the real one.
         loadFailed = true;
       } else {
-        notify(t("Jadwal belum bisa dibuka: {reason}", { reason: err }));
+        notify(t("Jadwal belum bisa dibuka: {reason}", { reason: reason(err) }));
       }
     } finally {
       if (seq === loadSeq) {
@@ -791,7 +792,7 @@
       };
     } catch (err: any) {
       console.error("Gagal menyusun jadwal:", err);
-      notify(t("Jadwal belum bisa disusun: {reason}", { reason: err?.message || err }));
+      notify(t("Jadwal belum bisa disusun: {reason}", { reason: reason(err) }));
     } finally {
       autoWorking = false;
     }
@@ -913,7 +914,7 @@
       markDirty();
       notify(t("Tatami {number} ditambahkan", { number: nextNum }));
     } catch (err: any) {
-      notify(t("Tatami belum bisa ditambah: {reason}", { reason: err }));
+      notify(t("Tatami belum bisa ditambah: {reason}", { reason: reason(err) }));
     }
   }
 
@@ -952,7 +953,7 @@
       startUndoHere(!isDirty);
       notify(t("Hari {day} ditambahkan", { day: dayNum }));
     } catch (err: any) {
-      notify(t("Hari belum bisa ditambah: {reason}", { reason: err }));
+      notify(t("Hari belum bisa ditambah: {reason}", { reason: reason(err) }));
     }
   }
 
@@ -1476,14 +1477,14 @@
       await invoke("save_timetable_data", { eventId, payload: { days: daysPayload } });
       if (festivalSession) {
         // The festival roster tells the tables which class they have: it has to be the same tatami.
-        await syncFestivalTatamis(eventId, $state.snapshot(days) as EnrichedTimetableDay[]).catch((err) => notify(t("Jadwal tersimpan, tapi tatami di roster festival belum ikut berubah: {reason}", { reason: err })));
+        await syncFestivalTatamis(eventId, $state.snapshot(days) as EnrichedTimetableDay[]).catch((err) => notify(t("Jadwal tersimpan, tapi tatami di roster festival belum ikut berubah: {reason}", { reason: reason(err) })));
       }
       spoken = t("Jadwal tersimpan.");
       await loadTimetable();
       return true;
     } catch (err: any) {
       console.error("Gagal menyimpan jadwal:", err);
-      notify(t("Jadwal belum tersimpan: {reason}", { reason: err }));
+      notify(t("Jadwal belum tersimpan: {reason}", { reason: reason(err) }));
       return false;
     } finally {
       isSaving = false;

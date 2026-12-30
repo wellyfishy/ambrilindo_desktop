@@ -1,5 +1,6 @@
 <script lang="ts">
   import { locale, t } from "$lib/i18n.svelte";
+  import { hostWords } from "$lib/host_words";
   import { onDestroy, onMount, untrack } from "svelte";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { invoke, isClientMode } from "$lib/api_client";
@@ -266,13 +267,13 @@
 
   async function pull() {
     const ok = await work("pull", async () => {
-      toast((await invoke<PullResult>("pull_athletes_from_hosted", { localEventId: eventId })).message);
+      toast(hostWords((await invoke<PullResult>("pull_athletes_from_hosted", { localEventId: eventId })).message));
       await data.reload();
     });
     if (ok) close();
   }
 
-  const sendRoster = () => work("roster", async () => toast(await invoke<string>("push_roster_to_hosted", { localEventId: eventId })));
+  const sendRoster = () => work("roster", async () => toast(hostWords(await invoke<string>("push_roster_to_hosted", { localEventId: eventId }))));
 
   let everyBagan = $state(true);
   let chosenBagans = $state<number[]>([]);
@@ -289,7 +290,7 @@
 
   async function sendBagans() {
     const ok = await work("bagan", async () => {
-      toast(await invoke<string>("push_bagan_to_hosted", { localEventId: eventId, baganIds: everyBagan ? null : chosenBagans }));
+      toast(hostWords(await invoke<string>("push_bagan_to_hosted", { localEventId: eventId, baganIds: everyBagan ? null : chosenBagans })));
       await data.reload();
     });
     if (ok) close();
@@ -297,7 +298,7 @@
 
   async function sendResults() {
     const ok = await work("results", async () => {
-      toast(await invoke<string>("force_sync_results_to_hosted", { localEventId: eventId }));
+      toast(hostWords(await invoke<string>("force_sync_results_to_hosted", { localEventId: eventId })));
       await data.reload();
     });
     if (ok) close();
@@ -667,7 +668,7 @@
         <div class="mt-3 flex flex-wrap items-center gap-3">
           <button type="button" onclick={testWeb} disabled={!!busy} class={SECONDARY}>{busy === "ping" ? t("Mengetes…") : t("Tes koneksi")}</button>
           {#if ping}
-            <p in:pop role="status" class="flex-1 min-w-0 text-sm break-words select-text {ping.success ? 'text-emerald-300' : 'text-rose-300'}">{ping.success ? t("Tersambung, {ms} ms", { ms: ping.latency_ms }) : ping.message}</p>
+            <p in:pop role="status" class="flex-1 min-w-0 text-sm break-words select-text {ping.success ? 'text-emerald-300' : 'text-rose-300'}">{ping.success ? t("Tersambung, {ms} ms", { ms: ping.latency_ms }) : hostWords(ping.message)}</p>
           {:else}
             <p class="flex-1 min-w-0 text-sm font-mono text-zinc-400 truncate select-text">{d.config.url}</p>
           {/if}
@@ -683,7 +684,7 @@
         <dt class="text-zinc-400">{t("Event di web")}</dt>
         <dd class="select-text">{d.mapping.hosted_event_id ? `ID ${d.mapping.hosted_event_id}` : t("Belum dipilih")}</dd>
         <dt class="text-zinc-400">{t("Izin")}</dt>
-        <dd class={d.auth.mode === "license" ? "" : "text-amber-200"}>{d.auth.mode === "license" ? t("Lisensi") : d.auth.mode === "legacy" ? t("Token lama, aktifkan lisensi sebelum token ini dimatikan") : d.auth.message || t("Belum ada lisensi")}</dd>
+        <dd class={d.auth.mode === "license" ? "" : "text-amber-200"}>{d.auth.mode === "license" ? t("Lisensi") : d.auth.mode === "legacy" ? t("Token lama, aktifkan lisensi sebelum token ini dimatikan") : hostWords(d.auth.message ?? "") || t("Belum ada lisensi")}</dd>
       </dl>
     </div>
   </Dialog>

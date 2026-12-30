@@ -1046,7 +1046,6 @@
   "Gabungkan saran ({n})": "Merge as suggested ({n})",
   "Gagal membuat event.": "The event could not be created.",
   "Gagal memuat data event. Coba pilih event lagi.": "The event data could not be loaded. Choose the event again.",
-  "Gagal menambahkan event.": "The event could not be added.",
   "Gagal|gambar": "Failed",
   "Gambar": "Picture",
   "Gambar belum bisa dibaca.": "The picture could not be read.",
@@ -1424,7 +1423,6 @@
   "Kepala dan garis": "Head and lines",
   "Keputusan {corner}": "Decision for {corner}",
   "Keputusan belum terkirim. Coba lagi.": "The decision was not sent. Try again.",
-  "Keputusan belum tersimpan. Coba lagi.": "The decision is not saved. Try again.",
   "KEPUTUSAN JURI": "JUDGES' DECISION",
   "Kertas A4 mendatar": "A4 paper, landscape",
   "Ketebalan": "Weight",
@@ -2028,7 +2026,6 @@
   "Perkiraan durasi ({boutMinutes} menit/partai)": "Estimated length ({boutMinutes} min per bout)",
   "Perlu PIN": "PIN needed",
   "Permintaan belum bisa dibatalkan. Coba lagi.": "The request could not be withdrawn. Try again.",
-  "Permintaan belum bisa dibuka": "The requests could not be opened",
   "Permintaan belum terkirim. Coba lagi.": "The request was not sent. Try again.",
   "Permintaan pelatih": "Coach's request",
   "Persiapan": "Preparation",
@@ -2039,7 +2036,6 @@
   "Pertemuan": "Results",
   "Perubahan bagan belum tersimpan. {err}": "The bracket is not saved. {err}",
   "Perubahan bagan disimpan": "Bracket saved",
-  "Perubahan belum tersimpan. Coba lagi.": "The change is not saved. Try again.",
   "Perubahan sebelumnya belum bisa disimpan.": "The last change could not be saved.",
   "Perubahan yang belum disimpan dibuang.": "Unsaved changes were discarded.",
   "perunggu": "bronze",
@@ -2901,5 +2897,6 @@
   "Yang sudah ada di web tetap ada": "What is already on the website stays",
   "Yuko": "Yuko",
   "Yuko, waza-ari, dan ippon hanya dihitung dari partai yang dinilai lewat panel skor.": "Yuko, waza-ari and ippon only count bouts scored in the scoring panel.",
-  "Zona waktu": "Time zone"
+  "Zona waktu": "Time zone",
+  "Ini belum berhasil: {detail}": "This did not work: {detail}"
 }
