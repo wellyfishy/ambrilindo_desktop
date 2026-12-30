@@ -1,0 +1,31 @@
+{
+  "weights": [
+    ["\\bUNDER\\s*(\\d+(?:[.,]\\d+)?)\\s*KGS?\\b", "-"],
+    ["\\bOVER\\s*(\\d+(?:[.,]\\d+)?)\\s*KGS?\\b", "+"]
+  ],
+  "words": [
+    ["\\b(?:FEMALES?|WOMEN(?:['’]?S)?|GIRL(?:['’]?S)?|LADIES)\\b", "PUTRI"],
+    ["\\b(?:MALES?|MEN(?:['’]?S)?|BOY(?:['’]?S)?)\\b", "PUTRA"],
+    ["\\bTEAMS?\\b", "BEREGU"],
+    ["\\bMIXED\\b", "CAMPURAN"],
+    ["\\bCADETS?\\b", "KADET"],
+    ["\\bJUNIORS\\b", "JUNIOR"],
+    ["\\b(?:SENIORS|ADULTS?|OVER 1[68]|1[68]\\s*(?:YEARS?|YRS?)?\\s*(?:&|AND)\\s*(?:OVER|ABOVE))\\b", "SENIOR"],
+    ["\\b(?:VETERANS|MASTERS)\\b", "VETERAN"]
+  ],
+  "ages": [
+    { "pattern": "\\b(\\d{1,2})\\s*(?:YEARS?|YRS?)?\\s*(?:&|AND)\\s*UNDER()\\b", "below": 0 },
+    { "pattern": "\\b(?:UNDER|U)[-\\s]*(\\d{1,2})(\\s*KG)?\\b", "below": 1 },
+    { "pattern": "\\bAGE[SD]?\\s*(?:\\d{1,2}\\s*(?:[-–/]|TO)\\s*)?(\\d{1,2})(\\s*KG)?\\b", "below": 0 },
+    { "pattern": "\\b(?:\\d{1,2}\\s*(?:[-–/]|TO)\\s*)?(\\d{1,2})\\s*(?:YEARS?|YRS?|YO)()\\b", "below": 0 }
+  ],
+  "ageUpTo": [
+    [7, "PRA USIA DINI"],
+    [9, "USIA DINI"],
+    [11, "PRA PEMULA"],
+    [13, "PEMULA"],
+    [15, "KADET"],
+    [17, "JUNIOR"],
+    [20, "UNDER 21"]
+  ]
+}

@@ -73,6 +73,7 @@ dependencies = [
  "machine-uid",
  "qrcode",
  "rand",
+ "regex",
  "reqwest 0.12.28",
  "rodio",
  "rust_xlsxwriter",

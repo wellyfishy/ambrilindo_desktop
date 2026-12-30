@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tracing::info;
 
+use crate::category_name::canon;
 use crate::bracket::{build_bracket_in_memory, split_athletes_into_pools, AthleteInput, generate_round_robin_schedule};
 use crate::models::{EventOverview, 
     AthleteConflictDetail, Atlet, AthleteMutationInput, Bagan, BaganPodium, BeritaAcaraConfig, CategoryMutationInput,
@@ -3817,7 +3818,7 @@ impl DatabaseManager {
             let nama = r.nama_nomor_tanding.unwrap_or_default();
             let upper = nama.to_uppercase();
             let is_kumite = upper.contains("KUMITE");
-            let is_beregu = upper.contains("BEREGU");
+            let is_beregu = canon(&nama).contains("BEREGU");
             DrawingCategoryInfo {
                 id: r.id,
                 event_id: r.event_id.unwrap_or(event_id),
@@ -3887,7 +3888,7 @@ impl DatabaseManager {
             let nama = r.nama_nomor_tanding.unwrap_or_default();
             let upper = nama.to_uppercase();
             let is_kumite = upper.contains("KUMITE");
-            let is_beregu = upper.contains("BEREGU");
+            let is_beregu = canon(&nama).contains("BEREGU");
             DrawingCategoryInfo {
                 id: r.id,
                 event_id: r.event_id.unwrap_or(event_id),
@@ -8051,8 +8052,7 @@ impl DatabaseManager {
 
         for (_id, name_opt, _nt_id_opt, nt_nama_opt, u_id_opt) in &athletes_raw {
             let raw_name = name_opt.as_deref().unwrap_or("").trim();
-            let nt_nama = nt_nama_opt.as_deref().unwrap_or("").to_lowercase();
-            if !nt_nama.contains("beregu") {
+            if !canon(nt_nama_opt.as_deref().unwrap_or("")).contains("BEREGU") {
                 let norm = helper_normalize_name(raw_name);
                 if norm.len() >= 3 {
                     individual_athletes.insert(norm.clone());
@@ -8067,6 +8067,7 @@ impl DatabaseManager {
         let stop_words = [
             "TEAM", "DOJO", "INKANAS", "FORKI", "LEMKARI", "WADOKAI", "KUTAI",
             "SAMARINDA", "BALIKPAPAN", "PUTRA", "PUTRI", "GABUNGAN", "CAMPURAN",
+            "MALE", "FEMALE", "MEN", "WOMEN", "BOYS", "GIRLS", "MIXED",
             "CS", "DAN", "AND", "BIN", "BINTI"
         ];
 
@@ -8204,7 +8205,7 @@ impl DatabaseManager {
                             assigned_categories.insert(nid, (t_num, day.order));
                             if let Some(cat) = categories_raw.iter().find(|c| c.0 == nid) {
                                 nt_nama = cat.1.clone();
-                                let upper = nt_nama.as_deref().unwrap_or("").to_uppercase();
+                                let upper = canon(nt_nama.as_deref().unwrap_or(""));
                                 is_fest = upper.contains("FESTIVAL");
                                 let is_kata = upper.contains("KATA");
                                 discipline = if is_kata { "kata".to_string() } else { "kumite".to_string() };
@@ -9951,8 +9952,8 @@ impl DatabaseManager {
 
         let bagan_id = parent.bagan_id.unwrap_or(1);
         let event_id = parent.event_id.unwrap_or(1);
-        let cat_name = parent.nama_nomor_tanding.as_deref().unwrap_or("").to_lowercase();
-        let bagan_name = parent.nama_bagan.as_deref().unwrap_or("").to_lowercase();
+        let cat_name = canon(parent.nama_nomor_tanding.as_deref().unwrap_or("")).to_lowercase();
+        let bagan_name = canon(parent.nama_bagan.as_deref().unwrap_or("")).to_lowercase();
         let tipe_tanding = parent.tipe_tanding.as_deref().unwrap_or("2");
 
         let existing_bouts_count: i64 = sqlx::query_scalar(
@@ -13424,7 +13425,7 @@ impl DatabaseManager {
 
 // Helper functions for Timetable
 fn helper_get_age_group(name: &str) -> String {
-    let lower = name.to_lowercase();
+    let lower = canon(name).to_lowercase();
     if lower.contains("pra usia dini") {
         "Pra Usia Dini".to_string()
     } else if lower.contains("usia dini") {
@@ -13514,7 +13515,7 @@ fn helper_clean_festival_display_name(raw: &str) -> String {
 }
 
 fn helper_festival_category_sort_key(name: &str) -> (i32, i32, i32, String) {
-    let lower = name.to_lowercase();
+    let lower = canon(name).to_lowercase();
     let disc_rank = if lower.contains("kata") { 0 } else { 1 };
     let age_rank = if lower.contains("pra usia dini") {
         0
@@ -13861,7 +13862,8 @@ pub(crate) fn missing_split_parts(placed: &[Option<&str>]) -> Vec<&'static str> 
         .collect()
 }
 
-pub(crate) fn helper_minutes_per_match(upper: &str) -> f64 {
+pub(crate) fn helper_minutes_per_match(name: &str) -> f64 {
+    let upper = canon(name);
     if upper.contains("KATA") {
         3.5
     } else if upper.contains("SENIOR") || upper.contains("U-21") || upper.contains("UNDER 21") {
@@ -13894,9 +13896,9 @@ pub(crate) fn helper_festival_match_count(athletes: i64, roster_format: bool) ->
     }
 }
 
-/// True when a category name marks it as PUTRI ("PUTRI" or the word "PI").
+/// True when a category name marks it as PUTRI ("PUTRI", its English words, or the word "PI").
 pub(crate) fn helper_is_putri_name(name: &str) -> bool {
-    let upper = name.to_uppercase();
+    let upper = canon(name);
     upper.contains("PUTRI")
         || upper
             .split(|c: char| !c.is_ascii_alphanumeric())
@@ -14046,6 +14048,25 @@ mod festival_format_tests {
         assert!(!helper_is_putri_name("FESTIVAL PRA PEMULA - KATA PERORANGAN PUTRA"));
         assert!(!helper_is_putri_name("KUMITE PIALA WALIKOTA PA"));
         assert!(!helper_is_putri_name("OLYMPIC KATA PUTRA"));
+    }
+
+    /// The same category in Indonesian and in English gets the same answers.
+    #[test]
+    fn english_category_names_read_like_indonesian_ones() {
+        use super::{helper_festival_category_sort_key, helper_get_age_group, helper_minutes_per_match};
+        for (id, en) in [
+            ("KATA PERORANGAN PEMULA PUTRI", "INDIVIDUAL KATA UNDER 14 FEMALE"),
+            ("KUMITE KADET +70 KG PUTRA", "CADETS MEN KUMITE +70 KG"),
+            ("KUMITE JUNIOR -53 KG PUTRI", "U18 GIRLS KUMITE -53 KG"),
+            ("KUMITE BEREGU SENIOR PUTRA", "MALE TEAM KUMITE SENIOR"),
+            ("FESTIVAL PRA USIA DINI - KUMITE -20 KG PUTRA", "FESTIVAL UNDER 8 - KUMITE -20 KG MALE"),
+        ] {
+            let read = |n: &str| {
+                let (kata, age, gender, _) = helper_festival_category_sort_key(n);
+                (kata, age, gender, helper_get_age_group(n), helper_minutes_per_match(n), helper_is_putri_name(n))
+            };
+            assert_eq!(read(en), read(id), "{en}");
+        }
     }
 }
 

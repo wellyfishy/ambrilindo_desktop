@@ -18,6 +18,7 @@ import type {
   EnrichedTimetableCell,
   EnrichedTimetableRow,
 } from "$lib/types";
+import { canon } from "$lib/category_name";
 import { BREAK_TOLERANCE_MIN } from "$lib/roster_scheduler";
 
 export const LUNCH_MINUTES = 60;
@@ -257,7 +258,7 @@ export const AGE_GROUP_ORDER = [
 ];
 
 export function getAgeGroupRank(ageGroup: string, categoryName = ""): number {
-  const s = `${ageGroup || ""} ${categoryName || ""}`.toLowerCase();
+  const s = `${ageGroup || ""} ${canon(categoryName)}`.toLowerCase();
   if (s.includes("pra usia dini")) return 0;
   if (s.includes("usia dini")) return 1;
   if (s.includes("pra pemula")) return 2;

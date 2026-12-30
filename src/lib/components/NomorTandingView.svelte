@@ -2,6 +2,7 @@
   import { t } from "$lib/i18n.svelte";
   import { onMount } from "svelte";
   import { invoke } from "$lib/api_client";
+  import { canon } from "$lib/category_name";
   import { eventData, onePerRow, reason } from "$lib/eventData.svelte";
   import { subscribeBracketUpdates } from "$lib/liveSync";
   import { onMasterData } from "$lib/masterData";
@@ -47,6 +48,7 @@
   let page = $state<{ reveal: (id: number) => void } | null>(null);
 
   const upper = (c: EnrichedNomorTanding) => (c.nama_nomor_tanding ?? "").toUpperCase();
+  const read = (c: EnrichedNomorTanding) => canon(c.nama_nomor_tanding);
   const nameOf = (c: EnrichedNomorTanding) => c.nama_nomor_tanding || t("Nomor tanding #{id}", { id: c.id });
   /** Video review exists only for kumite. */
   const isKata = (name: string) => name.toUpperCase().includes("KATA");
@@ -69,9 +71,9 @@
   };
   const ofGender: Record<Gender, (c: EnrichedNomorTanding) => boolean> = {
     all: () => true,
-    putra: (c) => upper(c).includes("PUTRA") && !upper(c).includes("PUTRI"),
-    putri: (c) => upper(c).includes("PUTRI"),
-    campuran: (c) => upper(c).includes("MIX") || upper(c).includes("CAMPURAN"),
+    putra: (c) => read(c).includes("PUTRA") && !read(c).includes("PUTRI"),
+    putri: (c) => read(c).includes("PUTRI"),
+    campuran: (c) => upper(c).includes("MIX") || read(c).includes("CAMPURAN"),
   };
 
   const count = (key: Tab) => list.value.filter(inTab[key]).length;
@@ -101,7 +103,7 @@
   }
 
   // Add and edit
-  const PARTS = $derived(["TOURNAMENT", "FESTIVAL", t("KATA PERORANGAN"), t("KATA BEREGU"), "KUMITE", "PUTRA", "PUTRI", "MIX"]);
+  const PARTS = $derived(["TOURNAMENT", "FESTIVAL", t("KATA PERORANGAN"), t("KATA BEREGU"), "KUMITE", t("PUTRA"), t("PUTRI"), "MIX"]);
   let form = $state<{ id: number | null; name: string; bob: boolean; vr: boolean } | null>(null);
   let formError = $state("");
   let isSaving = $state(false);
@@ -115,7 +117,7 @@
   function addPart(part: string) {
     if (!form) return;
     const name = form.name.trim();
-    if (!name.toUpperCase().includes(part)) form.name = name ? `${name} - ${part}` : part;
+    if (!` ${name.toUpperCase()} `.includes(` ${part} `)) form.name = name ? `${name} - ${part}` : part;
     formError = "";
     nameField?.focus();
   }

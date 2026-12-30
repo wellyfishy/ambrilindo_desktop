@@ -22,6 +22,7 @@ import {
   textCell,
   type TimeClash,
 } from "$lib/auto_schedule";
+import { canon } from "$lib/category_name";
 import { dayName } from "$lib/timetable_helpers";
 import {
   AGE_GROUPS,
@@ -63,14 +64,15 @@ type Tatami = Pick<TatamiItem, "id" | "tatami_number">;
 
 /** Everything the database does not have a column for is in the name of the category. */
 export function classFromName(id: number, name: string, entryCount: number): RawClassInput {
-  const lower = name.toLowerCase();
-  const kg = name.match(/([+-]?)\s*(\d+)\s*kg/i);
+  const upper = canon(name);
+  const lower = upper.toLowerCase();
+  const kg = upper.match(/([+-]?)\s*(\d+)\s*KG/);
   return {
     id,
     name,
     category: lower.includes("festival") ? "FESTIVAL" : "OPEN",
     discipline: lower.includes("kata") ? "KATA" : "KUMITE",
-    isTeam: /beregu|\bteam\b/.test(lower),
+    isTeam: lower.includes("beregu"),
     ageGroup: AGE_GROUPS[getAgeGroupRank("", name)],
     gender: /putra|pria|\bpa\b/.test(lower) ? "PUTRA" : /putri|wanita|\bpi\b/.test(lower) ? "PUTRI" : null,
     weightOrder: kg ? (kg[1] === "+" ? 1000 : 0) + parseInt(kg[2], 10) : 0,

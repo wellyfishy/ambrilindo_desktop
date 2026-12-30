@@ -9,7 +9,7 @@
       return d;
     }
   }
-  const OFFICIAL = /kadet|cadet|junior|u-?21|under|senior/i;
+  const OFFICIAL = /KADET|JUNIOR|U-?21|UNDER|SENIOR/;
   const capital = (s: string) => s.charAt(0) + s.slice(1).toLowerCase();
 </script>
 
@@ -19,6 +19,7 @@
   import { slide } from "svelte/transition";
   import { invoke } from "$lib/api_client";
   import type { BaganItem, DrawingCategoryInfo, DrawingSummary } from "$lib/types";
+  import { canon } from "$lib/category_name";
   import { drawingBlocked, filterActiveVrCategoryIds, initialDrawingSelection } from "$lib/bagan_helpers";
   import { isFestivalName } from "$lib/bracket_layout";
   import { reason } from "$lib/eventData.svelte";
@@ -131,11 +132,11 @@
   let vrPreset = $derived.by(() => {
     if (vrOn.length === 0) return "none";
     if (vrOn.length === kumite.length) return "all";
-    return kumite.every((c) => vrIds.includes(c.id) === OFFICIAL.test(c.nama_nomor_tanding)) ? "official" : null;
+    return kumite.every((c) => vrIds.includes(c.id) === OFFICIAL.test(canon(c.nama_nomor_tanding))) ? "official" : null;
   });
   function setVr(preset: string) {
     const others = vrIds.filter((id) => !kumite.some((c) => c.id === id));
-    const on = preset === "all" ? kumite : preset === "official" ? kumite.filter((c) => OFFICIAL.test(c.nama_nomor_tanding)) : [];
+    const on = preset === "all" ? kumite : preset === "official" ? kumite.filter((c) => OFFICIAL.test(canon(c.nama_nomor_tanding))) : [];
     vrIds = [...others, ...on.map((c) => c.id)];
   }
   const APART = $derived({ both: t("kontingen dan perguruan"), kontingen: t("kontingen"), perguruan: t("perguruan") });

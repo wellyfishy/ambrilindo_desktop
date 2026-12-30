@@ -465,12 +465,12 @@
         <span class="text-zinc-300 tabular-nums"><strong class="text-white">{data.total_matches}</strong> {t("partai")}</span>
         {#if lonely.length > 0}
           <button type="button" in:pop aria-pressed={!!filter.alone} title={filter.alone ? t("Tampilkan semua nomor tanding") : t("Tampilkan yang ini saja")} onclick={() => (filter = { tatami: "all", discipline: "all", search: "", alone: !filter.alone })} class="inline-flex items-center gap-1.5 h-9 px-2.5 -mx-1 rounded-lg {filter.alone ? 'bg-amber-400 text-black' : 'text-amber-300 hover:bg-amber-500/10'} transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/60">
-            {@render warning()}<strong class="tabular-nums">{lonely.length}</strong> {t("nomor tanding tanpa lawan")}
+            {@render warning()}<strong class="tabular-nums">{lonely.length}</strong> {t("nomor tanding tanpa lawan", { n: lonely.length })}
           </button>
         {/if}
         {#if data.total_clashes > 0}
           <button type="button" in:pop onclick={showClash} class="inline-flex items-center gap-1.5 h-9 px-2.5 -mx-1 rounded-lg text-rose-300 hover:bg-rose-500/10 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300/60">
-            {@render warning()}<strong class="tabular-nums">{data.total_clashes}</strong> {t("partai sekontingen")}
+            {@render warning()}<strong class="tabular-nums">{data.total_clashes}</strong> {t("partai sekontingen", { n: data.total_clashes })}
           </button>
         {/if}
       {/if}

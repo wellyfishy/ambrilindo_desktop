@@ -1,3 +1,4 @@
+import { canon } from "./category_name";
 import { shortName } from "./festival_mix_helper";
 import type { FestivalAthlete, FestivalCategory, FestivalRosterData, FestivalRosterState, FestivalTatamiSection } from "./types";
 
@@ -14,10 +15,10 @@ export interface Place {
 const AGES = ["pra usia dini", "usia dini", "pra pemula", "pemula"];
 /** Same order as `helper_festival_category_sort_key` of the host: kata first, youngest first, putra before putri. */
 function rank(name: string): [number, number, number] {
-  const n = name.toLowerCase();
+  const n = canon(name).toLowerCase();
   let age = AGES.findIndex((a) => n.includes(a));
   if (age < 0) {
-    const older = [/kadet|cadet/, /junior/, /under|u-21|u21/, /senior/, /veteran/].findIndex((a) => a.test(n));
+    const older = [/kadet/, /junior/, /under|u-21|u21/, /senior/, /veteran/].findIndex((a) => a.test(n));
     age = older < 0 ? 9 : 4 + older;
   }
   return [n.includes("kata") ? 0 : 1, age, n.includes("putra") ? 0 : n.includes("putri") ? 1 : 2];

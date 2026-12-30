@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod bracket;
+mod category_name;
 pub mod db;
 pub mod demo_event;
 pub mod excel_exporter;

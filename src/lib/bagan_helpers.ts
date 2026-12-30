@@ -1,3 +1,4 @@
+import { canon } from "$lib/category_name";
 import { t } from "$lib/i18n.svelte";
 
 /** Pure helpers for bracket classification, drawing defaults, and BOB filtering. */
@@ -15,9 +16,9 @@ export function isFestivalBaganName(name?: string | null, kode?: string | null):
 export type CandidateGender = "putra" | "putri" | "campuran";
 
 export function detectCandidateGender(name?: string | null): CandidateGender {
-  const upper = (name || "").toUpperCase();
-  const hasPutri = /\b(PUTRI|FEMALE|PEREMPUAN|WANITA|GIRLS?)\b/.test(upper);
-  const hasPutra = /\b(PUTRA|MALE|LAKI|PRIA|BOYS?)\b/.test(upper);
+  const upper = canon(name);
+  const hasPutri = /\b(PUTRI|PEREMPUAN|WANITA)\b/.test(upper);
+  const hasPutra = /\b(PUTRA|LAKI|PRIA)\b/.test(upper);
   if (hasPutri && !hasPutra) return "putri";
   if (hasPutra && !hasPutri) return "putra";
   return "campuran";

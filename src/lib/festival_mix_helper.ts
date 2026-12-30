@@ -1,3 +1,4 @@
+import { areEnglish, canon, writtenAge } from "$lib/category_name";
 import { t } from "$lib/i18n.svelte";
 
 /**
@@ -52,7 +53,6 @@ export const AGE_TIER_DEFINITIONS: { name: string; tier: number; label: string }
   { name: "PRA-PEMULA", tier: 3, label: "Pra Pemula" },
   { name: "PEMULA", tier: 4, label: "Pemula" },
   { name: "KADET", tier: 5, label: "Kadet" },
-  { name: "CADET", tier: 5, label: "Kadet" },
   { name: "JUNIOR", tier: 6, label: "Junior" },
   { name: "UNDER 21", tier: 7, label: "Under 21" },
   { name: "UNDER-21", tier: 7, label: "Under 21" },
@@ -65,7 +65,7 @@ export const AGE_TIER_DEFINITIONS: { name: string; tier: number; label: string }
  * Parses raw category name into structured karate competition attributes.
  */
 export function parseFestivalCategory(name: string): ParsedFestivalCategory {
-  const u = name.toUpperCase();
+  const u = canon(name);
 
   // 1. Discipline
   const discipline: "kata" | "kumite" | "unknown" = u.includes("KUMITE")
@@ -74,11 +74,11 @@ export function parseFestivalCategory(name: string): ParsedFestivalCategory {
     ? "kata"
     : "unknown";
 
-  // 2. Gender (supports PUTRA/PUTRI and word-bounded PA/PI/MALE/FEMALE)
+  // 2. Gender (PUTRA/PUTRI and the words PA/PI; `canon` knows the English ones)
   const gender: "putri" | "putra" | "unknown" =
-    /\bPUTRI\b|\bFEMALE\b|\bPI\b/.test(u)
+    /\bPUTRI\b|\bPI\b/.test(u)
       ? "putri"
-      : /\bPUTRA\b|\bMALE\b|\bPA\b/.test(u)
+      : /\bPUTRA\b|\bPA\b/.test(u)
       ? "putra"
       : "unknown";
 
@@ -128,19 +128,23 @@ function formatListWithAnd(items: string[]): string {
  * Name for classes that play together, as short as it can be:
  * - "FESTIVAL PRA USIA DINI + USIA DINI - KATA PERORANGAN PUTRI"
  * - "FESTIVAL PEMULA - KUMITE -55 KG & +55 KG PUTRA"
+ * - in English when the classes are: "FESTIVAL UNDER 14 - KUMITE -47 KG & +47 KG FEMALE"
  */
 export function suggestMultiCategoryBaganName(names: string[]): string {
-  const all = names.map(parseFestivalCategory);
+  const english = areEnglish(names);
+  const all = names.map((n) => ({ ...parseFestivalCategory(n), written: english ? writtenAge(n) : undefined }));
   const has = <K extends "discipline" | "gender">(key: K, value: ParsedFestivalCategory[K]) => all.some((p) => p[key] === value);
-  const ages = [...new Set([...all].sort((a, b) => a.ageTier - b.ageTier).flatMap((p) => (p.ageGroup ? [p.ageGroup.toUpperCase()] : [])))];
+  const ages = [...new Set([...all].sort((a, b) => a.ageTier - b.ageTier).flatMap((p) => (p.ageGroup ? [p.written ?? (english && p.ageGroup === "Kadet" ? "CADET" : p.ageGroup.toUpperCase())] : [])))];
   const weights = all
     .filter((p) => p.discipline === "kumite" && p.weightVal !== null)
     .sort((a, b) => a.weightVal! - b.weightVal! || (a.weightSign === "-" ? -1 : 1))
     .map((p) => `${p.weightSign ?? ""}${p.weightVal} KG`);
   const kumite = ["KUMITE", formatListWithAnd([...new Set(weights)])].filter(Boolean).join(" ");
-  const discipline = has("discipline", "kumite") ? (has("discipline", "kata") ? "KATA & KUMITE" : kumite) : "KATA PERORANGAN";
-  const gender = formatListWithAnd([...(has("gender", "putra") || !has("gender", "putri") ? ["PUTRA"] : []), ...(has("gender", "putri") ? ["PUTRI"] : [])]);
-  return `FESTIVAL ${ages.length > 0 ? `${ages.join(" + ")} - ` : ""}${discipline} ${gender}`;
+  const discipline = has("discipline", "kumite") ? (has("discipline", "kata") ? "KATA & KUMITE" : kumite) : english ? "KATA" : "KATA PERORANGAN";
+  const gender = english
+    ? formatListWithAnd([...(has("gender", "putra") ? ["MALE"] : []), ...(has("gender", "putri") ? ["FEMALE"] : [])])
+    : formatListWithAnd([...(has("gender", "putra") || !has("gender", "putri") ? ["PUTRA"] : []), ...(has("gender", "putri") ? ["PUTRI"] : [])]);
+  return `FESTIVAL ${ages.length > 0 ? `${ages.join(" + ")} - ` : ""}${discipline} ${gender}`.trim();
 }
 
 /** Made by the app (now, or in the longer way of before), not typed by somebody. */

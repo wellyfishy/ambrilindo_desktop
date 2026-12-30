@@ -1,3 +1,4 @@
+import { canon } from "$lib/category_name";
 import { t } from "$lib/i18n.svelte";
 
 /**
@@ -16,7 +17,7 @@ const AGE_TIERS: [RegExp, number][] = [
   [/\bUSIA\s+DINI\b/, 1],
   [/\bPRA[-\s]?PEMULA\b/, 2],
   [/\bPEMULA\b/, 3],
-  [/\b(?:KADET|CADET)\b/, 4],
+  [/\bKADET\b/, 4],
   [/\bJUNIOR\b/, 5],
   [/\b(?:U[-\s]?21|UNDER\s+21)\b/, 6],
   [/\bSENIOR\b/, 7],
@@ -30,7 +31,7 @@ export function drawingGroup(c: OrderableCategory): number {
 export const drawingGroupLabel = (group: number): string => [t("KATA PERORANGAN"), t("KATA BEREGU"), t("KUMITE PERORANGAN"), t("KUMITE BEREGU")][group];
 
 function ageRank(name: string): number {
-  const up = name.toUpperCase();
+  const up = canon(name);
   for (const [pattern, tier] of AGE_TIERS) {
     if (pattern.test(up)) return tier;
   }
@@ -38,7 +39,7 @@ function ageRank(name: string): number {
 }
 
 function weightRank(name: string): number {
-  const up = name.toUpperCase();
+  const up = canon(name);
   const m = up.match(/([-+])\s*(\d+(?:[.,]\d+)?)\s*KG/);
   if (!m) {
     return /\bOPEN\b|\bBEBAS\b/.test(up) ? 9999 : 9998;
@@ -48,9 +49,9 @@ function weightRank(name: string): number {
 }
 
 function genderRank(name: string): number {
-  const up = name.toUpperCase();
-  if (/\b(?:PUTRA|MALE|PA)\b/.test(up)) return 0;
-  if (/\b(?:PUTRI|FEMALE|PI)\b/.test(up)) return 1;
+  const up = canon(name);
+  if (/\b(?:PUTRA|PA)\b/.test(up)) return 0;
+  if (/\b(?:PUTRI|PI)\b/.test(up)) return 1;
   return 2;
 }
 

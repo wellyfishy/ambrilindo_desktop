@@ -370,6 +370,29 @@ async fn qa_realtime_tatami_relay_and_bracket_broadcast() {
 
 // ---- kumite beregu (team) --------------------------------------------------------
 
+/// Categories with English names: team bouts, drawing list, age groups and festival gender.
+#[tokio::test]
+async fn qa_english_category_names() {
+    let Some(s) = server_on_real_copy().await else { return };
+    for (name, want) in [("MALE TEAM KUMITE SENIOR QA", 5), ("FEMALE TEAM KUMITE SENIOR QA", 3), ("U14 TEAM KUMITE BOYS QA", 3)] {
+        let cat = make_category(&s, PORPROV, name, 4).await;
+        let list = s.ok("get_drawing_eligible_categories", json!({ "eventId": PORPROV })).await;
+        let row = list.as_array().unwrap().iter().find(|c| c["id"].as_i64() == Some(cat)).cloned().expect("in the drawing list");
+        assert_eq!(row["is_beregu"], true, "{name}");
+        s.ok("execute_drawing_bagan", json!({ "eventId": PORPROV, "categoryIds": [cat], "shuffleType": "random" })).await;
+        let bagan = category_bagans(&s, PORPROV, cat).await.remove(0);
+        let bout = details(&s, bagan["id"].as_i64().unwrap()).await.into_iter().find(playable).expect("a team bout");
+        let info = s.ok("get_team_match_info", json!({ "matchId": bout["id"] })).await;
+        assert_eq!(info["is_team_match"], true, "{name}");
+        assert_eq!(info["bouts"].as_array().unwrap().len(), want, "{name}");
+    }
+
+    let single = make_category(&s, PORPROV, "FEMALE KUMITE UNDER 12 -35 KG QA", 4).await;
+    let data = s.ok("get_timetable_editor_data", json!({ "eventId": PORPROV })).await;
+    let row = data["categories"].as_array().unwrap().iter().find(|c| c["id"].as_i64() == Some(single)).cloned().expect("on the timetable");
+    assert_eq!(row["age_group"], "Pra Pemula");
+}
+
 #[tokio::test]
 async fn qa_porprov_team_kumite_bouts() {
     let Some(s) = server_on_real_copy().await else { return };

@@ -41,7 +41,7 @@
   let apart = $state<"kontingen" | "perguruan">("kontingen");
   let hasVr = $state(false);
 
-  const defaultName = (d: Discipline, g: Gender) => `BEST OF THE BEST ${d === "1" ? "KATA" : "KUMITE"} SENIOR ${g === "putri" ? "PUTRI" : "PUTRA"}`;
+  const defaultName = (d: Discipline, g: Gender) => `BEST OF THE BEST ${d === "1" ? "KATA" : "KUMITE"} SENIOR ${g === "putri" ? t("PUTRI") : t("PUTRA")}`;
   const DEFAULT_NAMES = new Set((["1", "2"] as const).flatMap((d) => (["putra", "putri"] as const).map((g) => defaultName(d, g))));
   let name = $state(defaultName("2", "all"));
   /** The suggested name follows the filters until somebody types their own. */

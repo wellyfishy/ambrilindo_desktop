@@ -30,8 +30,6 @@
     "BEST OF THE BEST {x} SENIOR {x2}",
     "KATA",
     "KUMITE",
-    "PUTRI",
-    "PUTRA",
     "putra",
     "putri"
   ],
@@ -326,7 +324,10 @@
     "PUTRI",
     "FESTIVAL {x}{discipline} {gender}",
     "FESTIVAL {toUpperCase}",
-    "KATA PERORANGAN"
+    "KATA PERORANGAN",
+    "KATA",
+    "MALE",
+    "FEMALE"
   ],
   "src/lib/festival_roster.ts": [
     "pra usia dini",

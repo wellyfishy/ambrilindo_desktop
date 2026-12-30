@@ -6,7 +6,7 @@ import en from "./lang/en.json";
  * missing; a test fails on it. A text without translation is shown in Indonesian.
  *
  *   t("Lisensi habis {n} hari lagi", { n })    what differs goes in by name, never glued on
- *   "{n} partai": { one, other }               singular and plural, chosen by the first number
+ *   "{n} partai": { one, other }               singular and plural, chosen by `n`, else by the first number
  *   t("Kosong", { ctx: "slot" })               key "Kosong|slot": same word, other meaning
  *
  * Call `t` where the text is shown, not in a constant outside a component: that would keep the
@@ -89,7 +89,7 @@ export function withLanguage(url: string): string {
 
 /** One of a thing? The first number among the parameters decides. */
 function isOne(params: Params | undefined): boolean {
-  for (const v of Object.values(params ?? {})) {
+  for (const v of params?.n !== undefined ? [params.n] : Object.values(params ?? {})) {
     if (typeof v === "number" || (typeof v === "string" && /^\d[\d.,]*$/.test(v))) return String(v) === "1";
   }
   return false;

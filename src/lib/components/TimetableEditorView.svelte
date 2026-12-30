@@ -579,7 +579,7 @@
   let poolFilteredCategories = $derived.by(() => {
     return categories.filter((c) => {
       const q = poolSearch.trim().toLowerCase();
-      const matchSearch = !q || titleOf(c).toLowerCase().includes(q) || c.nama.toLowerCase().includes(q) || c.age_group.toLowerCase().includes(q);
+      const matchSearch = !q || titleOf(c).toLowerCase().includes(q) || c.nama.toLowerCase().includes(q) || groupLabel(c.age_group).toLowerCase().includes(q);
       const fullyScheduled = isCategoryFullyScheduled(c.id, assignedCategoryIds, missingPartsByCat);
 
       let matchGroup = true;
@@ -1158,7 +1158,7 @@
     return categories
       .filter((c) => !assignedCategoryIds.has(c.id))
       .filter((c) => pickerShowFestival || !c.is_festival)
-      .filter((c) => !q || c.nama.toLowerCase().includes(q) || c.age_group.toLowerCase().includes(q))
+      .filter((c) => !q || c.nama.toLowerCase().includes(q) || groupLabel(c.age_group).toLowerCase().includes(q))
       // Categories without athletes go last: there is nothing to schedule yet.
       .sort(
         (a, b) =>
@@ -1175,7 +1175,7 @@
     const out: { cat: TimetableCategoryOption; part: "top" | "bottom" | "final" }[] = [];
     missingPartsByCat.forEach((parts, id) => {
       const cat = categories.find((c) => c.id === id);
-      if (!cat || (q && !cat.nama.toLowerCase().includes(q) && !cat.age_group.toLowerCase().includes(q))) return;
+      if (!cat || (q && !cat.nama.toLowerCase().includes(q) && !groupLabel(cat.age_group).toLowerCase().includes(q))) return;
       parts.forEach((part) => out.push({ cat, part }));
     });
     return out;
@@ -1782,7 +1782,7 @@
                 <span class="mt-0.5 flex items-center gap-1.5 text-xs text-zinc-400">
                   <span class={cat.discipline === "kata" ? "text-purple-300/90" : "text-sky-300/90"}>{cat.discipline === "kata" ? t("Kata") : t("Kumite")}</span>
                   <span aria-hidden="true">·</span>
-                  <span class="truncate">{cat.age_group}</span>
+                  <span class="truncate">{groupLabel(cat.age_group)}</span>
                   <span aria-hidden="true">·</span>
                   <span class="shrink-0 tabular-nums">{t("{n} atlet", { n: cat.atlet_count })}</span>
                 </span>
@@ -2290,7 +2290,7 @@
             <span class="px-1.5 py-0.5 rounded text-[13px] font-bold shrink-0 {cat.discipline === 'kata' ? 'bg-purple-500/20 text-purple-300' : 'bg-sky-500/20 text-sky-300'}">{cat.discipline === "kata" ? t("Kata") : t("Kumite")}</span>
             <span class="flex-1 min-w-0">
               <span class="block text-sm font-bold text-white leading-snug">{titleOf(cat)}</span>
-              <span class="block text-[13px] text-zinc-400">{cat.age_group}</span>
+              <span class="block text-[13px] text-zinc-400">{groupLabel(cat.age_group)}</span>
             </span>
             <span class="shrink-0 text-right text-[13px] text-zinc-400 tabular-nums">
               {t("{athletes} atlet · {bouts} partai", { athletes: cat.atlet_count, bouts: cat.matches })}<br />{t("~{n} menit", { n: cat.est_duration_minutes })}
