@@ -1,4 +1,5 @@
 import { apiCall, isClientMode } from "./api_client";
+import { t } from "./i18n.svelte";
 
 export type LicenseModule = "kata" | "kumite" | "drawing";
 
@@ -88,7 +89,7 @@ export function canOpenDiscipline(module: LicenseModule | null): boolean {
 
 export function lockedMessage(module: LicenseModule | null): string {
   const label = module ? MODULE_LABELS[module] : "Kata / Kumite";
-  return `Modul ${label} terkunci. Buka menu Lisensi untuk aktivasi.`;
+  return t(`Modul ${label} terkunci. Buka menu Lisensi untuk aktivasi.`, `${label} is locked. Open the Licence menu to activate it.`);
 }
 
 /** Errors raised by the Rust license gate start with "Modul … terkunci". */

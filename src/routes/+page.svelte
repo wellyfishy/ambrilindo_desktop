@@ -21,6 +21,7 @@
     TatamiItem,
   } from "$lib/types";
 
+  import { t } from "$lib/i18n.svelte";
   import LandingGateway from "$lib/components/LandingGateway.svelte";
   import ChannelSidebar from "$lib/components/ChannelSidebar.svelte";
   import TopNavbar from "$lib/components/TopNavbar.svelte";
@@ -335,7 +336,7 @@
       setConnectionConfig("solo");
     } catch (err) {
       console.error("Gagal menghentikan server:", err);
-      showToast("Perangkat belum bisa diputuskan. Coba lagi.");
+      showToast(t("Perangkat belum bisa diputuskan. Coba lagi.", "The devices could not be disconnected. Try again."));
     }
   }
 
@@ -345,7 +346,10 @@
    * operator when it did not work.
    */
   async function joinHost(url: string, last?: { eventId?: number; eventName?: string }): Promise<string | null> {
-    const unreachable = "Laptop utama tidak menjawab. Pastikan event-nya sudah dibuka dan Wi-Fi kedua laptop sama.";
+    const unreachable = t(
+      "Laptop utama tidak menjawab. Pastikan event-nya sudah dibuka dan Wi-Fi kedua laptop sama.",
+      "The main laptop does not answer. Check that the event is open there and that both laptops use the same Wi-Fi.",
+    );
     let health: { status?: string; event_id?: number | null; pin_required?: boolean };
     try {
       const res = await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(4000), cache: "no-store" });
@@ -355,7 +359,10 @@
       return unreachable;
     }
     if (health.pin_required) {
-      return "Laptop utama memakai PIN. Di laptop utama, buka Sambungkan perangkat dan matikan PIN, lalu coba lagi.";
+      return t(
+        "Laptop utama memakai PIN. Di laptop utama, buka Sambungkan perangkat dan matikan PIN, lalu coba lagi.",
+        "The main laptop uses a PIN. On the main laptop, press the QR button at the bottom left, turn the PIN off and try again.",
+      );
     }
 
     let events: EventItem[];
@@ -365,7 +372,7 @@
     } catch (err) {
       console.error("Gagal memuat data dari laptop utama:", err);
       setConnectionConfig("solo", LOCAL_HOST_URL);
-      return "Data event dari laptop utama belum bisa dibuka. Coba lagi.";
+      return t("Data event dari laptop utama belum bisa dibuka. Coba lagi.", "The event data on the main laptop could not be opened. Try again.");
     }
 
     hostUrl = url;
@@ -456,11 +463,11 @@
       if (summary) {
         databaseSummary = summary;
         await selectInitialEvent(summary);
-        showToast("File data event dibuka");
+        showToast(t("File data event dibuka", "Event data file opened"));
       }
     } catch (err: any) {
       console.error("Gagal memuat database:", err);
-      showToast("File itu tidak bisa dibuka. Pilih file data event Ambrilindo.");
+      showToast(t("File itu tidak bisa dibuka. Pilih file data event Ambrilindo.", "That file cannot be opened. Choose an Ambrilindo event data file."));
     }
   }
 
@@ -515,7 +522,7 @@
       // Never keep showing the previous event's tatamis and brackets under this one.
       tatamis = [];
       bagans = withFestivalBagan([], eventId);
-      showToast("Gagal memuat data event. Coba pilih event lagi.");
+      showToast(t("Gagal memuat data event. Coba pilih event lagi.", "The event data could not be loaded. Choose the event again."));
     }
     isEventLoading = false;
     applyRoleForEvent(eventId, eventChanged);
@@ -595,8 +602,11 @@
           preset: options.preset,
         });
         newEv = res.event;
-        const baganPart = res.bagans > 0 ? `, ${res.bagans} bagan` : "";
-        toastMessage = `Event demo "${newEv.nama_event}" dibuat: ${res.people ?? res.athletes} atlet, ${res.categories} nomor tanding${baganPart}.`;
+        const people = res.people ?? res.athletes;
+        toastMessage = t(
+          `Event demo "${newEv.nama_event}" dibuat: ${people} atlet, ${res.categories} nomor tanding${res.bagans > 0 ? `, ${res.bagans} bagan` : ""}.`,
+          `Demo event "${newEv.nama_event}" created: ${people} athletes, ${res.categories} categories${res.bagans > 0 ? `, ${res.bagans} brackets` : ""}.`,
+        );
       } else {
         newEv = await invoke<EventItem>("create_event", {
           namaEvent: nama,
@@ -613,7 +623,7 @@
           }
         }
         const tatamiPart = createdTatamis > 0 ? ` (${createdTatamis} tatami)` : "";
-        toastMessage = `Event "${newEv.nama_event}" berhasil dibuat${tatamiPart}!`;
+        toastMessage = t(`Event "${newEv.nama_event}" berhasil dibuat${tatamiPart}!`, `Event "${newEv.nama_event}" created${tatamiPart}.`);
       }
 
       if (databaseSummary) {
@@ -627,7 +637,7 @@
       showToast(toastMessage);
       if (appMode === "landing") await openHere(newEv.id);
     } catch (err: any) {
-      const msg = typeof err === "string" ? err : err?.message || "Gagal menambahkan event.";
+      const msg = typeof err === "string" ? err : err?.message || t("Gagal menambahkan event.", "The event could not be added.");
       return msg;
     } finally {
       isCreatingEvent = false;

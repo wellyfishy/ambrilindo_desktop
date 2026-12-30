@@ -1,11 +1,13 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
   import { invoke } from "$lib/api_client";
+  import { LANGUAGE_LABEL, LANGUAGES, language, setLanguage, t, type Language } from "$lib/i18n.svelte";
   import { license, openLicensePanel } from "$lib/license.svelte";
   import { hostIpOf, hostUrlFrom, lastHostEvent, readHostIp, readLastSession, saveHostIp } from "$lib/lastSession";
   import { eventStatus } from "$lib/eventStatus";
   import { dim, growIn, growOut, morphPage } from "$lib/motion";
   import Dialog from "$lib/components/Dialog.svelte";
+  import Segmented from "$lib/components/Segmented.svelte";
   import type { DatabaseSummary, EventItem, EventOverview, FoundHost, NetworkInterfaceInfo, TatamiItem } from "$lib/types";
 
   interface Props {
@@ -40,7 +42,16 @@
   }: Props = $props();
 
   const lastSession = readLastSession();
-  const NO_NAME = "Event tanpa nama";
+  const noName = () => t("Event tanpa nama", "Unnamed event");
+
+  function chooseLanguage(next: Language) {
+    if (next === language()) return;
+    returning = false;
+    void morphPage(() => {
+      setLanguage(next);
+      joinError = null;
+    });
+  }
 
   type View = "home" | "open" | "join";
   let view = $state<View>("home");
@@ -121,17 +132,17 @@
   let lastEvent = $derived(lastHostEvent(lastSession, db));
   let host = $derived.by((): Host | null => {
     if (running) {
-      return { kind: "event", title: shownEvent ? shownEvent.nama_event || NO_NAME : "Event", action: "Kembali ke event", eventId: shownEvent?.id };
+      return { kind: "event", title: shownEvent ? shownEvent.nama_event || noName() : "Event", action: t("Kembali ke event", "Back to the event"), eventId: shownEvent?.id };
     }
-    if (lastEvent) return { kind: "event", title: lastEvent.nama_event || NO_NAME, action: "Buka event", eventId: lastEvent.id };
+    if (lastEvent) return { kind: "event", title: lastEvent.nama_event || noName(), action: t("Buka event", "Open event"), eventId: lastEvent.id };
     // Keep the card in place while the database is still being opened.
     if (!ready) {
-      return lastSession?.mode === "host" && lastSession.eventName ? { kind: "event", title: lastSession.eventName, action: "Buka event" } : null;
+      return lastSession?.mode === "host" && lastSession.eventName ? { kind: "event", title: lastSession.eventName, action: t("Buka event", "Open event") } : null;
     }
-    if (!db) return { kind: "missing", title: "Data event tidak ditemukan", action: "Cari file data" };
+    if (!db) return { kind: "missing", title: t("Data event tidak ditemukan", "Event data not found"), action: t("Cari file data", "Find the data file") };
     const newest = db.events[0];
-    if (newest) return { kind: "event", title: newest.nama_event || NO_NAME, action: "Buka event", eventId: newest.id };
-    return { kind: "create", title: "Belum ada event", action: "Buat event baru" };
+    if (newest) return { kind: "event", title: newest.nama_event || noName(), action: t("Buka event", "Open event"), eventId: newest.id };
+    return { kind: "create", title: t("Belum ada event", "No events yet"), action: t("Buat event baru", "Create a new event") };
   });
 
   /** "card", or the id of the event pressed in the list. */
@@ -241,7 +252,7 @@
   /** Two laptops can show the same event: the computer name tells them apart. */
   function hostLabel(host: FoundHost): string {
     const computer = host.device_name || host.ip;
-    if (!host.event_name) return host.device_name || `Laptop utama (${host.ip})`;
+    if (!host.event_name) return host.device_name || t(`Laptop utama (${host.ip})`, `Main laptop (${host.ip})`);
     return hosts.some((h) => h.ip !== host.ip && h.event_name === host.event_name) ? `${host.event_name} (${computer})` : host.event_name;
   }
 
@@ -254,16 +265,19 @@
     const known = found.find((h) => h.url === last?.hostUrl) ?? (found.length === 1 ? found[0] : undefined);
     if (known) {
       return {
-        title: known.event_name || "Laptop utama",
+        title: known.event_name || t("Laptop utama", "Main laptop"),
         note: known.device_name || known.ip,
-        action: "Gabung",
+        action: t("Gabung", "Join"),
         url: known.url,
         last: (known.url === last?.hostUrl && again) || undefined,
       };
     }
-    if (found.length > 1) return { title: `Ada ${found.length} laptop utama`, action: "Pilih laptop utama" };
-    if (last && again) return { title: last.eventName!, action: "Gabung", url: last.hostUrl, last: again };
-    return { title: running || hasSearched ? "Belum ada laptop utama" : "Mencari laptop utama…", action: "Cari laptop utama" };
+    if (found.length > 1) return { title: t(`Ada ${found.length} laptop utama`, `${found.length} main laptops found`), action: t("Pilih laptop utama", "Choose the main laptop") };
+    if (last && again) return { title: last.eventName!, action: t("Gabung", "Join"), url: last.hostUrl, last: again };
+    return {
+      title: running || hasSearched ? t("Belum ada laptop utama", "No main laptop yet") : t("Mencari laptop utama…", "Looking for the main laptop…"),
+      action: t("Cari laptop utama", "Find the main laptop"),
+    };
   });
 
   async function handleJoin() {
@@ -281,7 +295,7 @@
     e.preventDefault();
     const url = hostUrlFrom(typedAddress);
     if (!url) {
-      joinError = "Ketik dulu alamat laptop utama.";
+      joinError = t("Ketik dulu alamat laptop utama.", "Type the address of the main laptop first.");
       addressInput?.focus();
       return;
     }
@@ -402,8 +416,8 @@
 
 {#snippet joinSteps()}
   <ol class="mt-4 space-y-2 text-base text-zinc-200 list-decimal list-inside">
-    <li>Nyalakan laptop utama dan buka event-nya.</li>
-    <li>Sambungkan kedua laptop ke Wi-Fi yang sama.</li>
+    <li>{t("Nyalakan laptop utama dan buka event-nya.", "Turn on the main laptop and open the event there.")}</li>
+    <li>{t("Sambungkan kedua laptop ke Wi-Fi yang sama.", "Connect both laptops to the same Wi-Fi.")}</li>
   </ol>
 {/snippet}
 
@@ -415,7 +429,7 @@
     class="h-11 -ml-3 px-3 rounded-xl text-sm font-semibold text-zinc-300 hover:text-white hover:bg-white/[0.06] transition cursor-pointer disabled:opacity-50 inline-flex items-center gap-2 {FOCUS}"
   >
     <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M11 17l-5-5m0 0l5-5m-5 5h12" /></svg>
-    Kembali
+    {t("Kembali", "Back")}
   </button>
   <h2 bind:this={heading} tabindex="-1" class="mt-3 mb-5 text-2xl font-black text-white tracking-tight outline-none">{title}</h2>
 {/snippet}
@@ -428,6 +442,10 @@
     </div>
 
     <div class="flex flex-wrap items-center gap-2">
+      <div lang="en" class="mr-1 flex items-center gap-2.5">
+        <span class="text-sm font-semibold text-zinc-300" aria-hidden="true">{LANGUAGE_LABEL}</span>
+        <Segmented label={LANGUAGE_LABEL} options={LANGUAGES} value={language()} onpick={chooseLanguage} />
+      </div>
       <button
         type="button"
         onclick={openLicensePanel}
@@ -437,10 +455,10 @@
       >
         {#if licenseActive}
           <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path class="tick" pathLength="1" stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
-          Lisensi aktif
+          {t("Lisensi aktif", "Licence active")}
         {:else}
           <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 018 0v4" /></svg>
-          Aktivasi lisensi
+          {t("Aktivasi lisensi", "Activate licence")}
         {/if}
       </button>
       <button
@@ -450,7 +468,7 @@
         class="tool knobs h-11 px-3.5 rounded-xl border border-white/[0.1] bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 flex items-center gap-2 text-sm font-semibold transition cursor-pointer {FOCUS}"
       >
         <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" d="M4 7h16M4 17h16" /><circle class="knob right" cx="16" cy="7" r="2.5" fill="#22242b" /><circle class="knob left" cx="8" cy="17" r="2.5" fill="#22242b" /></svg>
-        Pengaturan
+        {t("Pengaturan", "Settings")}
       </button>
     </div>
   </header>
@@ -464,9 +482,9 @@
             {#if running}
               <div class="w-full h-full p-5 pb-0 flex flex-col gap-3">
                 <div class="flex items-center justify-between gap-3">
-                  <p class="h-9 px-3 rounded-lg bg-emerald-500/15 text-emerald-300 text-sm font-bold flex items-center" role="status">Sedang berjalan</p>
+                  <p class="h-9 px-3 rounded-lg bg-emerald-500/15 text-emerald-300 text-sm font-bold flex items-center" role="status">{t("Sedang berjalan", "Running")}</p>
                   <button type="button" onclick={() => (confirmStop = true)} disabled={busy} class="tool relative z-10 h-9 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-rose-200 text-sm font-bold transition cursor-pointer {FOCUS}">
-                    Putuskan semua
+                    {t("Putuskan semua", "Disconnect all")}
                   </button>
                 </div>
                 <ul class="flex-1 grid grid-cols-2 auto-rows-fr gap-2" aria-label="Tatami">
@@ -479,7 +497,7 @@
                           <span class="{liveTatamis.length > 4 ? 'block truncate' : 'line-clamp-2'} text-rose-300">{tatami.atlet1_nama || "-"}</span>
                         </span>
                       {:else}
-                        <span class="text-sm font-semibold text-zinc-400">Kosong</span>
+                        <span class="text-sm font-semibold text-zinc-400">{t("Kosong", "Empty")}</span>
                       {/if}
                     </li>
                   {/each}
@@ -491,13 +509,13 @@
           </div>
           {#if host}
             {@render choice(
-              "Buka di laptop ini",
+              t("Buka di laptop ini", "Open on this laptop"),
               host.title,
               "",
               host.action,
-              opening === "card" ? "Membuka…" : null,
+              opening === "card" ? t("Membuka…", "Opening…") : null,
               handleHost,
-              host.kind === "event" ? "Event lain" : null,
+              host.kind === "event" ? t("Event lain", "Other events") : null,
               () => show("open"),
             )}
           {:else}
@@ -510,32 +528,32 @@
             {@render laptops("drawing w-56", ready && !running && hosts.length === 0)}
           </div>
           {@render choice(
-            "Gabung ke laptop lain",
+            t("Gabung ke laptop lain", "Join another laptop"),
             joinChoice.title,
             joinChoice.note ?? "",
             joinChoice.action,
-            joiningUrl !== null ? "Menyambung…" : null,
+            joiningUrl !== null ? t("Menyambung…", "Connecting…") : null,
             handleJoin,
-            joinChoice.url ? "Laptop lain" : null,
+            joinChoice.url ? t("Laptop lain", "Other laptops") : null,
             () => show("join"),
           )}
         </section>
       </div>
     {:else if view === "open"}
       <div class="page-open p-6 rounded-3xl bg-[#181a20] border border-white/[0.1]">
-        {@render stepHeader("Pilih event")}
+        {@render stepHeader(t("Pilih event", "Choose an event"))}
         <ul class="grid grid-cols-2 gap-3">
           <li>
             <button type="button" onclick={onCreateEvent} disabled={busy} class="tool w-full h-full min-h-20 px-5 py-4 rounded-2xl bg-[#2a2c33] hover:bg-[#363942] text-left text-lg font-bold text-white flex items-center gap-4 transition cursor-pointer disabled:opacity-50 {FOCUS}">
               {@render plus("w-7 h-7")}
-              Buat event baru
+              {t("Buat event baru", "Create a new event")}
             </button>
           </li>
           {#each db?.events ?? [] as event (event.id)}
             {@const o = overviews.get(event.id)}
             <li>
               <button type="button" onclick={() => openEvent(event.id, event.id)} disabled={busy} style:view-transition-name={grows(event.id)} class="row w-full h-full min-h-20 px-5 py-4 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] text-left flex items-center gap-4 transition cursor-pointer disabled:cursor-default {FOCUS}">
-                <span class="flex-1 min-w-0 text-lg font-bold text-white leading-snug line-clamp-2 break-words" title={event.nama_event}>{event.nama_event || NO_NAME}</span>
+                <span class="flex-1 min-w-0 text-lg font-bold text-white leading-snug line-clamp-2 break-words" title={event.nama_event}>{event.nama_event || noName()}</span>
                 {#if opening === event.id}
                   {@render spinner("w-6 h-6")}
                 {:else if o}
@@ -548,18 +566,18 @@
       </div>
     {:else}
       <div class="page-join p-6 rounded-3xl bg-[#181a20] border border-white/[0.1] flex flex-col">
-      {@render stepHeader("Pilih laptop utama")}
+      {@render stepHeader(t("Pilih laptop utama", "Choose the main laptop"))}
 
       {#if joinError}
         <p role="alert" class="mb-4 text-base text-rose-200 bg-rose-500/10 border border-rose-500/30 rounded-2xl px-5 py-3.5">{joinError}</p>
       {/if}
 
-      <ul class="space-y-3" aria-label="Laptop utama yang ditemukan">
+      <ul class="space-y-3" aria-label={t("Laptop utama yang ditemukan", "Main laptops found")}>
         {#each hosts as host (host.ip)}
           <li>
             <button type="button" onclick={() => join(host.url)} disabled={busy} style:view-transition-name={grows(host.url)} class="found row {ROW}">
               <span class="min-w-0 break-words">{hostLabel(host)}</span>
-              <span class="h-11 px-6 rounded-xl bg-white text-black text-base font-bold flex items-center shrink-0" class:working={joiningUrl === host.url}>Gabung</span>
+              <span class="h-11 px-6 rounded-xl bg-white text-black text-base font-bold flex items-center shrink-0" class:working={joiningUrl === host.url}>{t("Gabung", "Join")}</span>
             </button>
           </li>
         {/each}
@@ -571,7 +589,7 @@
           <div>
             <p class="text-lg font-bold text-white flex items-center gap-3" role="status">
               {@render spinner("w-5 h-5")}
-              {hasSearched ? "Belum ketemu, masih mencari…" : "Mencari laptop utama…"}
+              {hasSearched ? t("Belum ketemu, masih mencari…", "Not found yet, still looking…") : t("Mencari laptop utama…", "Looking for the main laptop…")}
             </p>
             {@render joinSteps()}
           </div>
@@ -580,7 +598,7 @@
 
       {#if typing}
         <form class="mt-8" onsubmit={joinTyped}>
-          <label for="host-address" class="block text-base font-bold text-white mb-2">Alamat laptop utama</label>
+          <label for="host-address" class="block text-base font-bold text-white mb-2">{t("Alamat laptop utama", "Address of the main laptop")}</label>
           <div class="flex gap-3">
             <input
               id="host-address"
@@ -600,11 +618,11 @@
               disabled={busy}
               class="h-12 px-6 bg-white text-black hover:bg-zinc-200 font-bold text-base rounded-xl shadow-md transition cursor-pointer disabled:opacity-50 shrink-0 {FOCUS}"
             >
-              {joiningUrl ? "Menyambung…" : "Gabung"}
+              {joiningUrl ? t("Menyambung…", "Connecting…") : t("Gabung", "Join")}
             </button>
           </div>
           <p id="host-address-hint" class="mt-3 text-sm text-zinc-300">
-            Di laptop utama, tekan tombol QR di kiri bawah. Alamatnya tertulis di bawah gambar QR.
+            {t("Di laptop utama, tekan tombol QR di kiri bawah. Alamatnya tertulis di bawah gambar QR.", "On the main laptop, press the QR button at the bottom left. The address is written below the QR code.")}
           </p>
         </form>
       {:else if hasSearched}
@@ -613,7 +631,7 @@
           onclick={showTyping}
           class="mt-6 self-start h-11 -ml-3 px-3 rounded-xl text-sm font-semibold text-zinc-300 hover:text-white hover:bg-white/[0.06] underline underline-offset-4 transition cursor-pointer {FOCUS}"
         >
-          Ketik alamat sendiri
+          {t("Ketik alamat sendiri", "Type the address yourself")}
         </button>
       {/if}
       </div>
@@ -622,8 +640,8 @@
 </div>
 
 {#if confirmStop}
-  <Dialog title="Putuskan semua perangkat?" submit="Putuskan" submitting="Memutuskan…" danger busy={isStopping} onclose={() => (confirmStop = false)} onsubmit={stopServer}>
-    <p class="text-sm text-zinc-200 leading-relaxed">Laptop lain, tablet juri, dan layar yang tersambung akan terputus. Data event tetap aman.</p>
+  <Dialog title={t("Putuskan semua perangkat?", "Disconnect all devices?")} submit={t("Putuskan", "Disconnect")} submitting={t("Memutuskan…", "Disconnecting…")} danger busy={isStopping} onclose={() => (confirmStop = false)} onsubmit={stopServer}>
+    <p class="text-sm text-zinc-200 leading-relaxed">{t("Laptop lain, tablet juri, dan layar yang tersambung akan terputus. Data event tetap aman.", "Other laptops, judges' tablets and connected screens will be disconnected. The event data stays safe.")}</p>
   </Dialog>
 {/if}
 
@@ -637,33 +655,33 @@
   >
     <div in:growIn|global out:growOut|global class="grows w-full max-w-lg max-h-full overflow-y-auto bg-[#181a20] border border-white/10 rounded-2xl p-6 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="settings-title">
       <div class="flex items-center justify-between gap-3">
-        <h2 id="settings-title" class="text-lg font-black text-white tracking-tight">Pengaturan</h2>
+        <h2 id="settings-title" class="text-lg font-black text-white tracking-tight">{t("Pengaturan", "Settings")}</h2>
         <button
           type="button"
           bind:this={settingsClose}
           onclick={closeSettings}
-          aria-label="Tutup pengaturan"
+          aria-label={t("Tutup pengaturan", "Close settings")}
           class="w-11 h-11 -mr-2 rounded-xl text-zinc-400 hover:text-white hover:bg-white/[0.06] flex items-center justify-center transition cursor-pointer {FOCUS}"
         >
           <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" d="M6 6l12 12M18 6L6 18" /></svg>
         </button>
       </div>
 
-      <h3 class="mt-4 text-sm font-bold text-white">File data event</h3>
+      <h3 class="mt-4 text-sm font-bold text-white">{t("File data event", "Event data file")}</h3>
       <div class="mt-2 flex items-center gap-3">
         <p class="flex-1 min-w-0 text-sm font-mono text-zinc-300 break-all select-text">
-          {db ? db.db_path.replace(/^\\\\\?\\/, "") : "Belum ada file yang dibuka"}
+          {db ? db.db_path.replace(/^\\\\\?\\/, "") : t("Belum ada file yang dibuka", "No file is open")}
         </p>
         <button
           type="button"
           onclick={onPickDatabase}
           class="h-11 px-4 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.1] font-semibold text-sm rounded-xl transition cursor-pointer shrink-0 {FOCUS}"
         >
-          {db ? "Ganti file" : "Pilih file"}
+          {db ? t("Ganti file", "Change file") : t("Pilih file", "Choose file")}
         </button>
       </div>
 
-      <h3 id="qr-address" class="mt-6 text-sm font-bold text-white">Alamat di kode QR</h3>
+      <h3 id="qr-address" class="mt-6 text-sm font-bold text-white">{t("Alamat di kode QR", "Address in the QR code")}</h3>
       <div role="radiogroup" aria-labelledby="qr-address" class="mt-2 space-y-2">
         {#each [null, ...addresses] as item (item?.ip ?? "auto")}
           {@const selected = hostIp === (item?.ip ?? null)}
@@ -673,7 +691,7 @@
               <span class="font-mono font-semibold text-zinc-100">{item.ip}</span>
               <span class="ml-auto min-w-0 truncate text-zinc-400">{item.name}</span>
             {:else}
-              <span class="font-semibold text-zinc-100">Otomatis</span>
+              <span class="font-semibold text-zinc-100">{t("Otomatis", "Automatic")}</span>
             {/if}
           </label>
         {/each}

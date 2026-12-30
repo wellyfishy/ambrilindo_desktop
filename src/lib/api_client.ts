@@ -1,3 +1,4 @@
+import { t } from "./i18n.svelte";
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import type { AppMode } from "./types";
 import { connectionState, servedByHost, type AppConnectionState } from "./connectionState.svelte";
@@ -188,7 +189,7 @@ export async function venueFetch(pathOrUrl: string, init: RequestInit = {}): Pro
 }
 
 /** The host laptop is off, or this one is not on its Wi-Fi. */
-const HOST_AWAY = "Laptop utama tidak terhubung. Cek Wi-Fi dan laptop utamanya.";
+const hostAway = () => t("Laptop utama tidak terhubung. Cek Wi-Fi dan laptop utamanya.", "The main laptop is not connected. Check the Wi-Fi and the main laptop.");
 
 /** Calls the host's universal RPC dispatcher over HTTP with a 15-second timeout. */
 async function remoteCall<T = any>(command: string, args: Record<string, any> = {}): Promise<T> {
@@ -215,10 +216,10 @@ async function remoteCall<T = any>(command: string, args: Record<string, any> = 
     });
   } catch (err: any) {
     if (err?.name === "AbortError") {
-      throw new Error("Laptop utama terlalu lama menjawab. Coba lagi.");
+      throw new Error(t("Laptop utama terlalu lama menjawab. Coba lagi.", "The main laptop took too long to answer. Try again."));
     }
     // the browser only says "Failed to fetch"
-    throw err instanceof TypeError ? new Error(HOST_AWAY) : err;
+    throw err instanceof TypeError ? new Error(hostAway()) : err;
   } finally {
     clearTimeout(timer);
   }
@@ -236,7 +237,7 @@ async function remoteCall<T = any>(command: string, args: Record<string, any> = 
 
   const json = await res.json();
   if (json.status === "error") {
-    throw new Error(json.message || "Laptop utama tidak bisa menjalankan ini.");
+    throw new Error(json.message || t("Laptop utama tidak bisa menjalankan ini.", "The main laptop cannot do this."));
   }
 
   return json.data as T;
