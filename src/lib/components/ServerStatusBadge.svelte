@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { onMount } from "svelte";
   import { invoke, isClientMode } from "$lib/api_client";
   import { pop } from "$lib/motion";
@@ -28,7 +29,7 @@
     return () => clearInterval(clock);
   });
 
-  const label = $derived(client ? (running ? "Tersambung" : "Terputus") : running ? "Siap disambungkan" : "Laptop ini saja");
+  const label = $derived(client ? (running ? t("Tersambung") : t("Terputus")) : running ? t("Siap disambungkan") : t("Laptop ini saja"));
   const tone = $derived(running ? "good" : client ? "bad" : "off");
   const TONE = {
     good: "bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/40 text-emerald-200",
@@ -42,7 +43,7 @@
   <button
     type="button"
     onclick={() => (open = true)}
-    aria-label="{label}. Sambungkan perangkat"
+    aria-label={t("{label}. Sambungkan perangkat", { label })}
     class="{small ? 'h-9 text-[13px]' : 'h-10 text-sm'} px-3.5 rounded-xl border flex items-center gap-2 font-semibold whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 {TONE[tone]}"
   >
     <span class="w-2 h-2 rounded-full shrink-0 {DOT[tone]}"></span>

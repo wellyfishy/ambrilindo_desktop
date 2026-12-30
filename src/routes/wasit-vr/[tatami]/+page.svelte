@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   // VR referee tablet (as in Ambrilindo Local): shows each corner's open request
   // from the coach and decides it: ACCEPT (+the value asked for), DECLINE (card
   // lost) or MINAI (inconclusive, card kept). Both corners can be under review at
@@ -112,7 +113,7 @@
     const ok = await sendVrDecision(tatamiNumber, side, decision, pts, view.matchId);
     if (!ok) {
       sending = { ...sending, [side]: null };
-      sendError = { ...sendError, [side]: "Keputusan belum terkirim. Coba lagi." };
+      sendError = { ...sendError, [side]: t("Keputusan belum terkirim. Coba lagi.") };
     }
   }
 
@@ -144,21 +145,21 @@
   let bothOpen = $derived(view.requests.aka?.status === "in_progress" && view.requests.ao?.status === "in_progress");
 
   // Decision table side: AO on the left, AKA on the right (as in Ambrilindo Local)
-  const SIDES: { side: VrSide; label: string }[] = [
-    { side: "ao", label: "AO (BIRU)" },
-    { side: "aka", label: "AKA (MERAH)" },
-  ];
+  const SIDES: { side: VrSide; label: string }[] = $derived([
+    { side: "ao", label: t("AO (BIRU)") },
+    { side: "aka", label: t("AKA (MERAH)") },
+  ]);
 </script>
 
 <svelte:head>
-  <title>Wasit VR • Tatami {tatamiNumber}</title>
+  <title>{t("Wasit VR • Tatami {number}", { number: tatamiNumber })}</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 </svelte:head>
 
 <div class="min-h-screen bg-[#0e1014] text-zinc-100 flex flex-col font-sans select-none touch-manipulation">
   <!-- Header -->
   <VenueHeader role="Wasit VR" tatami={tatamiNumber} {status}
-    match={[view.isTeamMatch && view.totalBouts > 0 ? `Partai ${view.activeBoutRound} dari ${view.totalBouts}` : view.matchNumber ? `Partai ${view.matchNumber}` : "", view.round, view.category].filter(Boolean).join(" · ")}
+    match={[view.isTeamMatch && view.totalBouts > 0 ? t("Partai {no} dari {n}", { no: view.activeBoutRound, n: view.totalBouts }) : view.matchNumber ? t("Partai {no}", { no: view.matchNumber }) : "", view.round, view.category].filter(Boolean).join(" · ")}
     onRefresh={() => link?.refresh()} fullscreen>
     <span class="hidden sm:inline px-3 py-1.5 rounded-lg bg-black/40 border border-white/10 text-base font-black tabular-nums">{formatClock(view.timerMs)}</span>
   </VenueHeader>
@@ -166,12 +167,12 @@
   <main class="flex-1 p-3 sm:p-4 flex flex-col gap-3">
     {#if view.hasData && !view.vrEnabled}
       <div class="rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-300 text-sm font-semibold px-4 py-2 text-center">
-        {view.isKata ? "Partai kata tidak memakai VR" : "Nomor tanding ini tidak memakai VR"}
+        {view.isKata ? t("Partai kata tidak memakai VR") : t("Nomor tanding ini tidak memakai VR")}
       </div>
     {/if}
     {#if bothOpen}
       <div class="rounded-xl border border-amber-400 bg-amber-500/15 text-amber-200 text-sm font-bold px-4 py-2 text-center animate-pulse">
-        AO dan AKA sama-sama mengajukan VR. Putuskan keduanya.
+        {t("AO dan AKA sama-sama meminta VR. Putuskan keduanya.")}
       </div>
     {/if}
 
@@ -186,15 +187,15 @@
             <span class="font-black tracking-wide">{label}</span>
             {#if view.hasData && view.vrEnabled}
               <span class="px-2.5 py-1 rounded-full text-[13px] leading-4 font-black {corner.cardUsed ? 'bg-black/40 text-rose-200' : 'bg-white text-black'}">
-                {corner.cardUsed ? "Kartu hangus" : "Kartu tersedia"}
+                {corner.cardUsed ? t("Kartu hangus") : t("Kartu tersedia")}
               </span>
             {:else if !view.hasData}
               <span class="px-2.5 py-1 rounded-full text-[13px] leading-4 font-black bg-black/30 text-white/80">
-                Menunggu
+                {t("Menunggu")}
               </span>
             {:else}
               <span class="px-2.5 py-1 rounded-full text-[13px] leading-4 font-black bg-black/30 text-white/80">
-                Tanpa VR
+                {t("Tanpa VR")}
               </span>
             {/if}
           </div>
@@ -204,7 +205,7 @@
                 <div class="text-2xl font-black uppercase leading-tight truncate">{corner.name}</div>
                 <div class="text-sm text-zinc-400 truncate">{corner.club || "-"}</div>
               {:else}
-                <div class="text-lg font-bold text-zinc-400 truncate">Menunggu partai dibuka</div>
+                <div class="text-lg font-bold text-zinc-400 truncate">{t("Menunggu partai dibuka")}</div>
               {/if}
             </div>
             <div class="text-4xl font-black font-mono shrink-0 {view.hasData ? 'text-white' : 'text-zinc-600'}">{view.hasData ? corner.score : "–"}</div>
@@ -216,22 +217,22 @@
               <div class="flex-1 rounded-xl border border-dashed border-white/15 flex flex-col items-center justify-center gap-2 text-zinc-300 text-center px-4">
                 <svg class="w-10 h-10" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" d="M15 10l4.55-2.28A1 1 0 0121 8.62v6.76a1 1 0 01-1.45.9L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
                 {#if corner.cardUsed}
-                  <div class="text-base font-semibold text-rose-300">Kartu VR {side === "aka" ? "AKA" : "AO"} sudah hangus</div>
+                  <div class="text-base font-semibold text-rose-300">{t("Kartu VR {corner} sudah hangus", { corner: side === "aka" ? "AKA" : "AO" })}</div>
                 {:else}
-                  <div class="text-base font-semibold">Belum ada pengajuan dari pelatih {side === "aka" ? "AKA" : "AO"}</div>
+                  <div class="text-base font-semibold">{t("Belum ada permintaan dari pelatih {corner}", { corner: side === "aka" ? "AKA" : "AO" })}</div>
                 {/if}
               </div>
             {:else if req.status === "in_progress"}
               <!-- Open request -->
               <div class="rounded-xl bg-amber-400 text-black px-4 py-3 flex items-center justify-between gap-3">
                 <div>
-                  <div class="text-[13px] leading-4 font-bold">Pengajuan pelatih</div>
+                  <div class="text-[13px] leading-4 font-bold">{t("Permintaan pelatih")}</div>
                   <div class="text-2xl font-black leading-tight">
-                    {req.points ? `${POINT_NAME[req.points]} (${req.points} poin)` : "Video Review"}
+                    {req.points ? t("{name} ({n} poin)", { name: POINT_NAME[req.points], n: req.points }) : t("Video review")}
                   </div>
                 </div>
                 <div class="text-right">
-                  <div class="text-[13px] leading-4 font-bold">Sudah</div>
+                  <div class="text-[13px] leading-4 font-bold">{t("Sudah")}</div>
                   <div class="text-xl font-black font-mono">{elapsed(side)}</div>
                 </div>
               </div>
@@ -257,7 +258,7 @@
                 disabled={!!send}
                 class="flex-1 min-h-[4.25rem] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-black text-xl transition active:scale-[0.98]"
               >
-                Terima, +{acceptPoints[side]} {POINT_NAME[acceptPoints[side]]}
+                {t("Terima, +{points} {name}", { points: acceptPoints[side], name: POINT_NAME[acceptPoints[side]] })}
               </button>
               <div class="grid grid-cols-2 gap-2">
                 <button
@@ -266,7 +267,7 @@
                   disabled={!!send}
                   class="min-h-[3.75rem] rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-black text-base transition active:scale-[0.98]"
                 >
-                  Tolak
+                  {t("Tolak")}
                 </button>
                 <button
                   type="button"
@@ -274,7 +275,7 @@
                   disabled={!!send}
                   class="min-h-[3.75rem] rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-black font-black text-base transition active:scale-[0.98]"
                 >
-                  Minai (tidak terlihat)
+                  {t("Minai (tidak terlihat)")}
                 </button>
               </div>
               {#if sendError[side]}
@@ -283,14 +284,14 @@
                 </div>
               {:else if send}
                 <div class="flex items-center justify-center gap-2 text-sm font-bold {now - send.at > 4000 ? 'text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-1.5' : 'text-zinc-400'}">
-                  <span>{now - send.at > 4000 ? "Panel skor belum menerima" : "Mengirim keputusan…"}</span>
+                  <span>{now - send.at > 4000 ? t("Panel skor belum menerima") : t("Mengirim keputusan…")}</span>
                   {#if now - send.at > 4000}
                     <button
                       type="button"
                       onclick={() => clearStuckSending(side)}
                       class="h-11 px-4 rounded-lg bg-white text-black font-black text-sm shrink-0 active:scale-95 transition"
                     >
-                      Kirim ulang
+                      {t("Kirim ulang")}
                     </button>
                   {/if}
                 </div>
@@ -299,12 +300,12 @@
               <!-- Decision locked in (shown for a few seconds) -->
               <div class="flex-1 rounded-xl border-2 flex flex-col items-center justify-center gap-1 text-center px-4
                 {req.status === 'accepted' ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200' : req.status === 'rejected' ? 'border-rose-500 bg-rose-500/15 text-rose-200' : 'border-amber-500 bg-amber-500/15 text-amber-200'}">
-                <div class="text-sm font-bold">Keputusan {side === "aka" ? "AKA" : "AO"}</div>
+                <div class="text-sm font-bold">{t("Keputusan {corner}", { corner: side === "aka" ? "AKA" : "AO" })}</div>
                 <div class="text-3xl font-black">
-                  {req.status === "accepted" ? `Diterima${req.points ? `, +${req.points}` : ""}` : req.status === "rejected" ? "Ditolak" : "Minai"}
+                  {req.status === "accepted" ? t("Diterima{points}", { points: req.points ? `, +${req.points}` : "" }) : req.status === "rejected" ? t("Ditolak") : t("Minai")}
                 </div>
                 <div class="text-sm font-semibold">
-                  {req.status === "rejected" ? "Kartu VR hangus" : "Kartu VR masih bisa dipakai"}
+                  {req.status === "rejected" ? t("Kartu VR hangus") : t("Kartu VR masih bisa dipakai")}
                 </div>
               </div>
             {/if}
@@ -315,9 +316,9 @@
 
     <!-- Review log for this match -->
     <section class="rounded-2xl border border-white/10 bg-[#14161c] overflow-hidden">
-      <div class="px-4 py-2.5 text-sm font-bold text-zinc-300 border-b border-white/10">Riwayat VR partai ini</div>
+      <div class="px-4 py-2.5 text-sm font-bold text-zinc-300 border-b border-white/10">{t("Riwayat VR partai ini")}</div>
       {#if log.length === 0}
-        <div class="px-4 py-3 text-sm text-zinc-400 text-center">Belum ada</div>
+        <div class="px-4 py-3 text-sm text-zinc-400 text-center">{t("Belum ada")}</div>
       {:else}
         <table class="w-full text-sm">
           <tbody>
@@ -327,7 +328,7 @@
                 <td class="px-2 py-2 font-black {row.side === 'aka' ? 'text-red-400' : 'text-blue-400'}">{row.side === "aka" ? "AKA" : "AO"}</td>
                 <td class="px-2 py-2 text-zinc-300">{row.asked ? `${POINT_NAME[row.asked]} (${row.asked})` : "-"}</td>
                 <td class="px-4 py-2 text-right font-black {row.decision === 'accepted' ? 'text-emerald-400' : row.decision === 'rejected' ? 'text-rose-400' : 'text-amber-300'}">
-                  {row.decision === "accepted" ? `Diterima${row.points ? `, +${row.points}` : ""}` : row.decision === "rejected" ? "Ditolak" : "Minai"}
+                  {row.decision === "accepted" ? t("Diterima{points}", { points: row.points ? `, +${row.points}` : "" }) : row.decision === "rejected" ? t("Ditolak") : t("Minai")}
                 </td>
               </tr>
             {/each}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   // Chief Referee: bouts whose operator wants to start, from every tatami, with the officials
   // the Tatami Manager submitted. Terima → the control panel opens; Tolak (+ reason) → the
   // bout is a draft again and the Tatami Manager is told; Revisi → the chief referee changes
@@ -44,7 +45,7 @@
   let actionError = $state("");
 
   // Reject dialog
-  const QUICK_REASONS = ["Bentrok perguruan / daerah", "Juri kurang", "Salah orang", "Wasit tidak hadir", "Susunan tidak sesuai"];
+  const QUICK_REASONS = $derived([t("Bentrok perguruan atau daerah"), t("Juri kurang"), t("Salah orang"), t("Wasit tidak hadir"), t("Susunannya tidak sesuai")]);
   let rejectFor = $state<number | null>(null);
   let rejectChips = $state<string[]>([]);
   let rejectText = $state("");
@@ -71,7 +72,7 @@
       if (!eventId) eventId = openEvent(list)?.id ?? eventId;
       eventName = list.find((e) => e.id === eventId)?.nama_event ?? "";
     } catch {
-      loadError = "Belum tersambung ke laptop utama. Mencoba lagi…";
+      loadError = t("Belum tersambung ke laptop utama. Mencoba lagi…");
     }
   }
 
@@ -118,7 +119,7 @@
       httpOk = true;
     } catch (e: any) {
       httpOk = false;
-      loadError = typeof e === "string" ? e : e?.message || "Permintaan tidak bisa dibuka";
+      loadError = typeof e === "string" ? e : e?.message || t("Permintaan belum bisa dibuka");
     } finally {
       isLoadingQueue = false;
       isInitialLoading = false;
@@ -135,7 +136,7 @@
       panels = rest;
       await load();
     } catch (e: any) {
-      actionError = typeof e === "string" ? e : e?.message || "Keputusan belum tersimpan. Coba lagi.";
+      actionError = typeof e === "string" ? e : e?.message || t("Keputusan belum tersimpan. Coba lagi.");
       await load();
     } finally {
       busyId = null;
@@ -204,7 +205,7 @@
         const { [id]: _stale, ...rest } = panels;
         panels = rest;
       } else {
-        actionError = typeof e === "string" ? e : e?.message || "Perubahan belum tersimpan. Coba lagi.";
+        actionError = typeof e === "string" ? e : e?.message || t("Perubahan belum tersimpan. Coba lagi.");
       }
       await load();
     } finally {
@@ -264,7 +265,7 @@
 
   function roundLabel(p: BoutPanel): string {
     const r = Number(p.round) || 1;
-    return r === 4 ? "Final" : r === 3 ? "Semifinal" : `Babak ${r}`;
+    return r === 4 ? t("Final") : r === 3 ? t("Semifinal") : t("Babak {r}", { r });
   }
 
   function timeOf(s: string | null): string {
@@ -300,7 +301,7 @@
 </script>
 
 <svelte:head>
-  <title>Chief referee</title>
+  <title>{t("Chief referee")}</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 </svelte:head>
 
@@ -318,8 +319,8 @@
     <button
       type="button"
       onclick={unlockAudio}
-      aria-label={audioUnlocked ? "Coba bunyinya" : "Nyalakan bunyi"}
-      title={audioUnlocked ? "Coba bunyinya" : "Nyalakan bunyi saat ada permintaan"}
+      aria-label={audioUnlocked ? t("Coba bunyinya") : t("Nyalakan bunyi")}
+      title={audioUnlocked ? t("Coba bunyinya") : t("Nyalakan bunyi saat ada permintaan")}
       class="h-11 min-w-11 px-3 shrink-0 rounded-xl border text-sm font-bold flex items-center justify-center gap-2 active:scale-95 transition cursor-pointer {audioUnlocked
         ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-300'
         : 'bg-amber-500/15 border-amber-500/40 text-amber-200'}"
@@ -327,7 +328,7 @@
       <svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z{audioUnlocked ? 'M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728' : 'M17 9l4 6m0-6l-4 6'}" />
       </svg>
-      <span class="hidden sm:inline">{audioUnlocked ? "Bunyi menyala" : "Nyalakan bunyi"}</span>
+      <span class="hidden sm:inline">{audioUnlocked ? t("Bunyi menyala") : t("Nyalakan bunyi")}</span>
     </button>
   </VenueHeader>
 
@@ -342,11 +343,11 @@
     {#if isInitialLoading && !queue}
       <div class="rounded-2xl border border-white/[0.08] bg-[#13151b] py-14 flex flex-col items-center justify-center gap-3 text-center">
         <span class="w-6 h-6 rounded-full border-2 border-violet-400/30 border-t-violet-400 animate-spin"></span>
-        <div class="text-[13px] leading-4 text-zinc-400">Membuka permintaan…</div>
+        <div class="text-[13px] leading-4 text-zinc-400">{t("Membuka permintaan…")}</div>
       </div>
     {:else if queue && queue.pending.length === 0}
       <div class="rounded-2xl border border-white/[0.08] bg-[#13151b] py-14 text-center">
-        <div class="text-lg font-black text-white">Tidak ada permintaan</div>
+        <div class="text-lg font-black text-white">{t("Tidak ada permintaan")}</div>
       </div>
     {/if}
 
@@ -355,15 +356,15 @@
       <section class="rounded-2xl border-2 border-violet-400/40 bg-[#14161d] shadow-xl">
         <div class="px-3 py-2.5 border-b border-white/[0.08] flex items-center justify-between flex-wrap gap-2">
           <div class="flex items-center gap-2 flex-wrap min-w-0">
-            <span class="px-2.5 py-1 rounded-lg bg-white text-black font-black text-sm">Tatami {item.tatami_number ?? "-"}</span>
+            <span class="px-2.5 py-1 rounded-lg bg-white text-black font-black text-sm">{t("Tatami {number}", { number: item.tatami_number ?? "-" })}</span>
             <span class="text-sm font-black text-white uppercase">{item.category ?? ""}</span>
-            {#if p}<span class="text-[13px] leading-4 text-zinc-400">Partai {p.urutan ?? "-"} · {roundLabel(p)}</span>{/if}
+            {#if p}<span class="text-[13px] leading-4 text-zinc-400">{t("Partai {no} · {name}", { no: p.urutan ?? "-", name: roundLabel(p) })}</span>{/if}
           </div>
-          <span class="text-[13px] leading-4 text-violet-200">Sejak {timeOf(item.status_at)}</span>
+          <span class="text-[13px] leading-4 text-violet-200">{t("Sejak {time}", { time: timeOf(item.status_at) })}</span>
         </div>
 
         {#if !p}
-          <div class="p-4 text-[13px] leading-4 text-zinc-400">Membuka wasit dan juri…</div>
+          <div class="p-4 text-[13px] leading-4 text-zinc-400">{t("Membuka wasit dan juri…")}</div>
         {:else}
           {@const judges = boutJudgeCount(p, null)}
           {@const seats = boutSeats(p.category, judges)}
@@ -393,7 +394,7 @@
                       onRelease={() => setReviseSeat(seat.key, null)}
                     />
                     {#if reviseChanged.includes(seat.key)}
-                      <span class="absolute -top-2 left-2 px-1.5 py-0.5 rounded bg-violet-500 text-white text-[13px] leading-4 font-black">Diubah</span>
+                      <span class="absolute -top-2 left-2 px-1.5 py-0.5 rounded bg-violet-500 text-white text-[13px] leading-4 font-black">{t("Diubah")}</span>
                     {/if}
                   </div>
                 {:else}
@@ -405,16 +406,16 @@
               <input
                 type="text"
                 bind:value={reviseNote}
-                placeholder="Catatan untuk tatami manager (boleh kosong)"
+                placeholder={t("Catatan untuk tatami manager (boleh kosong)")}
                 class="w-full bg-[#111215] text-sm text-white px-3 py-2 rounded-xl border border-violet-400/40 focus:border-white outline-none"
               />
             {/if}
 
             <div class="flex items-center justify-between flex-wrap gap-2">
               <div class="flex items-center gap-2 text-[13px] leading-4 font-bold">
-                <span class="text-zinc-400">{judges} juri</span>
-                {#if conflicts}<span class="px-2 py-0.5 rounded bg-yellow-500/15 text-yellow-200 border border-yellow-400/50"><svg class="w-4 h-4 shrink-0 inline-block align-[-3px]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z" /></svg> {conflicts} bentrok</span>{/if}
-                {#if empty}<span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-500/40">{empty} kursi kosong</span>{/if}
+                <span class="text-zinc-400">{t("{n} juri", { n: judges })}</span>
+                {#if conflicts}<span class="px-2 py-0.5 rounded bg-yellow-500/15 text-yellow-200 border border-yellow-400/50"><svg class="w-4 h-4 shrink-0 inline-block align-[-3px]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z" /></svg> {t("{n} bentrok", { n: conflicts })}</span>{/if}
+                {#if empty}<span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-500/40">{t("{n} kursi kosong", { n: empty })}</span>{/if}
               </div>
               {#if revising}
                 <div class="flex items-center gap-2">
@@ -427,16 +428,16 @@
                     }}
                     class="h-12 px-5 rounded-xl bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-sm disabled:opacity-40"
                   >
-                    Batal
+                    {t("Batal")}
                   </button>
                   <button
                     type="button"
                     disabled={busyId === item.match_id || reviseChanged.length === 0 || seats.every((s) => !reviseSeats[s.key])}
                     onclick={saveRevision}
                     class="h-12 px-6 rounded-xl bg-violet-500 hover:bg-violet-400 text-white font-black text-sm shadow-lg transition disabled:opacity-40"
-                    title={reviseChanged.length === 0 ? "Belum ada yang diubah" : ""}
+                    title={reviseChanged.length === 0 ? t("Belum ada yang diubah") : ""}
                   >
-                    {busyId === item.match_id ? "Menyimpan…" : `Simpan dan terima${reviseChanged.length ? ` (${reviseChanged.length})` : ""}`}
+                    {busyId === item.match_id ? t("Menyimpan…") : t("Simpan dan terima{n}", { n: reviseChanged.length ? ` (${reviseChanged.length})` : "" })}
                   </button>
                 </div>
               {:else}
@@ -447,7 +448,7 @@
                   onclick={() => startRevise(item.match_id)}
                   class="h-12 px-5 rounded-xl border-2 border-violet-400/60 bg-violet-500/10 text-violet-100 font-black text-sm hover:bg-violet-500 hover:text-white transition disabled:opacity-40"
                 >
-                  Ubah
+                  {t("Ubah")}
                 </button>
                 <button
                   type="button"
@@ -455,7 +456,7 @@
                   onclick={() => openReject(item.match_id)}
                   class="h-12 px-6 rounded-xl border-2 border-red-500/60 bg-red-500/10 text-red-200 font-black text-sm hover:bg-red-600 hover:text-white transition disabled:opacity-40"
                 >
-                  Tolak
+                  {t("Tolak")}
                 </button>
                 <button
                   type="button"
@@ -463,7 +464,7 @@
                   onclick={() => decide(item.match_id, true)}
                   class="h-12 px-8 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-sm shadow-lg transition disabled:opacity-40"
                 >
-                  {busyId === item.match_id ? "Menyimpan…" : "Terima"}
+                  {busyId === item.match_id ? t("Menyimpan…") : t("Terima")}
                 </button>
               </div>
               {/if}
@@ -475,17 +476,17 @@
 
     {#if queue?.recent.length}
       <section class="rounded-2xl border border-white/[0.08] bg-[#13151b]">
-        <div class="px-3 py-2 border-b border-white/[0.08] text-[13px] leading-4 font-bold text-zinc-400">Riwayat keputusan</div>
+        <div class="px-3 py-2 border-b border-white/[0.08] text-[13px] leading-4 font-bold text-zinc-400">{t("Riwayat keputusan")}</div>
         <div class="divide-y divide-white/[0.05]">
           {#each queue.recent as r (r.id)}
             <div class="px-3 py-2.5 flex items-center flex-wrap sm:flex-nowrap gap-x-3 gap-y-1 text-[13px] leading-4">
               <span class="text-zinc-400 shrink-0">{timeOf(r.at)}</span>
               <span class="px-1.5 py-0.5 rounded text-[13px] leading-4 font-black border shrink-0 {r.action === 'approve' ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40' : r.action === 'revise' ? 'bg-violet-500/20 text-violet-200 border-violet-400/50' : 'bg-red-500/15 text-red-300 border-red-500/40'}">
-                {r.action === "approve" ? "Diterima" : r.action === "revise" ? "Diubah" : "Ditolak"}
+                {r.action === "approve" ? t("Diterima") : r.action === "revise" ? t("Diubah") : t("Ditolak")}
               </span>
-              <span class="text-zinc-300 shrink-0">Tatami {r.tatami_number ?? "-"}</span>
+              <span class="text-zinc-300 shrink-0">{t("Tatami {number}", { number: r.tatami_number ?? "-" })}</span>
               <span class="min-w-0 w-full sm:w-auto sm:flex-1 truncate text-zinc-200">
-                {r.category ?? ""} · Partai {r.urutan ?? "-"} · AO {r.ao_nama ?? "-"} vs AKA {r.aka_nama ?? "-"}
+                {t("{time} · Partai {no} · AO {ao} vs AKA {aka}", { time: r.category ?? "", no: r.urutan ?? "-", ao: r.ao_nama ?? "-", aka: r.aka_nama ?? "-" })}
               </span>
               {#if r.note}<span class="text-zinc-400 truncate max-w-[40%]">{r.note}</span>{/if}
             </div>
@@ -498,7 +499,7 @@
   {#if pickSeat && reviseFor && panels[reviseFor]}
     {@const p = panels[reviseFor]}
     <RefereePicker
-      title={`Partai ${p.urutan ?? ""} · ${pickSeat.label}`}
+      title={t("Partai {no} · {label}", { no: p.urutan ?? "", label: pickSeat.label })}
       {wasits}
       tatamiId={p.tatami_id}
       panel={p}
@@ -522,9 +523,9 @@
   {#if rejectFor}
     <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs" role="presentation" onclick={() => (rejectFor = null)}>
       <!-- svelte-ignore a11y_click_events_have_key_events -->
-      <div class="w-full max-w-md bg-[#181a20] border border-white/10 rounded-2xl shadow-2xl" role="dialog" aria-modal="true" aria-label="Alasan menolak" tabindex="-1" onclick={(e) => e.stopPropagation()}>
+      <div class="w-full max-w-md bg-[#181a20] border border-white/10 rounded-2xl shadow-2xl" role="dialog" aria-modal="true" aria-label={t("Alasan menolak")} tabindex="-1" onclick={(e) => e.stopPropagation()}>
         <div class="px-5 py-4 bg-[#111215] border-b border-white/[0.08] rounded-t-2xl">
-          <h3 class="text-lg font-black text-white">Kenapa ditolak?</h3>
+          <h3 class="text-lg font-black text-white">{t("Kenapa ditolak?")}</h3>
         </div>
         <div class="p-5 flex flex-col gap-3">
           <div class="flex flex-wrap gap-2">
@@ -542,19 +543,19 @@
           <textarea
             bind:value={rejectText}
             rows="3"
-            placeholder="Atau tulis alasannya"
+            placeholder={t("Atau tulis alasannya")}
             class="w-full bg-[#111215] text-sm text-white px-3 py-2 rounded-xl border border-white/[0.1] focus:border-white outline-none resize-none select-text"
           ></textarea>
         </div>
         <div class="px-5 py-3.5 bg-[#111215] border-t border-white/[0.08] rounded-b-2xl flex justify-end gap-2">
-          <button type="button" onclick={() => (rejectFor = null)} class="h-11 px-4 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-[13px] leading-4 rounded-xl">Batal</button>
+          <button type="button" onclick={() => (rejectFor = null)} class="h-11 px-4 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-[13px] leading-4 rounded-xl">{t("Batal")}</button>
           <button
             type="button"
             disabled={!canConfirmReject}
             onclick={confirmReject}
             class="h-11 px-5 bg-red-600 hover:bg-red-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-[13px] leading-4 rounded-xl shadow-md"
           >
-            Tolak
+            {t("Tolak")}
           </button>
         </div>
       </div>

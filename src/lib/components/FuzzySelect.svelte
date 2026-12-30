@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { tick } from "svelte";
 
   export interface SelectOption {
@@ -23,9 +24,9 @@
   let {
     items = [],
     value = $bindable(),
-    placeholder = "Pilih...",
+    placeholder,
     allowClear = false,
-    clearLabel = "Semua",
+    clearLabel,
     clearValue = "all",
     disabled = false,
     id,
@@ -253,9 +254,9 @@
           </span>
         {/if}
       {:else if allowClear && isSelected(clearValue)}
-        <span class="truncate text-zinc-300">{clearLabel}</span>
+        <span class="truncate text-zinc-300">{clearLabel ?? t("Semua")}</span>
       {:else}
-        <span class="text-zinc-400 truncate">{placeholder}</span>
+        <span class="text-zinc-400 truncate">{placeholder ?? t("Pilih…")}</span>
       {/if}
     </div>
 
@@ -267,7 +268,7 @@
           onclick={handleClear}
           onkeydown={(e) => { if (e.key === 'Enter') handleClear(e as any); }}
           class="p-1 hover:text-white rounded hover:bg-white/[0.1] transition"
-          aria-label="Batalkan pilihan" title="Batalkan pilihan"
+          aria-label={t("Batalkan pilihan")} title={t("Batalkan pilihan")}
         >
           <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M6 18L18 6M6 6l12 12" />
@@ -293,8 +294,8 @@
             bind:this={searchInputEl}
             type="text"
             bind:value={searchQuery}
-            placeholder="Cari"
-            aria-label="Cari pilihan"
+            placeholder={t("Cari")}
+            aria-label={t("Cari")}
             class="w-full h-9 bg-[#181a20] text-sm text-white pl-8 pr-8 rounded-lg border border-white/[0.12] focus:border-white outline-none"
             oninput={() => { highlightedIndex = 0; }}
           />
@@ -306,7 +307,7 @@
               type="button"
               onclick={() => { searchQuery = ""; highlightedIndex = 0; }}
               class="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 flex items-center justify-center text-zinc-400 hover:text-white"
-              aria-label="Hapus pencarian"
+              aria-label={t("Hapus pencarian")}
             >
               <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
             </button>
@@ -330,7 +331,7 @@
             onkeydown={(e) => { if (e.key === 'Enter') selectItem(clearValue); }}
             class="px-3 py-2 rounded-lg cursor-pointer flex items-center justify-between text-zinc-300 hover:text-white hover:bg-white/[0.06] transition {isSelected(clearValue) ? 'bg-white/[0.08] font-bold text-white' : ''}"
           >
-            <span>{clearLabel}</span>
+            <span>{clearLabel ?? t("Semua")}</span>
             {#if isSelected(clearValue)}
               <svg class="w-3.5 h-3.5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7" />
@@ -341,7 +342,7 @@
 
         {#if filteredItems.length === 0}
           <li class="px-3 py-4 text-center text-zinc-400">
-            Pilihan tidak ditemukan
+            {t("Tidak ditemukan")}
           </li>
         {:else}
           {#each filteredItems as opt, idx (opt.value)}

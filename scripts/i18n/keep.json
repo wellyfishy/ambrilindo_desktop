@@ -137,6 +137,15 @@
     "HANTEI",
     "seri"
   ],
+  "src/lib/components/TatamiManagerView.svelte": [
+    "partai {detail_bagan_id} #{detail_bagan_id2}",
+    "tatami {tNumStr}"
+  ],
+  "src/lib/components/TatamiPicker.svelte": [
+    "events http",
+    "tatamis http",
+    "width=device-width, initial-scale=1.0"
+  ],
   "src/lib/components/TimetableEditorView.svelte": [
     "Day {idx}",
     "ALL",
@@ -169,6 +178,11 @@
     "Kiken",
     "Shikkaku"
   ],
+  "src/lib/components/VenueWebPortal.svelte": [
+    "juri",
+    "Ambrilindo",
+    "width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+  ],
   "src/lib/judgeSticks.ts": [
     "YUKO",
     "WAZA-ARI",
@@ -192,6 +206,12 @@
     "Ambrilindo Kumite",
     "Ambrilindo Drawing",
     "Kata / Kumite"
+  ],
+  "src/lib/refereeSeats.ts": [
+    "AKA",
+    "Canvas tidak tersedia",
+    "Browser tidak bisa membuat WebP",
+    "logo"
   ],
   "src/lib/roster_adapter.ts": [
     "FESTIVAL",
@@ -267,9 +287,46 @@
     "Port 8000",
     "Festival"
   ],
+  "src/routes/admin-control/[tatami]/+page.svelte": [
+    "AKA",
+    "width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no",
+    "AO"
+  ],
+  "src/routes/chief-referee/+page.svelte": [
+    "width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+  ],
+  "src/routes/coach-supervisor/[tatami]/+page.svelte": [
+    "width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no",
+    "AKA",
+    "AKA {score} – {score2} AO · {timerMs}"
+  ],
   "src/routes/control-panel/+page.svelte": [
     "AMBRILINDO KARATE CHAMPIONSHIP",
     "None",
     "FESTIVAL"
+  ],
+  "src/routes/jury/[tatami]/+page.svelte": [
+    "POST",
+    "width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no",
+    "AKA"
+  ],
+  "src/routes/lo-kata/[tatami]/+page.svelte": [
+    "POST",
+    "width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no",
+    "AKA"
+  ],
+  "src/routes/marshalling/+page.svelte": [
+    "width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no",
+    "AKA",
+    "AO"
+  ],
+  "src/routes/tatami-manager/[tatami]/+page.svelte": [
+    "KATA",
+    "KUMITE",
+    "width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+  ],
+  "src/routes/wasit-vr/[tatami]/+page.svelte": [
+    "width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no",
+    "AKA"
   ]
 }

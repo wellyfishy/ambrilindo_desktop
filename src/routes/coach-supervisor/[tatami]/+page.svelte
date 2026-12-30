@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   // Coach supervisor tablet (as in Ambrilindo Local): one tap on 1 / 2 / 3 asks
   // for a Video Review of that value for a corner. The VR referee decides on the
   // VR tablet; everything shown here comes from the control panel's live state,
@@ -58,7 +59,7 @@
     const ok = await sendVrRequest(tatamiNumber, side, points, view.matchId);
     if (!ok) {
       pending = { ...pending, [side]: null };
-      sendError = { ...sendError, [side]: "Pengajuan belum terkirim. Coba lagi." };
+      sendError = { ...sendError, [side]: t("Permintaan belum terkirim. Coba lagi.") };
     }
   }
 
@@ -74,7 +75,7 @@
     }
     const ok = await sendVrDecision(tatamiNumber, side, "cancelled", undefined, view.matchId);
     if (!ok) {
-      sendError = { ...sendError, [side]: "Belum bisa dibatalkan. Coba lagi." };
+      sendError = { ...sendError, [side]: t("Permintaan belum bisa dibatalkan. Coba lagi.") };
     }
   }
 
@@ -126,27 +127,27 @@
   }
 
 
-  const SIDES: { side: VrSide; label: string }[] = [
-    { side: "aka", label: "AKA (MERAH)" },
-    { side: "ao", label: "AO (BIRU)" },
-  ];
+  const SIDES: { side: VrSide; label: string }[] = $derived([
+    { side: "aka", label: t("AKA (MERAH)") },
+    { side: "ao", label: t("AO (BIRU)") },
+  ]);
 </script>
 
 <svelte:head>
-  <title>Coach supervisor • Tatami {tatamiNumber}</title>
+  <title>{t("Coach supervisor • Tatami {number}", { number: tatamiNumber })}</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 </svelte:head>
 
 <div class="min-h-screen bg-[#0e1014] text-zinc-100 flex flex-col font-sans select-none touch-manipulation">
   <!-- Header -->
   <VenueHeader role="Coach supervisor" tatami={tatamiNumber} {status}
-    match={[view.isTeamMatch && view.totalBouts > 0 ? `Partai ${view.activeBoutRound} dari ${view.totalBouts}` : view.matchNumber ? `Partai ${view.matchNumber}` : "", view.round, view.category].filter(Boolean).join(" · ")}
+    match={[view.isTeamMatch && view.totalBouts > 0 ? t("Partai {no} dari {n}", { no: view.activeBoutRound, n: view.totalBouts }) : view.matchNumber ? t("Partai {no}", { no: view.matchNumber }) : "", view.round, view.category].filter(Boolean).join(" · ")}
     onRefresh={() => link?.refresh()} fullscreen />
 
   <!-- Which corners this tablet shows -->
   <div class="px-3 sm:px-4 pt-3 flex justify-center">
-    <div class="w-full sm:max-w-md grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#14161c] border border-white/10" role="group" aria-label="Sudut yang ditampilkan">
-      {#each [["both", "Keduanya"], ["aka", "AKA"], ["ao", "AO"]] as [f, label] (f)}
+    <div class="w-full sm:max-w-md grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#14161c] border border-white/10" role="group" aria-label={t("Sudut yang ditampilkan")}>
+      {#each [["both", t("Keduanya")], ["aka", "AKA"], ["ao", "AO"]] as [f, label] (f)}
         <button type="button" aria-pressed={focus === f} onclick={() => setFocus(f as Focus)} class="h-11 rounded-lg text-sm font-bold transition {focus === f ? 'bg-white text-black' : 'text-zinc-300 hover:text-white'}">{label}</button>
       {/each}
     </div>
@@ -155,7 +156,7 @@
   <main class="flex-1 p-3 sm:p-4 flex flex-col gap-3">
     {#if view.hasData && !view.vrEnabled}
       <div class="rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-300 text-sm font-semibold px-4 py-2 text-center">
-        {view.isKata ? "Partai kata tidak memakai VR" : "Nomor tanding ini tidak memakai VR"}
+        {view.isKata ? t("Partai kata tidak memakai VR") : t("Nomor tanding ini tidak memakai VR")}
       </div>
     {/if}
 
@@ -175,7 +176,7 @@
                   : st === 'used' || st === 'rejected' ? 'bg-black/40 text-rose-200'
                   : st === 'nodata' ? 'bg-black/30 text-white/80'
                   : 'bg-white text-black'}">
-                  {st === "reviewing" || st === "sending" ? "Sedang ditinjau" : st === "used" || st === "rejected" ? "Kartu hangus" : st === "nodata" ? "Menunggu" : "Kartu tersedia"}
+                  {st === "reviewing" || st === "sending" ? t("Sedang ditinjau") : st === "used" || st === "rejected" ? t("Kartu hangus") : st === "nodata" ? t("Menunggu") : t("Kartu tersedia")}
                 </span>
               {/if}
             </div>
@@ -186,7 +187,7 @@
                 <div class="text-2xl font-black uppercase leading-tight truncate">{corner.name}</div>
                 <div class="text-sm text-zinc-400 truncate">{corner.club || "-"}</div>
               {:else}
-                <div class="text-lg font-bold text-zinc-400 truncate">Menunggu partai dibuka</div>
+                <div class="text-lg font-bold text-zinc-400 truncate">{t("Menunggu partai dibuka")}</div>
               {/if}
             </div>
 
@@ -219,27 +220,27 @@
                   {#if sendError[side]}
                     {sendError[side]}
                   {:else if st === "nodata"}
-                    Belum ada partai
+                    {t("Belum ada partai")}
                   {:else if st === "novr"}
-                    Tidak memakai VR
+                    {t("Tidak memakai VR")}
                   {:else if st === "sending"}
                     {#if pending[side] && now - pending[side]!.at > 4000}
-                      Panel skor belum menerima
+                      {t("Panel skor belum menerima")}
                     {:else}
-                      Mengirim pengajuan {asked ? POINT_NAME[asked] : ""}…
+                      {t("Mengirim permintaan {points}…", { points: asked ? POINT_NAME[asked] : "" })}
                     {/if}
                   {:else if st === "reviewing"}
-                    Sedang ditinjau wasit VR{asked ? `: ${asked} poin (${POINT_NAME[asked]})` : ""}
+                    {t("Sedang ditinjau wasit VR{points}", { points: asked ? t(": {n} poin ({name})", { n: asked, name: POINT_NAME[asked] }) : "" })}
                   {:else if st === "accepted"}
-                    Diterima{view.requests[side]?.points ? `, +${view.requests[side]?.points} poin` : ""}. Kartu masih bisa dipakai
+                    {t("Diterima{points}. Kartu masih bisa dipakai", { points: view.requests[side]?.points ? t(", +{n} poin", { n: view.requests[side]?.points }) : "" })}
                   {:else if st === "rejected"}
-                    Ditolak. Kartu hangus
+                    {t("Ditolak. Kartu hangus")}
                   {:else if st === "minai"}
-                    Minai, tidak terlihat. Kartu masih bisa dipakai
+                    {t("Minai, tidak terlihat. Kartu masih bisa dipakai")}
                   {:else if st === "used"}
-                    Kartu VR sudah hangus
+                    {t("Kartu VR sudah hangus")}
                   {:else}
-                    Siap diajukan
+                    {t("Siap meminta VR")}
                   {/if}
                 </div>
               </div>
@@ -251,7 +252,7 @@
                       onclick={() => retryPending(side)}
                       class="h-11 px-4 rounded-lg bg-white hover:bg-zinc-200 text-black text-sm font-black transition active:scale-95"
                     >
-                      Kirim ulang
+                      {t("Kirim ulang")}
                     </button>
                   {/if}
                   <button
@@ -259,7 +260,7 @@
                     onclick={() => cancel(side)}
                     class="h-11 px-4 rounded-lg bg-amber-500 hover:bg-amber-400 text-black text-sm font-black transition active:scale-95"
                   >
-                    Batalkan
+                    {t("Batalkan")}
                   </button>
                 </div>
               {/if}

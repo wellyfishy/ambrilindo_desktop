@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { onMount } from "svelte";
   import type { EventItem, TatamiItem } from "$lib/types";
   import { getVenuePin, setVenuePin, venueFetch } from "$lib/api_client";
@@ -31,31 +32,31 @@
   }
 
   // Per-tatami arena roles (8 roles -> clean 4x2 grid on desktop, 2x4 on portrait phone)
-  const perTatamiRoles: RoleOption[] = [
+  const perTatamiRoles: RoleOption[] = $derived([
     {
       id: "wasit_vr",
-      title: "Wasit VR",
+      title: t("Wasit VR"),
       iconAccent: "bg-amber-500/15 text-amber-300 border-amber-500/25",
       icon: "video",
       getUrl: (t, e) => `/wasit-vr/${t}${e ? `?event=${e}` : ""}`,
     },
     {
       id: "coach_sup",
-      title: "Coach supervisor",
+      title: t("Coach supervisor"),
       iconAccent: "bg-rose-500/15 text-rose-300 border-rose-500/25",
       icon: "card",
       getUrl: (t, e) => `/coach-supervisor/${t}${e ? `?event=${e}` : ""}`,
     },
     {
       id: "admin_control",
-      title: "Monitor stick juri",
+      title: t("Monitor stick juri"),
       iconAccent: "bg-purple-500/15 text-purple-300 border-purple-500/25",
       icon: "sliders",
       getUrl: (t, e) => `/admin-control/${t}${e ? `?event=${e}` : ""}`,
     },
     {
       id: "tatami_manager",
-      title: "Tatami manager",
+      title: t("Tatami manager"),
       iconAccent: "bg-zinc-500/15 text-zinc-200 border-white/15",
       icon: "shield",
       getUrl: (t, e) => `/tatami-manager/${t}${e ? `?event=${e}` : ""}`,
@@ -69,32 +70,32 @@
     },
     {
       id: "juri",
-      title: "Juri kata",
+      title: t("Juri kata"),
       iconAccent: "bg-emerald-500/15 text-emerald-300 border-emerald-500/25",
       icon: "flag",
       getUrl: (t, e) => `/jury/${t}${e ? `?event=${e}` : ""}`,
     },
     {
       id: "admtatami",
-      title: "Panel skor",
+      title: t("Panel skor"),
       iconAccent: "bg-blue-500/15 text-blue-300 border-blue-500/25",
       icon: "monitor",
       getUrl: (t, e) => `/control-panel?tatami=${t}${e ? `&event=${e}` : ""}`,
     },
     {
       id: "scoreboard",
-      title: "Scoreboard",
+      title: t("Scoreboard"),
       iconAccent: "bg-yellow-500/15 text-yellow-300 border-yellow-500/25",
       icon: "tv",
       getUrl: (t, e) => `/scoreboard?tatami=${t}${e ? `&event=${e}` : ""}`,
     },
-  ];
+  ]);
 
   // Venue-wide roles (2 roles -> clean 2-col row below)
-  const allTatamiRoles: RoleOption[] = [
+  const allTatamiRoles: RoleOption[] = $derived([
     {
       id: "chief_referee",
-      title: "Chief referee",
+      title: t("Chief referee"),
       iconAccent: "bg-violet-500/15 text-violet-300 border-violet-500/25",
       icon: "shield",
       allTatami: true,
@@ -102,13 +103,13 @@
     },
     {
       id: "marshalling",
-      title: "Panggilan atlet",
+      title: t("Panggilan atlet"),
       iconAccent: "bg-orange-500/15 text-orange-300 border-orange-500/25",
       icon: "megaphone",
       allTatami: true,
       getUrl: (_t, e) => `/marshalling${e ? `?event=${e}` : ""}`,
     },
-  ];
+  ]);
 
 
   /** A screen of one tatami needs a tatami; the ones for every tatami only need the event. */
@@ -132,11 +133,11 @@
         pinRequired = true;
         loadError = "";
         if (getVenuePin()) {
-          pinError = "PIN salah. Lihat lagi PIN di laptop utama.";
+          pinError = t("PIN salah. Lihat lagi PIN di laptop utama.");
         }
         return;
       }
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) throw new Error(t("HTTP {status}", { status: res.status }));
       const json = await res.json();
       const rawList: EventItem[] = json.data || [];
       const evList = [...rawList].sort((a, b) => b.id - a.id);
@@ -155,7 +156,7 @@
       }
     } catch {
       serverReachable = false;
-      loadError = "Belum tersambung ke laptop utama";
+      loadError = t("Belum tersambung ke laptop utama");
       if (!portalUnmounted) retryTimer = setTimeout(loadEvents, 4000);
     } finally {
       clearTimeout(timeout);
@@ -167,7 +168,7 @@
     e.preventDefault();
     const clean = pinInput.trim();
     if (!clean) {
-      pinError = "Isi dulu PIN-nya.";
+      pinError = t("Isi dulu PIN-nya.");
       return;
     }
     submittingPin = true;
@@ -292,13 +293,13 @@
       <h1 class="flex-1 min-w-0 text-xl font-black text-white">Ambrilindo</h1>
       <div class="flex items-center gap-2 text-sm font-bold {hostOnline ? 'text-emerald-300' : 'text-amber-300'}" role="status">
         <span class="w-2.5 h-2.5 rounded-full {hostOnline ? 'bg-emerald-400' : 'bg-amber-300 animate-pulse'}"></span>
-        {pinRequired ? "Perlu PIN" : hostOnline ? "Tersambung" : "Menyambung…"}
+        {pinRequired ? t("Perlu PIN") : hostOnline ? t("Tersambung") : t("Menyambung…")}
       </div>
     </header>
 
     {#if pinRequired}
       <form onsubmit={submitVenuePin} class="w-full max-w-md mx-auto my-auto bg-[#13151b] border border-white/10 rounded-2xl p-5 flex flex-col gap-4">
-        <label for="venue-pin-input" class="text-lg font-black text-white">Masukkan PIN dari laptop utama</label>
+        <label for="venue-pin-input" class="text-lg font-black text-white">{t("Masukkan PIN dari laptop utama")}</label>
         <input
           id="venue-pin-input"
           type="text"
@@ -311,14 +312,14 @@
         />
         <div id="venue-pin-error" role="alert" class="text-sm font-semibold text-rose-300 empty:hidden">{pinError}</div>
         <button type="submit" disabled={submittingPin} class="h-12 rounded-xl bg-white hover:bg-zinc-200 active:scale-[0.98] disabled:opacity-40 text-black font-black text-base transition cursor-pointer">
-          {submittingPin ? "Memeriksa…" : "Masuk"}
+          {submittingPin ? t("Memeriksa…") : t("Masuk")}
         </button>
       </form>
     {:else}
       <main class="flex flex-col gap-6">
         {#if events.length > 1}
           <section>
-            <label for="event-select" class="block text-base font-black text-white mb-2">Event</label>
+            <label for="event-select" class="block text-base font-black text-white mb-2">{t("Event")}</label>
             <select
               id="event-select"
               value={selectedEventId ?? ""}
@@ -326,7 +327,7 @@
               class="w-full h-12 bg-[#181a22] border border-white/15 focus:border-white text-white text-base font-semibold px-3 rounded-xl outline-none cursor-pointer"
             >
               {#each events as ev (ev.id)}
-                <option value={ev.id}>{ev.nama_event || `Event ${ev.id}`}</option>
+                <option value={ev.id}>{ev.nama_event || t("Event {id}", { id: ev.id })}</option>
               {/each}
             </select>
           </section>
@@ -334,21 +335,21 @@
           <div class="text-lg font-black text-white">{events[0].nama_event}</div>
         {:else}
           <div class="rounded-2xl bg-[#13151b] border border-white/10 p-6 text-center text-base font-bold text-zinc-200">
-            {loadError || (serverReachable ? "Belum ada event di laptop utama" : "Mencari laptop utama…")}
+            {loadError || (serverReachable ? t("Belum ada event di laptop utama") : t("Mencari laptop utama…"))}
           </div>
         {/if}
 
         <section>
-          <h2 class="text-base font-black text-white mb-2">Tatami berapa?</h2>
+          <h2 class="text-base font-black text-white mb-2">{t("Tatami berapa?")}</h2>
           {#if tatamis.length === 0}
-            <div class="h-14 flex items-center text-base font-semibold text-zinc-400">{serverReachable ? "Event ini belum punya tatami" : "Menunggu laptop utama"}</div>
+            <div class="h-14 flex items-center text-base font-semibold text-zinc-400">{serverReachable ? t("Event ini belum punya tatami") : t("Menunggu laptop utama")}</div>
           {:else}
             <div class="grid gap-2" style="grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));">
               {#each tatamis as tNum (tNum)}
                 <button
                   type="button"
                   aria-pressed={selectedTatami === tNum}
-                  aria-label="Tatami {tNum}"
+                  aria-label={t("Tatami {number}", { number: tNum })}
                   onclick={() => (selectedTatami = tNum)}
                   class="h-14 rounded-xl text-2xl font-black tabular-nums active:scale-95 transition cursor-pointer border-2 {selectedTatami === tNum
                     ? 'bg-white text-black border-white'
@@ -359,7 +360,7 @@
           {/if}
         </section>
 
-        {#each [["Buka layar apa?", perTatamiRoles], ["Untuk semua tatami", allTatamiRoles]] as const as [title, roles] (title)}
+        {#each [[t("Mau buka apa?"), perTatamiRoles], [t("Untuk semua tatami"), allTatamiRoles]] as const as [title, roles] (title)}
           <section>
             <h2 class="text-base font-black text-white mb-2">{title}</h2>
             <div class="grid grid-cols-2 {roles.length > 2 ? 'sm:grid-cols-4' : ''} gap-2.5">

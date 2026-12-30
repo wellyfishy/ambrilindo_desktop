@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { bonesOut } from "$lib/motion";
 
   /** Shape of the tatami cards while the event's tatami are read. */
@@ -6,7 +7,7 @@
 </script>
 
 <div out:bonesOut class="bones absolute inset-0 px-1" role="status">
-  <span class="sr-only">Memuat tatami</span>
+  <span class="sr-only">{t("Memuat tatami")}</span>
   <div class="grid gap-3" style="grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));" aria-hidden="true">
     {#each { length: count || 4 } as _, i (i)}
       <div class="rounded-2xl bg-[#181a20] border border-white/[0.08] p-4 flex flex-col gap-4">

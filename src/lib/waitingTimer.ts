@@ -1,3 +1,5 @@
+import { t } from "$lib/i18n.svelte";
+
 export interface WaitingTimerPreset {
   minutes: number;
   durationMs: number;
@@ -6,11 +8,11 @@ export interface WaitingTimerPreset {
 }
 
 export const WAITING_TIMER_PRESETS: readonly WaitingTimerPreset[] = [
-  { minutes: 1, durationMs: 60_000, label: "1m", boardLabel: "1 MENIT" },
-  { minutes: 1.5, durationMs: 90_000, label: "1.5m", boardLabel: "1.5 MENIT" },
-  { minutes: 2, durationMs: 120_000, label: "2m", boardLabel: "2 MENIT" },
-  { minutes: 2.5, durationMs: 150_000, label: "2.5m", boardLabel: "2.5 MENIT" },
-  { minutes: 3, durationMs: 180_000, label: "3m", boardLabel: "3 MENIT" },
+  { minutes: 1, durationMs: 60_000, label: "1m", get boardLabel() { return t("1 MENIT"); } },
+  { minutes: 1.5, durationMs: 90_000, label: "1.5m", get boardLabel() { return t("1,5 MENIT"); } },
+  { minutes: 2, durationMs: 120_000, label: "2m", get boardLabel() { return t("2 MENIT"); } },
+  { minutes: 2.5, durationMs: 150_000, label: "2.5m", get boardLabel() { return t("2,5 MENIT"); } },
+  { minutes: 3, durationMs: 180_000, label: "3m", get boardLabel() { return t("3 MENIT"); } },
 ] as const;
 
 /** Kumite medical time: whole minutes only (1, 2, 3). */
@@ -24,9 +26,9 @@ export function formatCountdownDurationLabel(durationMs: number): string {
   if (safeMs >= 60_000 && safeMs % 30_000 === 0) {
     const mins = safeMs / 60_000;
     const text = Number.isInteger(mins) ? String(mins) : mins.toFixed(1);
-    return `${text} MENIT`;
+    return t("{n} MENIT", { n: text });
   }
-  return `${Math.round(safeMs / 1000)} DETIK`;
+  return t("{n} DETIK", { n: Math.round(safeMs / 1000) });
 }
 
 /** Formats remaining milliseconds as M:SS (rounded up, e.g. 90_000 -> "1:30", 0 -> "0:00"). */

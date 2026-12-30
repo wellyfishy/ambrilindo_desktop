@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   // LO (Liaison Officer at the mat): the brackets of a tatami in the order of its
   // schedule, kata and kumite alike, so the guide knows which bout is next and who to call.
   // Kata bagan: tap a bout to enter its kata (also before the operator opens it); it is
@@ -76,7 +77,7 @@
       if (!id || seen.has(id)) return;
       seen.add(id);
       const b = byId.get(id);
-      out.push({ id, nama_bagan: b?.nama_bagan || nama || `Bagan ${id}`, time, kata: isKataBagan(b ?? { nama_bagan: nama }) });
+      out.push({ id, nama_bagan: b?.nama_bagan || nama || t("Bagan {no}", { no: id }), time, kata: isKataBagan(b ?? { nama_bagan: nama }) });
     };
     for (const s of schedule[viewTatami] ?? []) {
       eventBagans
@@ -145,13 +146,13 @@
       if (m.id === editMatch.id) continue;
       seenMatches.add(m.id);
       const k = m.atlet1_id === atletId ? m.kata1 : m.atlet2_id === atletId ? m.kata2 : null;
-      if (k) hits.push({ kata: k, source: "partai lain bagan ini" });
+      if (k) hits.push({ kata: k, source: t("partai lain bagan ini") });
     }
     for (const h of categoryKataHistory) {
       if (h.match_id === editMatch.id || seenMatches.has(h.match_id)) continue;
       const k = h.atlet1_id === atletId ? h.kata1 : h.atlet2_id === atletId ? h.kata2 : null;
       if (k) {
-        hits.push({ kata: k, source: h.nama_bagan || "bagan lain nomor tanding ini" });
+        hits.push({ kata: k, source: h.nama_bagan || t("bagan lain nomor tanding ini") });
       }
     }
     return hits;
@@ -194,7 +195,7 @@
     const timeout = setTimeout(() => controller.abort(), 8000);
     try {
       const res = await venueFetch(path, { cache: "no-store", signal: controller.signal });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) throw new Error(t("HTTP {status}", { status: res.status }));
       const json = await res.json();
       return json?.status === "success" ? json.data : (json?.data ?? null);
     } finally {
@@ -435,7 +436,7 @@
         body: JSON.stringify({ match_id: m.id, tatami: target, kata1, kata2 }),
         signal: controller.signal,
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) throw new Error(t("HTTP {status}", { status: res.status }));
       const msg = { type: "lo_kata_broadcast", tatami: target, match_id: m.id, kata_aka: kata1 ?? "", kata_ao: kata2 ?? "" };
       (liveSocket() ?? socket)?.send(msg);
       // Same machine as the control panel: instant, also without the network
@@ -452,7 +453,7 @@
       patchMatch(m.id, prevKata1, prevKata2);
       ignoreLiveUntil = 0;
       sendStatus = "error";
-      showToast("Kata belum terkirim. Tekan Kirim ulang.");
+      showToast(t("Kata belum terkirim. Tekan Kirim ulang."));
     } finally {
       clearTimeout(timeout);
     }
@@ -514,7 +515,7 @@
         cache: "no-store",
         signal: controller.signal,
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) throw new Error(t("HTTP {status}", { status: res.status }));
       const json = await res.json();
       httpOk = true;
       if (json?.data) handleLiveState(json.data);
@@ -559,7 +560,7 @@
 </script>
 
 <svelte:head>
-  <title>LO • Tatami {tatamiNumber}</title>
+  <title>{t("LO • Tatami {number}", { number: tatamiNumber })}</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 </svelte:head>
 
@@ -581,15 +582,15 @@
   <div class="bg-[#111317] border-b border-white/[0.06] px-4 py-2 flex flex-col gap-2 shrink-0">
     <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
       <div class="flex items-center gap-1.5 overflow-x-auto scrollbar-thin min-w-0">
-        <span class="text-[13px] leading-4 font-bold text-zinc-400 shrink-0">Tatami</span>
-        {#each tatamiChoices as t (t)}
+        <span class="text-[13px] leading-4 font-bold text-zinc-400 shrink-0">{t("Tatami")}</span>
+        {#each tatamiChoices as it (it)}
           <button
             type="button"
-            onclick={() => switchTatami(t)}
-            class="shrink-0 min-w-9 h-11 px-2.5 rounded-lg text-[13px] leading-4 font-black transition border {viewTatami === t ? 'bg-purple-500/20 text-white border-purple-400' : 'bg-white/[0.03] text-zinc-400 border-white/10 hover:text-white'}"
-            title={t === tatamiNumber ? `Tatami ${t} (tatamimu)` : `Lihat tatami ${t}`}
+            onclick={() => switchTatami(it)}
+            class="shrink-0 min-w-9 h-11 px-2.5 rounded-lg text-[13px] leading-4 font-black transition border {viewTatami === it ? 'bg-purple-500/20 text-white border-purple-400' : 'bg-white/[0.03] text-zinc-400 border-white/10 hover:text-white'}"
+            title={it === tatamiNumber ? t("Tatami {number} (tatamimu)", { number: it }) : t("Lihat tatami {number}", { number: it })}
           >
-            {t}{#if t === tatamiNumber}<span class="ml-1.5 inline-block w-2 h-2 rounded-full bg-purple-300"></span>{/if}
+            {it}{#if it === tatamiNumber}<span class="ml-1.5 inline-block w-2 h-2 rounded-full bg-purple-300"></span>{/if}
           </button>
         {/each}
       </div>
@@ -597,11 +598,11 @@
         <span class="relative w-9 h-5 rounded-full transition {followTatami ? 'bg-purple-500' : 'bg-white/[0.12]'}">
           <span class="absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all {followTatami ? 'left-[18px]' : 'left-0.5'}"></span>
         </span>
-        <span class={followTatami ? "text-white" : "text-zinc-400"}>Ikuti panel skor</span>
+        <span class={followTatami ? "text-white" : "text-zinc-400"}>{t("Ikuti panel skor")}</span>
       </button>
     </div>
     {#if !isHomeTatami}
-      <div class="text-[13px] leading-4 font-semibold text-amber-300">Sedang melihat Tatami {viewTatami}. Tatamimu {tatamiNumber}.</div>
+      <div class="text-[13px] leading-4 font-semibold text-amber-300">{t("Sedang melihat Tatami {a}. Tatamimu {b}.", { a: viewTatami, b: tatamiNumber })}</div>
     {/if}
     <div bind:this={baganTabsEl} class="flex items-center gap-1.5 overflow-x-auto scrollbar-thin">
       {#each tatamiBagans as b (b.id)}
@@ -613,13 +614,13 @@
         >
           {#if b.time}<span class="text-[13px] leading-4 text-zinc-400">{b.time}</span>{/if}
           <span class="px-1.5 py-px rounded text-[13px] leading-4 font-bold {b.kata ? 'bg-purple-500/20 text-purple-200 border border-purple-400/30' : 'bg-amber-500/15 text-amber-200 border border-amber-400/30'}">
-            {b.kata ? "Kata" : "Kumite"}
+            {b.kata ? t("Kata") : t("Kumite")}
           </span>
           <span>{b.nama_bagan}</span>
           {#if b.id === panelBaganId()}<span class="inline-block w-1.5 h-1.5 rounded-full bg-emerald-400"></span>{/if}
         </button>
       {:else}
-        <span class="text-[13px] leading-4 text-zinc-400">Belum ada bagan di tatami {viewTatami}</span>
+        <span class="text-[13px] leading-4 text-zinc-400">{t("Belum ada bagan di tatami {number}", { number: viewTatami })}</span>
       {/each}
     </div>
   </div>
@@ -633,10 +634,10 @@
     bagan={viewBagan}
     matches={baganMatches}
     liveId={livePanelMatchId}
-    emptyText={isLoading ? "Membuka bagan…" : tatamiBagans.length ? "Pilih bagan" : `Belum ada bagan di tatami ${viewTatami}`}
+    emptyText={isLoading ? t("Membuka bagan…") : tatamiBagans.length ? t("Pilih bagan") : t("Belum ada bagan di tatami {number}", { number: viewTatami })}
     showKata={viewIsKata}
     hideScores
-    clickHint={viewIsKata ? "Pilih kata" : "Lihat atlet"}
+    clickHint={viewIsKata ? t("Pilih kata") : t("Lihat atlet")}
     onOpen={openSheet}
   />
 
@@ -654,12 +655,12 @@
       >
         <div class="px-4 py-3 border-b border-white/10 flex items-center justify-between gap-2">
           <div class="min-w-0">
-            <div class="text-sm font-black text-white uppercase truncate">Partai {editMatch.urutan || 1} · {roundLabel(editMatch)}</div>
+            <div class="text-sm font-black text-white uppercase truncate">{t("Partai {no} · {round}", { no: editMatch.urutan || 1, round: roundLabel(editMatch) })}</div>
             <div class="text-[13px] leading-4 {editMatch.id === livePanelMatchId ? 'text-emerald-300' : 'text-zinc-400'}">
-              {editMatch.id === livePanelMatchId ? "Sedang dibuka di panel skor" : (viewBagan?.nama_bagan ?? "")}{isHomeTatami ? "" : ` · Tatami ${viewTatami}`}
+              {editMatch.id === livePanelMatchId ? t("Sedang dibuka di panel skor") : (viewBagan?.nama_bagan ?? "")}{isHomeTatami ? "" : ` ${t("· Tatami {number}", { number: viewTatami })}`}
             </div>
           </div>
-          <button onclick={closeSheet} aria-label="Tutup" class="w-11 h-11 shrink-0 flex items-center justify-center rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white transition">
+          <button onclick={closeSheet} aria-label={t("Tutup")} class="w-11 h-11 shrink-0 flex items-center justify-center rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white transition">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" /></svg>
           </button>
         </div>
@@ -667,7 +668,7 @@
         <div class="p-3 flex flex-col gap-3 overflow-y-auto">
           {#if editMatch.selesai}
             <div class="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/35 text-amber-200 text-[13px] leading-4 font-semibold">
-              Partai ini sudah selesai.{viewIsKata ? " Mengganti kata tidak mengubah hasilnya." : ""}
+              {t("Partai ini sudah selesai.{note}", { note: viewIsKata ? ` ${t("Mengganti kata tidak mengubah hasilnya.")}` : "" })}
             </div>
           {/if}
           {#each [["aka", "AKA"], ["ao", "AO"]] as const as [side, label] (side)}
@@ -678,17 +679,17 @@
               <div class="min-w-0">
                 <div class="flex items-center gap-2 min-w-0">
                   <span class="px-2 py-0.5 rounded text-white font-black text-[13px] leading-4 shrink-0 {side === 'aka' ? 'bg-red-600' : 'bg-blue-600'}">{label}</span>
-                  <h2 class="text-base font-black text-white truncate">{name || "BYE"}</h2>
+                  <h2 class="text-base font-black text-white truncate">{name || t("BYE")}</h2>
                 </div>
                 <p class="text-[13px] leading-4 text-zinc-400 mt-0.5 font-medium truncate">{(side === "aka" ? editMatch.atlet1_kontingen : editMatch.atlet2_kontingen) || "-"}</p>
               </div>
               {#if viewIsKata}
               <div class="flex items-center justify-between gap-2 bg-[#101216] border border-white/10 rounded-xl p-2.5">
-                <span class="text-sm font-black truncate {kata ? (side === 'aka' ? 'text-red-400' : 'text-blue-400') : 'text-zinc-400'}">{kata || "Belum dipilih"}</span>
+                <span class="text-sm font-black truncate {kata ? (side === 'aka' ? 'text-red-400' : 'text-blue-400') : 'text-zinc-400'}">{kata || t("Belum dipilih")}</span>
                 <div class="flex items-center gap-1.5 shrink-0">
                   {#if kata}
                     <button type="button" onclick={() => clearKata(side)} class="h-11 px-2.5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-300 border border-white/10 font-semibold text-[13px] leading-4 rounded-xl transition">
-                      Hapus
+                      {t("Hapus")}
                     </button>
                   {/if}
                   <button
@@ -697,14 +698,14 @@
                     disabled={!name}
                     class="h-11 px-3.5 active:scale-95 text-white font-bold text-[13px] leading-4 rounded-xl shadow transition disabled:opacity-40 {side === 'aka' ? 'bg-red-600 hover:bg-red-500' : 'bg-blue-600 hover:bg-blue-500'}"
                   >
-                    {kata ? "Ganti" : "Pilih kata"}
+                    {kata ? t("Ganti") : t("Pilih kata")}
                   </button>
                 </div>
               </div>
               {#if repeatHit}
                 <div class="px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[13px] leading-4 font-semibold flex items-center gap-2">
                   <svg class="w-4 h-4 shrink-0 inline-block align-[-3px]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z" /></svg>
-                  <span>{kata} sudah dimainkan atlet ini di {repeatHit.source}</span>
+                  <span>{t("{kata} sudah dimainkan atlet ini di {source}", { kata, source: repeatHit.source })}</span>
                 </div>
               {/if}
               {/if}
@@ -715,22 +716,22 @@
         <div class="px-4 py-3 border-t border-white/10 flex items-center gap-3">
           <div class="flex-1 min-w-0 text-[13px] leading-4 font-bold flex items-center gap-2">
             {#if !viewIsKata}
-              <span class="text-zinc-400 truncate">{(editMatch.atlet1_nama && editMatch.atlet2_nama) ? "Panggil kedua atlet ke tatami" : "Lawannya belum ada"}</span>
+              <span class="text-zinc-400 truncate">{(editMatch.atlet1_nama && editMatch.atlet2_nama) ? t("Panggil kedua atlet ke tatami") : t("Lawannya belum ada")}</span>
             {:else if sendStatus === "sending"}
-              <span class="w-2 h-2 rounded-full bg-amber-300 animate-pulse shrink-0"></span><span class="text-amber-300 truncate">Mengirim…</span>
+              <span class="w-2 h-2 rounded-full bg-amber-300 animate-pulse shrink-0"></span><span class="text-amber-300 truncate">{t("Mengirim…")}</span>
             {:else if sendStatus === "sent"}
               <span class="w-2 h-2 rounded-full bg-emerald-400 shrink-0"></span>
-              <span class="text-emerald-300 truncate">{editMatch.id === livePanelMatchId ? "Sudah tampil di panel skor" : "Tersimpan"}</span>
+              <span class="text-emerald-300 truncate">{editMatch.id === livePanelMatchId ? t("Sudah tampil di panel skor") : t("Tersimpan")}</span>
             {:else if sendStatus === "error"}
-              <span class="w-2 h-2 rounded-full bg-red-400 shrink-0"></span><span class="text-red-300 truncate">Belum terkirim</span>
+              <span class="w-2 h-2 rounded-full bg-red-400 shrink-0"></span><span class="text-red-300 truncate">{t("Belum terkirim")}</span>
             {:else}
               <span class="text-zinc-400 truncate"></span>
             {/if}
           </div>
           {#if sendStatus === "error"}
-            <button onclick={sendKata} class="h-11 px-5 shrink-0 bg-red-600 hover:bg-red-500 text-white font-black text-[13px] leading-4 rounded-xl shadow-xl">Kirim ulang</button>
+            <button onclick={sendKata} class="h-11 px-5 shrink-0 bg-red-600 hover:bg-red-500 text-white font-black text-[13px] leading-4 rounded-xl shadow-xl">{t("Kirim ulang")}</button>
           {/if}
-          <button onclick={closeSheet} class="h-11 px-5 shrink-0 bg-white text-black hover:bg-zinc-200 font-bold text-[13px] leading-4 rounded-xl shadow-md">Selesai</button>
+          <button onclick={closeSheet} class="h-11 px-5 shrink-0 bg-white text-black hover:bg-zinc-200 font-bold text-[13px] leading-4 rounded-xl shadow-md">{t("Selesai", { ctx: "tombol" })}</button>
         </div>
       </div>
     </div>
@@ -749,16 +750,16 @@
         class="bg-[#181a20] border border-white/10 rounded-2xl p-5 shadow-2xl max-w-md w-full flex flex-col max-h-[85vh]"
         role="dialog"
         aria-modal="true"
-        aria-label="Pilih kata"
+        aria-label={t("Pilih kata")}
       >
         <div class="flex items-center justify-between pb-3 border-b border-white/10">
           <div class="flex items-center gap-2">
             <span class="px-2 py-0.5 rounded text-[13px] leading-4 font-black text-white {pickerTarget === 'aka' ? 'bg-red-600' : 'bg-blue-600'}">
               {pickerTarget === "aka" ? "AKA" : "AO"}
             </span>
-            <h3 class="text-lg font-black text-white">Pilih kata</h3>
+            <h3 class="text-lg font-black text-white">{t("Pilih kata")}</h3>
           </div>
-          <button onclick={() => (isPickerOpen = false)} aria-label="Tutup daftar kata" class="w-11 h-11 shrink-0 flex items-center justify-center rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white transition">
+          <button onclick={() => (isPickerOpen = false)} aria-label={t("Tutup daftar kata")} class="w-11 h-11 shrink-0 flex items-center justify-center rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white transition">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" /></svg>
           </button>
         </div>
@@ -766,7 +767,7 @@
           <input
             type="text"
             bind:value={searchQuery}
-            placeholder="Cari nama kata"
+            placeholder={t("Cari nama kata")}
             class="w-full bg-[#111317] border border-white/10 rounded-xl px-3 h-11 text-base text-white placeholder-zinc-500 focus:outline-none focus:border-purple-400 select-text"
           />
         </div>
@@ -787,13 +788,13 @@
                 </span>
               </div>
               {#if usedSource}
-                <span class="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[13px] leading-4 font-bold shrink-0">Sudah dipakai</span>
+                <span class="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[13px] leading-4 font-bold shrink-0">{t("Sudah dipakai")}</span>
               {:else}
                 <svg class="w-4 h-4 text-zinc-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" /></svg>
               {/if}
             </button>
           {:else}
-            <div class="p-6 text-center text-zinc-400 text-[13px] leading-4">Tidak ada kata dengan nama itu</div>
+            <div class="p-6 text-center text-zinc-400 text-[13px] leading-4">{t("Tidak ada kata dengan nama itu")}</div>
           {/each}
         </div>
       </div>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   // Choose a referee for one seat: photo cards, search, ranked like Ambrilindo Local
   // (this tatami's team, standby, borrow from another tatami, then conflicts ⚠).
   // Typing a name and pressing Enter picks the closest name (typos allowed).
@@ -70,10 +71,10 @@
       <h3 class="text-lg font-black text-white flex-1 truncate">{title}</h3>
       {#if onClear && currentId}
         <button type="button" onclick={onClear} class="h-11 px-3.5 bg-white/[0.04] text-red-300 border border-white/[0.1] font-semibold text-[13px] leading-4 rounded-xl">
-          Kosongkan
+          {t("Kosongkan")}
         </button>
       {/if}
-      <button type="button" onclick={onClose} class="w-11 h-11 shrink-0 flex items-center justify-center text-zinc-300 hover:text-white rounded-lg hover:bg-white/[0.08]" aria-label="Tutup">
+      <button type="button" onclick={onClose} class="w-11 h-11 shrink-0 flex items-center justify-center text-zinc-300 hover:text-white rounded-lg hover:bg-white/[0.08]" aria-label={t("Tutup")}>
         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" /></svg>
       </button>
     </div>
@@ -86,15 +87,15 @@
         enterkeyhint="done"
         autocomplete="off"
         autocapitalize="characters"
-        placeholder="Cari nama wasit"
+        placeholder={t("Cari nama wasit")}
         class="w-full bg-[#111215] text-base text-white px-3.5 py-3 rounded-xl border border-white/[0.1] focus:border-white outline-none"
       />
       {#if query.trim()}
         <div class="mt-1.5 text-[13px] leading-4 {best ? (best.busy ? 'text-orange-300' : best.conflict ? 'text-amber-300' : 'text-emerald-300') : 'text-zinc-400'}">
           {#if best}
-            Enter: {best.wasit.nama_wasit}{best.busy ? ` · ${best.busy}` : ""}{best.conflict ? ` · ${best.conflict}` : ""}
+            {t("Enter: {name}{busy}{conflict}", { name: best.wasit.nama_wasit, busy: best.busy ? ` · ${best.busy}` : "", conflict: best.conflict ? ` · ${best.conflict}` : "" })}
           {:else}
-            Tidak ada nama yang mirip
+            {t("Tidak ada nama yang mirip")}
           {/if}
         </div>
       {/if}
@@ -119,7 +120,7 @@
           <div class="min-w-0 flex-1">
             <div class="text-sm font-bold text-white truncate">{c.wasit.nama_wasit}</div>
             <div class="text-[13px] leading-4 text-zinc-400 truncate">
-              {c.wasit.nama_perguruan || "PB / Umum"}{c.wasit.kab_kota ? ` • ${c.wasit.kab_kota}` : ""}
+              {c.wasit.nama_perguruan || t("PB / umum")}{c.wasit.kab_kota ? ` • ${c.wasit.kab_kota}` : ""}
             </div>
             <div class="mt-1 flex flex-wrap gap-1 text-[13px] leading-4 font-bold">
               <span class="px-1.5 py-0.5 rounded {c.rank === 0 ? 'bg-emerald-500/15 text-emerald-300' : 'bg-white/[0.06] text-zinc-300'}">
@@ -138,7 +139,7 @@
           </div>
         </button>
       {:else}
-        <div class="col-span-full py-10 text-center text-[13px] leading-4 text-zinc-400">Tidak ada wasit yang cocok.</div>
+        <div class="col-span-full py-10 text-center text-[13px] leading-4 text-zinc-400">{t("Tidak ada wasit yang cocok.")}</div>
       {/each}
     </div>
   </div>

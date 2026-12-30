@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   // Tatami Manager: the brackets of a tatami (kata and kumite), like LO Kata, to assign the
   // referee and judges of each bout. Every bout uses its tatami's team unless a seat is
   // changed for that bout; the team of any tatami can be set here too.
@@ -60,10 +61,10 @@
   let tatamiMatches = $state<any[]>([]);
   let tatamiBagans = $derived.by(() => {
     const seen = new Map<number, string>();
-    for (const m of tatamiMatches) if (m.bagan_id && !seen.has(m.bagan_id)) seen.set(m.bagan_id, m.nama_bagan || `Bagan ${m.bagan_id}`);
+    for (const m of tatamiMatches) if (m.bagan_id && !seen.has(m.bagan_id)) seen.set(m.bagan_id, m.nama_bagan || t("Bagan {no}", { no: m.bagan_id }));
     // the bagan running in the control panel, also when its bouts are not assigned to this tatami
     if (livePanelBaganId && !seen.has(livePanelBaganId)) {
-      seen.set(livePanelBaganId, viewBagan?.id === livePanelBaganId ? viewBagan.nama_bagan : `Bagan ${livePanelBaganId}`);
+      seen.set(livePanelBaganId, viewBagan?.id === livePanelBaganId ? viewBagan.nama_bagan : t("Bagan {no}", { no: livePanelBaganId }));
     }
     return [...seen].map(([id, nama_bagan]) => ({ id, nama_bagan }));
   });
@@ -202,7 +203,7 @@
         boutError = "";
       }
     } catch (e) {
-      boutError = `Wasit partai ini tidak bisa dibuka: ${errText(e)}`;
+      boutError = t("Wasit partai ini belum bisa dibuka: {e}", { e: errText(e) });
     }
   }
 
@@ -241,7 +242,7 @@
       await loadBoutPanel();
     } catch (e) {
       if (isPanelConflict(e)) await onPanelConflict(e);
-      else boutError = `Belum tersimpan: ${errText(e)}`;
+      else boutError = t("Belum tersimpan: {e}", { e: errText(e) });
     } finally {
       boutSaving = false;
     }
@@ -260,11 +261,11 @@
       void action();
       return;
     }
-    const what = s === "approved" ? "sudah disetujui chief referee" : s === "pending" ? "sedang menunggu chief referee" : "sudah ditetapkan";
+    const what = s === "approved" ? t("sudah disetujui chief referee") : s === "pending" ? t("sedang menunggu chief referee") : t("sudah ditetapkan");
     askConfirm({
-      title: "Ubah wasit partai ini?",
-      message: `Partai ini ${what}. Kalau diubah, harus ditetapkan lagi.`,
-      confirmLabel: "Ya, ubah",
+      title: t("Ubah wasit partai ini?"),
+      message: t("Wasit partai ini {what}. Kalau diubah, harus ditetapkan lagi.", { what }),
+      confirmLabel: t("Ya, ubah"),
       tone: "amber",
       onConfirm: action,
     });
@@ -283,10 +284,10 @@
         seats: Object.entries(next).map(([posisi, wasit_id]) => ({ posisi, wasit_id })),
       });
       await Promise.all([loadBoutPanel(), loadStatuses()]);
-      showNotice("Wasit partai ini sudah ditetapkan", false);
+      showNotice(t("Wasit partai ini sudah ditetapkan"), false);
     } catch (e) {
       if (isPanelConflict(e)) await onPanelConflict(e);
-      else boutError = `Belum bisa ditetapkan: ${errText(e)}`;
+      else boutError = t("Belum bisa ditetapkan: {e}", { e: errText(e) });
     } finally {
       boutSaving = false;
     }
@@ -299,9 +300,9 @@
     if (count === 0) return;
     if (count < seats.length) {
       askConfirm({
-        title: "Kursi belum lengkap",
-        message: `Baru ${count} dari ${seats.length} kursi yang terisi. Tetap tetapkan?`,
-        confirmLabel: "Tetapkan",
+        title: t("Kursi belum lengkap"),
+        message: t("Baru {n} dari {total} kursi yang terisi. Tetap tetapkan?", { n: count, total: seats.length }),
+        confirmLabel: t("Tetapkan"),
         tone: "white",
         onConfirm: () => executeSubmitBout(next),
       });
@@ -326,11 +327,11 @@
     if (!m || m.selesai || !m.atlet1_id || !m.atlet2_id) return null;
     const s = boutStatuses[m.id]?.status ?? "draft";
     if (s === "approved" && boutStatuses[m.id]?.revised_at) {
-      return { text: "Diubah", long: "Diubah chief referee", cls: "bg-violet-500/25 text-violet-100 border-violet-400/60" };
+      return { text: t("Diubah"), long: t("Diubah chief referee"), cls: "bg-violet-500/25 text-violet-100 border-violet-400/60" };
     }
-    const text = s === "draft" ? (boutStatuses[m.id]?.reject_note ? "Ditolak" : "Belum") : s === "submitted" ? "Ditetapkan" : s === "pending" ? "Menunggu" : "Disetujui";
+    const text = s === "draft" ? (boutStatuses[m.id]?.reject_note ? t("Ditolak") : t("Belum")) : s === "submitted" ? t("Ditetapkan") : s === "pending" ? t("Menunggu") : t("Disetujui");
     const cls = s === "draft" && boutStatuses[m.id]?.reject_note ? "bg-red-600/30 text-red-200 border-red-500/60" : BOUT_STATUS_CLASS[s];
-    return { text, long: text === "Belum" ? "Wasit belum ditetapkan" : text === "Menunggu" ? "Menunggu chief referee" : text, cls };
+    return { text, long: s === "pending" ? t("Menunggu chief referee") : s === "draft" && !boutStatuses[m.id]?.reject_note ? t("Wasit belum ditetapkan") : text, cls };
   }
 
   /**
@@ -342,7 +343,7 @@
   let noticeSeq = 0;
 
   function boutLabel(p: { urutan?: number | null; category?: string | null; aka_nama?: string | null; ao_nama?: string | null }): string {
-    return `Partai ${p.urutan ?? ""} ${p.category ?? ""} (AO ${p.ao_nama ?? "-"} vs AKA ${p.aka_nama ?? "-"})`;
+    return t("Partai {no} {name} (AO {ao} vs AKA {aka})", { no: p.urutan ?? "", name: p.category ?? "", ao: p.ao_nama ?? "-", aka: p.aka_nama ?? "-" });
   }
 
   function addRevisionNotice(n: RevisionNotice) {
@@ -354,7 +355,7 @@
         matchId: n.match_id,
         baganId: n.bagan_id,
         kind: "revise",
-        text: `${boutLabel(n)} diubah chief referee${n.note ? `: ${n.note}` : ""}`,
+        text: t("{bout} diubah chief referee{note}", { bout: boutLabel(n), note: n.note ? `: ${n.note}` : "" }),
       },
     ];
   }
@@ -390,7 +391,7 @@
       return;
     }
     if (msg.action !== "reject") return;
-    let label = `Partai ${msg.match_id}`;
+    let label = t("Partai {no}", { no: msg.match_id });
     let baganId: number | null = null;
     try {
       const p = await apiCall<BoutPanel>("get_bout_panel", { matchId: Number(msg.match_id), tatamiNumber });
@@ -399,7 +400,7 @@
     } catch {}
     rejectNotices = [
       ...rejectNotices,
-      { id: ++noticeSeq, matchId: Number(msg.match_id), baganId, kind: "reject", text: `${label} ditolak chief referee: ${msg.note || "-"}` },
+      { id: ++noticeSeq, matchId: Number(msg.match_id), baganId, kind: "reject", text: t("{label} ditolak chief referee: {note}", { label, note: msg.note || "-" }) },
     ];
   }
 
@@ -431,7 +432,7 @@
   function clearBout() {
     withBackToDraftConfirm(async () => {
       await saveBout({});
-      showNotice("Semua kursi partai ini dikosongkan", false);
+      showNotice(t("Semua kursi partai ini dikosongkan"), false);
     });
   }
 
@@ -453,7 +454,7 @@
         }
       } catch (e) {
         if (isPanelConflict(e)) await onPanelConflict(e);
-        else boutError = `Belum berhasil: ${errText(e)}`;
+        else boutError = t("Belum berhasil: {e}", { e: errText(e) });
       } finally {
         boutSaving = false;
       }
@@ -492,12 +493,12 @@
         if (judges !== judgeCount) {
           rev = await apiCall<number>("set_bout_judges", { matchId: editMatchId, tatamiNumber, judges, kata: boutIsKata, expectedRev: rev ?? null });
         }
-        const label = boutPanel.prev_label ?? "partai sebelumnya";
+        const label = boutPanel.prev_label ?? t("partai sebelumnya");
         await saveBout(next, judges, rev);
-        if (!boutError && boutNotice?.warn !== true) showNotice(`Wasit ${label} dipakai`, false);
+        if (!boutError && boutNotice?.warn !== true) showNotice(t("Wasit {label} dipakai", { label }), false);
       } catch (e) {
         if (isPanelConflict(e)) await onPanelConflict(e);
-        else boutError = `Belum berhasil: ${errText(e)}`;
+        else boutError = t("Belum berhasil: {e}", { e: errText(e) });
       } finally {
         boutSaving = false;
       }
@@ -517,7 +518,7 @@
       await Promise.all([loadTeam(), loadWasits()]);
       if (editMatchId) loadBoutPanel();
     } catch (e) {
-      teamError = `Tim wasit belum tersimpan: ${errText(e)}`;
+      teamError = t("Tim wasit belum tersimpan: {e}", { e: errText(e) });
     }
   }
 
@@ -554,7 +555,7 @@
     const timeout = setTimeout(() => controller.abort(), 8000);
     try {
       const res = await venueFetch(path, { cache: "no-store", signal: controller.signal });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) throw new Error(t("HTTP {status}", { status: res.status }));
       const json = await res.json();
       return json?.status === "success" ? json.data : null;
     } finally {
@@ -684,7 +685,7 @@
   // WebSocket first. If it cannot connect (some tablets / Wi-Fi setups block it) the page
   // keeps working over plain HTTP: it asks the host for the live state every 3 s.
   let httpOk = $state(false);
-  let wsInfo = $state("belum tersambung");
+  let wsInfo = $state(t("belum tersambung"));
   let showLinkInfo = $state(false);
   let viaHttp = $derived(linkStatus !== "live" && httpOk);
   let pollCount = 0;
@@ -700,7 +701,7 @@
         cache: "no-store",
         signal: controller.signal,
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) throw new Error(t("HTTP {status}", { status: res.status }));
       const json = await res.json();
       httpOk = true;
       if (json?.data) handleLiveState(json.data);
@@ -747,7 +748,7 @@
       },
       (ev) => {
         linkStatus = typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : "connecting";
-        wsInfo = ev ? `terputus (kode ${ev.code}${ev.reason ? `, ${ev.reason}` : ""})` : "tidak ada balasan, menyambung ulang";
+        wsInfo = ev ? t("terputus (kode {code}{reason})", { code: ev.code, reason: ev.reason ? `, ${ev.reason}` : "" }) : t("tidak ada balasan, menyambung ulang");
       },
       { staleMs: 15000, onStale: (sock) => sock.send({ type: "request_tatami_state", tatami: tatamiNumber }) }
     );
@@ -767,7 +768,7 @@
 </script>
 
 <svelte:head>
-  <title>Tatami Manager • Tatami {tatamiNumber}</title>
+  <title>{t("Tatami manager • Tatami {number}", { number: tatamiNumber })}</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 </svelte:head>
 
@@ -787,7 +788,7 @@
   <VenueHeader role="Tatami manager" tatami={tatamiNumber}
     status={linkStatus === "live" ? "live" : viaHttp ? "backup" : linkStatus}
     onRefresh={refreshAll} refreshing={isLoading}>
-    <button type="button" onclick={openTeam} class="h-11 px-4 shrink-0 rounded-xl bg-white hover:bg-zinc-200 text-black font-black text-sm active:scale-95 transition">Tim wasit</button>
+    <button type="button" onclick={openTeam} class="h-11 px-4 shrink-0 rounded-xl bg-white hover:bg-zinc-200 text-black font-black text-sm active:scale-95 transition">{t("Tim wasit")}</button>
   </VenueHeader>
 
   <!-- Which bracket: follow the tatami, or any bagan of the event -->
@@ -796,7 +797,7 @@
       <span class="relative w-9 h-5 rounded-full transition {followTatami ? 'bg-zinc-200' : 'bg-white/[0.12]'}">
         <span class="absolute top-0.5 w-4 h-4 rounded-full transition-all {followTatami ? 'left-[18px] bg-black' : 'left-0.5 bg-white'}"></span>
       </span>
-      <span class={followTatami ? "text-white" : "text-zinc-400"}>Ikuti panel skor</span>
+      <span class={followTatami ? "text-white" : "text-zinc-400"}>{t("Ikuti panel skor")}</span>
     </button>
 
     {#if followTatami}
@@ -811,7 +812,7 @@
             {#if b.id === panelBaganId()}<span class="ml-1 inline-block w-1.5 h-1.5 rounded-full bg-emerald-400 align-middle"></span>{/if}
           </button>
         {:else}
-          <span class="text-[13px] leading-4 text-zinc-400">Belum ada bagan di tatami ini</span>
+          <span class="text-[13px] leading-4 text-zinc-400">{t("Belum ada bagan di tatami ini")}</span>
         {/each}
       </div>
     {:else}
@@ -820,7 +821,7 @@
         onchange={(e) => showBagan(Number((e.target as HTMLSelectElement).value) || null)}
         class="flex-1 min-w-0 bg-[#181a20] text-[13px] leading-4 font-semibold text-white px-2.5 h-11 rounded-xl border border-white/10 focus:outline-none focus:border-white"
       >
-        <option value={null}>{eventBagans.length ? "Pilih bagan…" : "Membuka bagan…"}</option>
+        <option value={null}>{eventBagans.length ? t("Pilih bagan…") : t("Membuka bagan…")}</option>
         {#each eventBagans as b (b.id)}
           <option value={b.id}>{b.nama_bagan}</option>
         {/each}
@@ -842,12 +843,12 @@
           <span class="flex-1 min-w-0">{n.text}</span>
           {#if n.baganId || baganMatches.some((m) => m.id === n.matchId)}
             <button type="button" onclick={() => openNotice(n)} class="h-11 px-3 rounded-lg bg-white text-black font-bold shrink-0">
-              {n.kind === "revise" ? "Lihat" : "Buka"}
+              {n.kind === "revise" ? t("Lihat") : t("Buka")}
             </button>
           {/if}
           <button
             type="button"
-            aria-label="Tutup"
+            aria-label={t("Tutup")}
             onclick={() => dismissNotice(n)}
             class="h-11 w-11 rounded-lg hover:bg-white/10 shrink-0 {n.kind === 'revise' ? 'text-violet-200' : 'text-red-200'}"
           >
@@ -863,8 +864,8 @@
     bagan={viewBagan}
     matches={baganMatches}
     liveId={livePanelMatchId}
-    emptyText={isLoading ? "Membuka bagan…" : followTatami ? "Belum ada bagan di tatami ini" : "Pilih bagan"}
-    clickHint="Atur wasit dan juri"
+    emptyText={isLoading ? t("Membuka bagan…") : followTatami ? t("Belum ada bagan di tatami ini") : t("Pilih bagan")}
+    clickHint={t("Atur wasit dan juri")}
     badge={statusBadge}
     onOpen={openSheet}
   />
@@ -887,10 +888,10 @@
       >
         <div class="px-4 py-3 border-b border-white/10 flex items-center justify-between gap-2">
           <div class="min-w-0">
-            <div class="text-sm font-black text-white uppercase truncate">Partai {editMatch.urutan || 1} · {roundLabel(editMatch)}</div>
-            {#if editMatch.id === livePanelMatchId}<div class="text-[13px] leading-4 font-semibold text-emerald-300">Sedang dibuka di panel skor</div>{/if}
+            <div class="text-sm font-black text-white uppercase truncate">{t("Partai {no} · {round}", { no: editMatch.urutan || 1, round: roundLabel(editMatch) })}</div>
+            {#if editMatch.id === livePanelMatchId}<div class="text-[13px] leading-4 font-semibold text-emerald-300">{t("Sedang dibuka di panel skor")}</div>{/if}
           </div>
-          <button onclick={() => (editMatchId = null)} aria-label="Tutup" class="w-11 h-11 shrink-0 flex items-center justify-center rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white transition">
+          <button onclick={() => (editMatchId = null)} aria-label={t("Tutup")} class="w-11 h-11 shrink-0 flex items-center justify-center rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white transition">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" /></svg>
           </button>
         </div>
@@ -904,18 +905,18 @@
           <!-- Panel bar: count, source, judges, actions -->
           <div class="flex items-center justify-between flex-wrap gap-2">
             <div class="flex items-center flex-wrap gap-2">
-              <span class="text-[13px] leading-4 font-black text-white">Wasit dan juri</span>
+              <span class="text-[13px] leading-4 font-black text-white">{t("Wasit dan juri")}</span>
               <span class="px-2 py-0.5 rounded-full text-[13px] leading-4 font-bold border {filledCount === seats.length
                 ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                : 'bg-white/[0.06] text-zinc-300 border-white/10'}">{filledCount} dari {seats.length} terisi</span>
+                : 'bg-white/[0.06] text-zinc-300 border-white/10'}">{t("{n} dari {total} terisi", { n: filledCount, total: seats.length })}</span>
               {#if boutPanel}
                 {#if boutPanel.status === "draft" && boutPanel.reject_note}
                   <span class="px-2 py-0.5 rounded text-[13px] leading-4 font-bold border bg-red-600/30 text-red-200 border-red-500/60">
-                    Ditolak
+                    {t("Ditolak")}
                   </span>
                 {:else if boutPanel.status === "approved" && boutPanel.revised_at}
                   <span class="px-2 py-0.5 rounded text-[13px] leading-4 font-bold border bg-violet-500/25 text-violet-100 border-violet-400/60">
-                    Diubah chief referee
+                    {t("Diubah chief referee")}
                   </span>
                 {:else}
                   <span class="px-2 py-0.5 rounded text-[13px] leading-4 font-bold border {BOUT_STATUS_CLASS[boutPanel.status]}">
@@ -927,7 +928,7 @@
             <div class="flex items-center flex-wrap gap-2">
               <!-- number of judges: this bout, and the tatami's default for the next ones -->
               <div class="flex items-center gap-1.5 pr-1">
-                <span class="text-[13px] leading-4 font-bold text-zinc-400">Juri</span>
+                <span class="text-[13px] leading-4 font-bold text-zinc-400">{t("Juri")}</span>
                 {#each boutIsKata ? KATA_JUDGE_OPTIONS : KUMITE_JUDGE_OPTIONS as n (n)}
                   <button
                     type="button"
@@ -946,9 +947,9 @@
                 disabled={boutSaving || !boutPanel?.prev_match_id}
                 onclick={copyPreviousBout}
                 class="h-11 px-3.5 bg-sky-700 hover:bg-sky-600 text-white border border-sky-400/60 font-bold text-[13px] leading-4 rounded-xl disabled:opacity-40"
-                title={boutPanel?.prev_label ?? "Belum ada partai sebelumnya"}
+                title={boutPanel?.prev_label ?? t("Belum ada partai sebelumnya")}
               >
-                Pakai wasit partai sebelumnya{boutPanel?.prev_label ? ` (${boutPanel.prev_label.replace("#", "")})` : ""}
+                {t("Pakai wasit partai sebelumnya{label}", { label: boutPanel?.prev_label ? ` (${boutPanel.prev_label.replace("#", "")})` : "" })}
               </button>
               <button
                 type="button"
@@ -956,19 +957,19 @@
                 onclick={clearBout}
                 class="h-11 px-3.5 bg-red-500/10 text-red-300 border border-red-500/30 font-semibold text-[13px] leading-4 rounded-xl disabled:opacity-40"
               >
-                Kosongkan
+                {t("Kosongkan")}
               </button>
             </div>
           </div>
 
           {#if boutPanel?.status === "approved" && boutPanel.revised_at}
             <div class="rounded-xl px-3 py-2 text-[13px] leading-4 font-semibold bg-violet-500/15 border border-violet-400/50 text-violet-100">
-              Diubah chief referee ({boutPanel.revised_at.split(" ")[1]?.slice(0, 5) ?? ""}){boutPanel.revised_note ? `: ${boutPanel.revised_note}` : ""}. Susunannya sudah disetujui.
+              {t("Diubah chief referee ({time}){note}. Susunannya sudah disetujui.", { time: boutPanel.revised_at.split(" ")[1]?.slice(0, 5) ?? "", note: boutPanel.revised_note ? `: ${boutPanel.revised_note}` : "" })}
             </div>
           {/if}
           {#if boutPanel?.status === "draft" && boutPanel.reject_note}
             <div class="rounded-xl px-3 py-2 text-[13px] leading-4 font-semibold bg-red-500/10 border border-red-500/40 text-red-200">
-              Ditolak chief referee: {boutPanel.reject_note}. Perbaiki, lalu tetapkan lagi.
+              {t("Ditolak chief referee: {note}. Perbaiki, lalu tetapkan lagi.", { note: boutPanel.reject_note })}
             </div>
           {/if}
           {#if boutNotice}
@@ -982,7 +983,7 @@
 
           <!-- Seats, left to right: badge, photo, name, perguruan • kota (as in Ambrilindo Local) -->
           {#if !boutPanel && !boutError}
-            <div class="text-[13px] leading-4 text-zinc-400 py-6 text-center">Membuka…</div>
+            <div class="text-[13px] leading-4 text-zinc-400 py-6 text-center">{t("Membuka…")}</div>
           {:else if effective}
             <div class="grid gap-2.5" style="grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));">
               {#each seats as seat (seat.key)}
@@ -999,13 +1000,13 @@
               {/each}
             </div>
             {#if !effective.fromBout && boutPanel && boutPanel.team.length === 0}
-              <p class="text-[13px] leading-4 text-zinc-400 px-1">Tim wasit Tatami {tatamiNumber} belum diisi.</p>
+              <p class="text-[13px] leading-4 text-zinc-400 px-1">{t("Tim wasit Tatami {number} belum diisi.", { number: tatamiNumber })}</p>
             {/if}
           {/if}
         </div>
 
         <div class="px-4 py-3 border-t border-white/10 flex items-center justify-end gap-2">
-          <button onclick={() => (editMatchId = null)} class="h-11 px-4 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-[13px] leading-4 rounded-xl">Tutup</button>
+          <button onclick={() => (editMatchId = null)} class="h-11 px-4 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-[13px] leading-4 rounded-xl">{t("Tutup")}</button>
           {#if boutPanel}
             {@const st = boutPanel.status}
             <button
@@ -1016,7 +1017,7 @@
                 ? 'bg-white text-black hover:bg-zinc-200 disabled:opacity-40'
                 : `border ${BOUT_STATUS_CLASS[st]}`}"
             >
-              {st === "draft" ? "Tetapkan" : BOUT_STATUS_LABEL[st]}
+              {st === "draft" ? t("Tetapkan") : BOUT_STATUS_LABEL[st]}
             </button>
           {/if}
         </div>
@@ -1036,21 +1037,21 @@
         onclick={(e) => e.stopPropagation()}
       >
         <div class="px-4 py-3 border-b border-white/10 flex items-center gap-2">
-          <div class="text-lg font-black text-white flex-1">Tim wasit</div>
-          <button onclick={() => (teamOpen = false)} aria-label="Tutup" class="w-11 h-11 shrink-0 flex items-center justify-center rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white transition">
+          <div class="text-lg font-black text-white flex-1">{t("Tim wasit")}</div>
+          <button onclick={() => (teamOpen = false)} aria-label={t("Tutup")} class="w-11 h-11 shrink-0 flex items-center justify-center rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white transition">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" /></svg>
           </button>
         </div>
         <div class="px-4 py-2 border-b border-white/[0.06] flex gap-1.5 overflow-x-auto scrollbar-thin">
-          {#each tatamiList as t (t.id)}
+          {#each tatamiList as it (it.id)}
             <button
               type="button"
-              onclick={() => (teamTatamiNumber = t.tatami_number)}
-              class="shrink-0 px-3 h-11 rounded-lg text-[13px] leading-4 font-semibold transition border {(teamTatamiNumber ?? tatamiNumber) === t.tatami_number
+              onclick={() => (teamTatamiNumber = it.tatami_number)}
+              class="shrink-0 px-3 h-11 rounded-lg text-[13px] leading-4 font-semibold transition border {(teamTatamiNumber ?? tatamiNumber) === it.tatami_number
                 ? 'bg-white/[0.1] text-white border-white/40'
                 : 'bg-white/[0.03] text-zinc-400 border-white/10 hover:text-white'}"
             >
-              Tatami {t.tatami_number}
+              {t("Tatami {number}", { number: it.tatami_number })}
             </button>
           {/each}
         </div>
@@ -1072,9 +1073,9 @@
                 <div class="text-[13px] leading-4 font-bold text-zinc-400">{seat.label}</div>
                 {#if a}
                   <div class="text-sm font-black text-white truncate">{a.nama_wasit}</div>
-                  <div class="text-[13px] leading-4 text-zinc-400 truncate">{a.nama_perguruan || "PB / Umum"}{a.kab_kota ? ` • ${a.kab_kota}` : ""}</div>
+                  <div class="text-[13px] leading-4 text-zinc-400 truncate">{a.nama_perguruan || t("PB / umum")}{a.kab_kota ? ` • ${a.kab_kota}` : ""}</div>
                 {:else}
-                  <div class="text-sm font-semibold text-zinc-400">Kosong</div>
+                  <div class="text-sm font-semibold text-zinc-400">{t("Kosong")}</div>
                 {/if}
               </div>
             </button>
@@ -1090,7 +1091,7 @@
       ? (effective?.seats[pickFor.seat]?.wasit_id ?? null)
       : (teamOverview?.assignments.find((x) => x.posisi === pickFor?.seat)?.wasit_id ?? null)}
     <RefereePicker
-      title={isBout ? `Partai ${editMatch?.urutan || ""} · ${pickFor.label}` : `Tatami ${teamTatamiNumber ?? tatamiNumber} · ${pickFor.label}`}
+      title={isBout ? t("Partai {no} · {label}", { no: editMatch?.urutan || "", label: pickFor.label }) : t("Tatami {number} · {label}", { number: teamTatamiNumber ?? tatamiNumber, label: pickFor.label })}
       {wasits}
       tatamiId={isBout ? (boutPanel?.tatami_id ?? null) : teamTatamiId}
       panel={isBout ? boutPanel : null}
@@ -1143,7 +1144,7 @@
             onclick={() => (pendingConfirm = null)}
             class="h-11 rounded-xl bg-white/[0.06] hover:bg-white/10 border border-white/10 text-zinc-200 font-bold text-[13px] leading-4 transition"
           >
-            Batal
+            {t("Batal")}
           </button>
           <button
             type="button"

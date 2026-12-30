@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   // Referee photo (webp from the host's media folder) or initials when there is none.
   import { getHostBaseUrl } from "$lib/api_client";
   import { resolveMediaLogos } from "$lib/media_helper";
@@ -40,7 +41,7 @@
   style="width: {size}px; height: {size}px;"
 >
   {#if src}
-    <img {src} alt={nama || "Wasit"} class="w-full h-full object-cover object-top" loading="lazy" onerror={() => (src = null)} />
+    <img {src} alt={nama || t("Wasit")} class="w-full h-full object-cover object-top" loading="lazy" onerror={() => (src = null)} />
   {:else}
     <span class="font-black font-mono text-zinc-400" style="font-size: {Math.max(9, size * 0.34)}px;">{initials}</span>
   {/if}

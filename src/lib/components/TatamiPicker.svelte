@@ -1,5 +1,6 @@
 <!-- Entry of an arena screen without a tatami in its address: pick the tatami of the newest event. -->
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { onMount } from "svelte";
   import { getHostBaseUrl } from "$lib/api_client";
   import { openEvent, type ListedEvent } from "$lib/openEvent";
@@ -55,7 +56,7 @@
 </script>
 
 <svelte:head>
-  <title>{role} • Pilih tatami</title>
+  <title>{t("{role} • Pilih tatami", { role })}</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 </svelte:head>
 
@@ -68,32 +69,32 @@
 
     {#if status === "ready" && tatamis.length > 0}
       <div class="grid grid-cols-2 gap-3">
-        {#each tatamis as t (t)}
+        {#each tatamis as it (it)}
           <a
-            href="{path}/{t}?event={eventId}"
+            href="{path}/{it}?event={eventId}"
             class="rounded-2xl py-6 bg-[#16181f] border-2 border-white/10 hover:border-white/40 active:scale-95 transition flex flex-col items-center gap-1.5 focus-visible:outline-none focus-visible:border-white"
           >
-            <span class="text-sm font-bold text-zinc-300">Tatami</span>
-            <span class="text-5xl font-black tabular-nums text-white leading-none">{t}</span>
+            <span class="text-sm font-bold text-zinc-300">{t("Tatami")}</span>
+            <span class="text-5xl font-black tabular-nums text-white leading-none">{it}</span>
           </a>
         {/each}
       </div>
     {:else if status === "loading"}
-      <div class="grid grid-cols-2 gap-3" role="status" aria-label="Membuka daftar tatami">
+      <div class="grid grid-cols-2 gap-3" role="status" aria-label={t("Membuka daftar tatami")}>
         {#each [1, 2, 3, 4] as n (n)}<div class="h-[124px] rounded-2xl bg-white/[0.05] animate-pulse motion-reduce:animate-none"></div>{/each}
       </div>
     {:else}
       <div class="rounded-2xl bg-[#16181f] border border-white/10 p-6 text-center flex flex-col items-center gap-4">
         <div class="text-base font-bold text-white">
-          {status === "error" ? "Belum tersambung ke laptop utama" : status === "empty" ? "Belum ada event" : "Event ini belum punya tatami"}
+          {status === "error" ? t("Belum tersambung ke laptop utama") : status === "empty" ? t("Belum ada event") : t("Event ini belum punya tatami")}
         </div>
-        <button type="button" onclick={load} class="h-12 px-6 rounded-xl bg-white hover:bg-zinc-200 active:scale-95 text-black font-black text-sm transition cursor-pointer">Coba lagi</button>
+        <button type="button" onclick={load} class="h-12 px-6 rounded-xl bg-white hover:bg-zinc-200 active:scale-95 text-black font-black text-sm transition cursor-pointer">{t("Coba lagi")}</button>
       </div>
     {/if}
 
     <a href="/" class="self-center h-11 px-4 rounded-xl inline-flex items-center gap-2 text-sm font-bold text-zinc-300 hover:text-white hover:bg-white/[0.06] transition">
       <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18" /></svg>
-      Pilih layar lain
+      {t("Pilih layar lain")}
     </a>
   </div>
 </div>

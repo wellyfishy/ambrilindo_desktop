@@ -7,6 +7,7 @@
   control panel's live state carries it back.
 -->
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { onMount } from "svelte";
   import { page } from "$app/state";
   import { connectTatamiSocket, type TatamiSocket } from "$lib/liveSync";
@@ -179,7 +180,7 @@
       return;
     }
     if (connection === "offline") {
-      showToast("Wi-Fi terputus. Nilaimu masih ada, kirim lagi nanti.", "error");
+      showToast(t("Wi-Fi terputus. Nilaimu masih ada, kirim lagi nanti."), "error");
       return;
     }
     sending = true;
@@ -211,19 +212,19 @@
       }
     } catch (e: any) {
       ok = false;
-      errDetail = e?.name === "AbortError" ? "terlalu lama" : "laptop utama tidak terjangkau";
+      errDetail = e?.name === "AbortError" ? t("terlalu lama") : t("laptop utama tidak terjangkau");
     } finally {
       clearTimeout(timeout);
       sending = false;
     }
     tieConfirm = false;
     if (!ok) {
-      showToast(`Nilai belum terkirim (${errDetail}). Coba kirim lagi.`, "error");
+      showToast(t("Nilai belum terkirim ({reason}). Coba kirim lagi.", { reason: errDetail }), "error");
       return;
     }
     sent = { matchId, aka: payload.score_aka, ao: payload.score_ao };
     sentAt = Date.now();
-    showToast("Nilai terkirim");
+    showToast(t("Nilai terkirim"));
     try {
       navigator.vibrate?.([40, 60, 40]);
     } catch (_) {}
@@ -231,7 +232,7 @@
 
   function unlock() {
     sent = null;
-    showToast("Silakan ubah nilainya");
+    showToast(t("Silakan ubah nilainya"));
   }
 
   // --- live state from the control panel ---
@@ -249,7 +250,7 @@
     const nextAkaKata = d.aka?.kataName || d.kata1 || "";
     const nextAoKata = d.ao?.kataName || d.kata2 || "";
     const nextCategory = d.category || d.kategori || "";
-    const nextRound = d.round ? (d.round === 4 ? "Final" : d.round === 3 ? "Semifinal" : (typeof d.round === "number" ? `Babak ${d.round}` : String(d.round))) : "";
+    const nextRound = d.round ? (d.round === 4 ? t("Final") : d.round === 3 ? t("Semifinal") : (typeof d.round === "number" ? t("Babak {r}", { r: d.round }) : String(d.round))) : "";
     const nextMatchNumber = d.matchNumber ?? d.urutan ?? "";
 
     // Comprehensive detection of match change:
@@ -272,8 +273,8 @@
       try {
         navigator.vibrate?.([60, 80, 60]);
       } catch (_) {}
-      const label = nextCategory ? `${nextCategory} ${nextRound}` : (nextRound || "siap dinilai");
-      showToast(`Partai baru: ${label}`, "ok");
+      const label = nextCategory ? `${nextCategory} ${nextRound}` : (nextRound || t("siap dinilai"));
+      showToast(t("Partai baru: {label}", { label }), "ok");
     }
 
     matchId = nextMatchId;
@@ -290,7 +291,7 @@
       } catch (_) {}
       // This seat no longer exists (e.g. panel switched from 5 to 3 judges): choose again.
       if (seat !== null && seat > jc) {
-        showToast(`Sekarang ${jc} juri. Pilih kursi lagi`, "error");
+        showToast(t("Sekarang {n} juri. Pilih kursi lagi", { n: jc }), "error");
         seat = null;
         seatPickerOpen = true;
       }
@@ -357,7 +358,7 @@
     fetchLiveStateHttp();
     socket?.send({ type: "request_tatami_state", tatami: tatamiNumber });
     announceSeat();
-    showToast("Menyambung lagi…", "ok");
+    showToast(t("Menyambung lagi…"), "ok");
   }
 
   onMount(() => {
@@ -465,7 +466,7 @@
 </script>
 
 <svelte:head>
-  <title>{seat !== null ? `Juri ${seat} • Tatami ${tatamiNumber}` : `Juri kata • Tatami ${tatamiNumber}`}</title>
+  <title>{seat !== null ? t("Juri {n} • Tatami {number}", { n: seat, number: tatamiNumber }) : t("Juri kata • Tatami {number}", { number: tatamiNumber })}</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 </svelte:head>
 
@@ -490,7 +491,7 @@
     <div class="px-3 py-2 flex items-center gap-2 {isAka ? 'bg-red-600' : 'bg-blue-600'} text-white shrink-0">
       <span class="px-1.5 py-0.5 rounded bg-black/30 text-[13px] leading-4 font-black">{isAka ? "AKA" : "AO"}</span>
       <div class="min-w-0 flex-1">
-        <div class="text-base font-black leading-tight truncate">{name || (isAka ? "Sudut Merah" : "Sudut Biru")}</div>
+        <div class="text-base font-black leading-tight truncate">{name || (isAka ? t("Sudut merah") : t("Sudut biru"))}</div>
         <div class="text-[13px] leading-4 font-semibold text-white/90 truncate">{contingent || "-"}</div>
       </div>
       {#if kata}
@@ -518,7 +519,7 @@
             ? 'bg-rose-600 border-rose-400 text-white'
             : 'bg-transparent border-white/15 text-zinc-300'}"
         >
-          {dqConfirm === side ? "Ketuk lagi" : "DQ / Kiken"}
+          {dqConfirm === side ? t("Ketuk lagi") : t("Shikkaku / kiken")}
         </button>
       </div>
 
@@ -566,10 +567,10 @@
     role="Juri kata"
     tatami={tatamiNumber}
     status={connection}
-    exitWarning={hasMatch && ready && !locked ? "Nilai yang kamu isi belum dikirim." : null}
+    exitWarning={hasMatch && ready && !locked ? t("Nilai yang kamu isi belum dikirim.") : null}
   >
     <button type="button" onclick={() => (seatPickerOpen = true)} class="h-11 px-4 rounded-xl bg-white text-black font-black text-base active:scale-95 transition">
-      {seat ? `Juri ${seat}` : "Pilih kursi"}
+      {seat ? t("Juri {n}", { n: seat }) : t("Pilih kursi")}
     </button>
   </VenueHeader>
 
@@ -577,37 +578,37 @@
   {#if connection === "offline"}
     <div class="bg-rose-600 text-white px-3 py-2 flex items-center justify-between gap-2 shrink-0 shadow-lg z-30">
       <div class="flex items-center gap-2 min-w-0">
-        <span class="text-sm font-bold">Wi-Fi terputus. Nilaimu masih ada di layar.</span>
+        <span class="text-sm font-bold">{t("Wi-Fi terputus. Nilaimu masih ada di layar.")}</span>
       </div>
       <button
         type="button"
         onclick={handleManualReconnect}
         class="h-11 px-4 rounded-lg bg-white text-rose-700 text-sm font-black shrink-0 active:scale-95 transition"
       >
-        Sambungkan
+        {t("Sambungkan")}
       </button>
     </div>
   {:else if connection === "connecting"}
     <div class="bg-amber-500/20 border-b border-amber-500/30 text-amber-200 px-3 py-1.5 flex items-center justify-between gap-2 shrink-0 z-30">
       <div class="flex items-center gap-2 min-w-0 text-sm font-bold">
         <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0"></span>
-        <span class="truncate">Menyambung ke laptop utama…</span>
+        <span class="truncate">{t("Menyambung ke laptop utama…")}</span>
       </div>
       <button
         type="button"
         onclick={handleManualReconnect}
         class="h-11 px-4 rounded-lg bg-amber-400 text-black text-sm font-bold shrink-0 active:scale-95 transition"
       >
-        Coba lagi
+        {t("Coba lagi")}
       </button>
     </div>
   {/if}
 
   {#if seatClash}
     <div class="bg-rose-600 text-white px-3 py-2 flex items-center gap-3 shrink-0">
-      <span class="text-sm font-bold flex-1">Kursi Juri {seat} juga dipakai tablet lain.</span>
+      <span class="text-sm font-bold flex-1">{t("Kursi Juri {n} juga dipakai tablet lain.", { n: seat })}</span>
       <button type="button" onclick={() => (seatPickerOpen = true)} class="h-11 px-4 rounded-lg bg-white text-rose-700 font-black text-sm shrink-0">
-        Ganti kursi
+        {t("Ganti kursi")}
       </button>
     </div>
   {/if}
@@ -615,12 +616,12 @@
   <!-- Match strip -->
   <div class="bg-[#111317] border-b border-white/[0.06] px-3 py-1.5 flex items-center gap-2 text-[13px] leading-5 shrink-0">
     {#if hasMatch}
-      <span class="font-bold text-zinc-100 truncate">{categoryName || "Partai aktif"}</span>
+      <span class="font-bold text-zinc-100 truncate">{categoryName || t("Partai aktif")}</span>
       {#if roundLabel}<span class="text-zinc-400 shrink-0">· {roundLabel}</span>{/if}
       <div class="flex-1"></div>
-      {#if matchNumber !== ""}<span class="font-bold text-zinc-300 shrink-0">Partai {matchNumber}</span>{/if}
+      {#if matchNumber !== ""}<span class="font-bold text-zinc-300 shrink-0">{t("Partai {no}", { no: matchNumber })}</span>{/if}
     {:else}
-      <span class="text-zinc-300">Belum ada partai</span>
+      <span class="text-zinc-300">{t("Belum ada partai")}</span>
     {/if}
   </div>
 
@@ -638,36 +639,36 @@
   {#if !hasMatch}
     <!-- Empty State: Waiting for table to open a match -->
     <div class="flex-1 flex flex-col items-center justify-center p-6 text-center">
-      <h3 class="text-xl font-black text-white">Menunggu partai kata dibuka</h3>
+      <h3 class="text-xl font-black text-white">{t("Menunggu partai kata dibuka")}</h3>
       <div class="mt-6 flex flex-col sm:flex-row items-center gap-3">
         <button
           type="button"
           onclick={() => (seatPickerOpen = true)}
           class="h-12 px-5 rounded-xl bg-white/[0.08] border border-white/15 text-white font-bold text-sm active:scale-95 transition"
         >
-          {seat ? `Ganti kursi (Juri ${seat})` : "Pilih kursi"}
+          {seat ? t("Ganti kursi (Juri {n})", { n: seat }) : t("Pilih kursi")}
         </button>
         <button
           type="button"
           onclick={handleManualReconnect}
           class="h-12 px-5 rounded-xl bg-white text-black font-black text-sm active:scale-95 transition"
         >
-          Muat ulang
+          {t("Muat ulang")}
         </button>
       </div>
     </div>
   {:else if !isKata}
     <div class="flex-1 flex items-center justify-center p-6 text-center">
       <div>
-        <div class="text-xl font-black text-white">Sekarang partai kumite</div>
-        <div class="text-base text-zinc-300 mt-1">Nilai diisi lagi saat partai kata dibuka.</div>
+        <div class="text-xl font-black text-white">{t("Sekarang partai kumite")}</div>
+        <div class="text-base text-zinc-300 mt-1">{t("Nilai diisi lagi saat partai kata dibuka.")}</div>
       </div>
     </div>
   {:else if isFinished}
     <div class="flex-1 flex items-center justify-center p-6 text-center">
       <div>
-        <div class="text-xl font-black text-white">Partai ini sudah selesai</div>
-        <div class="text-base text-zinc-300 mt-1">Tunggu partai berikutnya.</div>
+        <div class="text-xl font-black text-white">{t("Partai ini sudah selesai")}</div>
+        <div class="text-base text-zinc-300 mt-1">{t("Tunggu partai berikutnya.")}</div>
       </div>
     </div>
   {:else}
@@ -687,9 +688,9 @@
               : 'bg-amber-500/10 border-amber-500/40 text-amber-200'}"
           >
             {#if confirmedByDesk}
-              Sudah masuk. AKA {sent.aka} · AO {sent.ao}
+              {t("Sudah masuk. AKA {aka} · AO {ao}", { aka: sent.aka, ao: sent.ao })}
             {:else}
-              Terkirim, menunggu panel skor. AKA {sent.aka} · AO {sent.ao}
+              {t("Terkirim, menunggu panel skor. AKA {aka} · AO {ao}", { aka: sent.aka, ao: sent.ao })}
             {/if}
           </div>
           <button
@@ -697,13 +698,13 @@
             onclick={unlock}
             class="h-14 px-5 rounded-xl bg-white/[0.06] border border-white/15 text-zinc-200 font-bold text-sm active:scale-95 transition"
           >
-            Ubah nilai
+            {t("Ubah nilai")}
           </button>
         </div>
       {:else}
         {#if tieConfirm}
           <div class="mb-2 px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-sm font-semibold">
-            Nilai AKA dan AO sama ({fmt(akaValue)}). Tidak ada yang mendapat benderamu.
+            {t("Nilai AKA dan AO sama ({score}). Tidak ada yang mendapat benderamu.", { score: fmt(akaValue) })}
           </div>
         {/if}
         <button
@@ -718,17 +719,17 @@
               : 'bg-white text-black'}"
         >
           {#if sending}
-            Mengirim…
+            {t("Mengirim…")}
           {:else if connection === "offline"}
-            Wi-Fi terputus
+            {t("Wi-Fi terputus")}
           {:else if !hasMatch}
-            Menunggu partai
+            {t("Menunggu partai")}
           {:else if !ready}
-            Isi nilai AKA dan AO
+            {t("Isi nilai AKA dan AO")}
           {:else if tieConfirm}
-            Tetap kirim nilai sama
+            {t("Tetap kirim nilai yang sama")}
           {:else}
-            Kirim nilai: AKA {fmt(akaValue)} · AO {fmt(aoValue)}
+            {t("Kirim nilai: AKA {akaValue} · AO {aoValue}", { akaValue: fmt(akaValue), aoValue: fmt(aoValue) })}
           {/if}
         </button>
       {/if}
@@ -749,9 +750,9 @@
       class="w-full max-w-md bg-[#181a20] border border-white/10 rounded-2xl p-5"
       role="dialog"
       aria-modal="true"
-      aria-label={`Pilih kursi juri Tatami ${tatamiNumber}`}
+      aria-label={t("Pilih kursi juri Tatami {number}", { number: tatamiNumber })}
     >
-      <h2 class="text-lg font-black text-white">Kamu juri nomor berapa?</h2>
+      <h2 class="text-lg font-black text-white">{t("Kamu juri nomor berapa?")}</h2>
       <div class="grid {judgeCount === 3 ? 'grid-cols-3' : judgeCount === 7 ? 'grid-cols-4' : 'grid-cols-5'} gap-2 mt-4">
         {#each JUDGE_SEATS as n (n)}
           {@const taken = seatsTakenElsewhere.has(n)}
@@ -765,7 +766,7 @@
                 : 'bg-white/[0.04] text-white border-white/15'}"
           >
             <span class="text-3xl font-black tabular-nums leading-none">{n}</span>
-            {#if taken}<span class="text-[13px] leading-4 font-bold mt-1 text-rose-300">dipakai</span>{/if}
+            {#if taken}<span class="text-[13px] leading-4 font-bold mt-1 text-rose-300">{t("dipakai")}</span>{/if}
           </button>
         {/each}
       </div>
@@ -775,7 +776,7 @@
           onclick={() => (seatPickerOpen = false)}
           class="mt-4 w-full h-11 rounded-xl bg-white/[0.06] border border-white/10 text-zinc-200 font-bold text-sm"
         >
-          Batal
+          {t("Batal")}
         </button>
       {/if}
       <button
@@ -786,7 +787,7 @@
         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18"/>
         </svg>
-        <span>Pilih layar lain</span>
+        <span>{t("Pilih layar lain")}</span>
       </button>
     </div>
   </div>

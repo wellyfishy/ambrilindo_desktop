@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   // Admin Control: watch which buttons the 4 judges press on their sticks (mouse mode) for
   // one tatami, from any device. The kumite control panel scores the sticks and sends its
   // monitor as it computed it (stick_monitor), so this page shows exactly the same votes,
@@ -72,7 +73,7 @@
     if (!s) return "";
     const n = Number(s);
     if (!Number.isNaN(n) && s === String(n)) {
-      return n === 4 ? "Final" : n === 3 ? "Semifinal" : `Babak ${n}`;
+      return n === 4 ? t("Final") : n === 3 ? t("Semifinal") : t("Babak {r}", { r: n });
     }
     return s;
   }
@@ -157,14 +158,14 @@
 </script>
 
 <svelte:head>
-  <title>Monitor stick juri • Tatami {tatamiNumber}</title>
+  <title>{t("Monitor stick juri • Tatami {number}", { number: tatamiNumber })}</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 </svelte:head>
 
 <div class="fixed inset-0 bg-[#0c0e12] text-zinc-100 flex flex-col select-none font-sans overflow-hidden">
   <!-- Header -->
   <VenueHeader role="Monitor stick juri" tatami={tatamiNumber} status={linkStatus}
-    match={live ? [live.matchNumber ? `Partai ${live.matchNumber}` : "", live.round, live.category].filter(Boolean).join(" · ") : ""}
+    match={live ? [live.matchNumber ? t("Partai {no}", { no: live.matchNumber }) : "", live.round, live.category].filter(Boolean).join(" · ") : ""}
     onRefresh={handleManualRefresh} refreshing={isRefreshing} fullscreen />
 
 
@@ -182,7 +183,7 @@
         </div>
         <div class="rounded-xl border px-3 py-2 flex flex-col items-center justify-center font-mono {live.isTimerRunning ? 'border-amber-500/60 bg-amber-500/10' : 'border-white/10 bg-[#13151b]'}">
           <div class="text-2xl font-black tabular-nums {live.isTimerRunning ? 'text-amber-300' : 'text-white'}">{clock(live.timerMs)}</div>
-          <div class="text-[13px] leading-4 font-bold {live.isTimerRunning ? 'text-amber-300' : 'text-zinc-300'}">{live.isTimerRunning ? "Berjalan" : "Yame"}</div>
+          <div class="text-[13px] leading-4 font-bold {live.isTimerRunning ? 'text-amber-300' : 'text-zinc-300'}">{live.isTimerRunning ? t("Berjalan") : t("Yame")}</div>
         </div>
         <div class="rounded-xl border border-red-500/40 bg-red-950/30 px-3 py-2 flex items-center justify-between gap-2 min-w-0">
           <div class="text-3xl font-mono font-black text-red-300 tabular-nums">{live.isKata ? "-" : live.aka.score}</div>
@@ -198,7 +199,7 @@
     <!-- Judge sticks, exactly as the control panel computed them -->
     {#if live?.isKata}
       <div class="flex-1 flex items-center justify-center p-4">
-        <div class="text-lg font-black text-white text-center">Partai kata tidak memakai stick juri</div>
+        <div class="text-lg font-black text-white text-center">{t("Partai kata tidak memakai stick juri")}</div>
       </div>
     {:else if !monitor && savedHistory.length === 0}
       <div class="flex-1 flex items-center justify-center p-4">
@@ -210,7 +211,7 @@
           </div>
           <div>
             <h2 class="text-lg font-black text-white">
-              {linkStatus === "live" ? "Belum ada partai kumite" : "Menyambung ke laptop utama…"}
+              {linkStatus === "live" ? t("Belum ada partai kumite") : t("Menyambung ke laptop utama…")}
             </h2>
           </div>
           <div class="pt-1">
@@ -219,14 +220,14 @@
               onclick={handleManualRefresh}
               class="h-11 px-5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-sm font-bold text-zinc-200 transition cursor-pointer"
             >
-              {isRefreshing ? "Memuat…" : "Muat ulang"}
+              {isRefreshing ? t("Memuat…") : t("Muat ulang")}
             </button>
           </div>
         </div>
       </div>
     {:else if !monitor}
       <div class="px-3 py-2 rounded-xl bg-zinc-800/70 border border-white/10 text-zinc-300 text-sm font-semibold shrink-0">
-        Belum ada partai. Ini riwayat stick yang tersimpan.
+        {t("Belum ada partai. Ini riwayat stick juri yang tersimpan.")}
       </div>
       <div class="admin-monitor flex-1 min-h-0 flex flex-col">
         <JudgeStickMonitor
@@ -247,7 +248,7 @@
     {:else}
       {#if !monitor.mouseMode}
         <div class="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-sm font-semibold shrink-0">
-          Stick juri belum dinyalakan di panel skor
+          {t("Stick juri belum dinyalakan di panel skor")}
         </div>
       {/if}
       <div class="admin-monitor flex-1 min-h-0 flex flex-col">
