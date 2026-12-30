@@ -3,14 +3,15 @@
 // in a session of its own. Mirrors `split_part_share` / `missing_split_parts` in
 // src-tauri/src/db.rs — keep the two in step.
 
+import { t } from "$lib/i18n.svelte";
 import type { EnrichedTimetableCell, SplitPart } from "./types";
 
 export const SPLIT_PART_LABEL: Record<SplitPart, string> = {
-  top: "POOL ATAS",
-  bottom: "POOL BAWAH",
-  final: "FINAL",
-  top_final: "POOL ATAS + FINAL",
-  bottom_final: "POOL BAWAH + FINAL",
+  get top() { return t("POOL ATAS"); },
+  get bottom() { return t("POOL BAWAH"); },
+  get final() { return t("FINAL"); },
+  get top_final() { return t("POOL ATAS + FINAL"); },
+  get bottom_final() { return t("POOL BAWAH + FINAL"); },
 };
 
 /** Fewest entries worth splitting: two per half. */

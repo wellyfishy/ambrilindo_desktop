@@ -1,17 +1,39 @@
+import en from "./lang/en.json";
+
 /**
- * The language of the app. Every text a person reads is written where it is shown, in both
- * languages: `t("Batal", "Cancel")`. A text without its English does not compile.
+ * The language of the app. The code holds the Indonesian text, `t("Batal")`, and every other
+ * language is one file in `lang/`, with the Indonesian text as key. `npm run i18n` lists what is
+ * missing; a test fails on it. A text without translation is shown in Indonesian.
  *
- * Not translated: what is stored or sent (names, categories, days, statuses) and karate words.
+ *   t("Lisensi habis {n} hari lagi", { n })    what differs goes in by name, never glued on
+ *   "{n} partai": { one, other }               singular and plural, chosen by the first number
+ *   t("Kosong", { ctx: "slot" })               key "Kosong|slot": same word, other meaning
+ *
+ * Call `t` where the text is shown, not in a constant outside a component: that would keep the
+ * language of the first moment. In a table of labels use a getter: `get label() { return t("…"); }`.
+ *
+ * Not translated: what is stored, sent or compared (names, categories, statuses).
  */
 export type Language = "id" | "en";
+type Text = string | { one: string; other: string };
+type Params = Record<string, unknown> & { ctx?: string };
+
+const TEXTS: Partial<Record<Language, Record<string, Text>>> = { en };
 
 const KEY = "ambrilindo_language";
+/** In development `localStorage.ambrilindo_language = "[]"` puts every text in brackets: what has none is not marked. */
+const BRACKETS = "[]";
 
 const isLanguage = (v: unknown): v is Language => v === "id" || v === "en";
 
 function read(): Language {
   try {
+    // a QR code of an English laptop opens the phone in English
+    const asked = typeof location !== "undefined" ? new URLSearchParams(location.search).get("lang") : null;
+    if (isLanguage(asked)) {
+      localStorage.setItem(KEY, asked);
+      return asked;
+    }
     const saved = localStorage.getItem(KEY);
     return isLanguage(saved) ? saved : "id";
   } catch {
@@ -19,7 +41,16 @@ function read(): Language {
   }
 }
 
-const current = $state<{ language: Language }>({ language: read() });
+function readBrackets(): boolean {
+  try {
+    return import.meta.env.DEV && localStorage.getItem(KEY) === BRACKETS;
+  } catch {
+    return false;
+  }
+}
+
+const current = $state<{ language: Language }>({ language: "id" });
+const brackets = readBrackets();
 
 function apply(language: Language) {
   current.language = language;
@@ -45,8 +76,19 @@ export function setLanguage(language: Language) {
   }
 }
 
-export function t(id: string, en: string): string {
-  return current.language === "en" ? en : id;
+/** One of a thing? The first number among the parameters decides. */
+function isOne(params: Params | undefined): boolean {
+  for (const v of Object.values(params ?? {})) {
+    if (typeof v === "number" || (typeof v === "string" && /^\d[\d.,]*$/.test(v))) return String(v) === "1";
+  }
+  return false;
+}
+
+export function t(id: string, params?: Params): string {
+  const found = TEXTS[current.language]?.[params?.ctx ? `${id}|${params.ctx}` : id];
+  const text = found === undefined ? id : typeof found === "string" ? found : isOne(params) ? found.one : found.other;
+  const filled = params ? text.replace(/\{(\w+)\}/g, (all, name) => (name in params ? String(params[name] ?? "") : all)) : text;
+  return brackets ? `[${filled}]` : filled;
 }
 
 /** For dates and numbers: day before month in both languages. */

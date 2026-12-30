@@ -1,0 +1,138 @@
+{
+  "src/lib/api_client.ts": [
+    "POST",
+    "HTTP {status}: {statusText}"
+  ],
+  "src/lib/auto_schedule.ts": [
+    "FESTIVAL ({athletes} ATLET, {matches} PARTAI, {minutes} MENIT)",
+    "Pra Usia Dini",
+    "Usia Dini",
+    "Pra Pemula",
+    "Pemula",
+    "Kadet",
+    "Junior",
+    "Under-21",
+    "Senior",
+    "Veteran"
+  ],
+  "src/lib/components/AddEventModal.svelte": [
+    "event"
+  ],
+  "src/lib/components/LandingGateway.svelte": [
+    "Event",
+    "AMBRILINDO KARATE SYSTEM",
+    "Ambrilindo Desktop v3.0"
+  ],
+  "src/lib/components/LicensePanel.svelte": [
+    "AMBR-XXXXX-XXXXX-XXXXX-XXXXX"
+  ],
+  "src/lib/components/RosterSettingsFields.svelte": [
+    "WIB",
+    "WITA",
+    "WIT"
+  ],
+  "src/lib/components/RosterSheet.svelte": [
+    "logo",
+    "FORKI",
+    "Ambrilindo"
+  ],
+  "src/lib/components/TimetableEditorView.svelte": [
+    "Day {idx}",
+    "ALL",
+    "FESTIVAL",
+    "ISHOMA / ISTIRAHAT SIANG",
+    "Pra Usia Dini",
+    "Usia Dini",
+    "Pra Pemula",
+    "Pemula",
+    "Kadet",
+    "Junior",
+    "Under-21",
+    "Senior",
+    "Veteran",
+    "Lainnya",
+    "bottom: {x}px",
+    "top: {bottom}px",
+    "FESTIVAL {merged_title}",
+    "Sesi Festival",
+    "Day {dayNum}",
+    "Tatami {tatami_number}:",
+    "({x} vs {x2})",
+    "Aka",
+    "Ao",
+    "tatami"
+  ],
+  "src/lib/license.svelte.ts": [
+    "Ambrilindo Kata",
+    "Ambrilindo Kumite",
+    "Ambrilindo Drawing",
+    "Kata / Kumite"
+  ],
+  "src/lib/roster_adapter.ts": [
+    "FESTIVAL",
+    "OPEN",
+    "KATA",
+    "KUMITE",
+    "PUTRA",
+    "PUTRI",
+    "ISHOMA",
+    "TIM",
+    "PSRT",
+    "JEDA {wait} MENIT",
+    "JEDA MAGHRIB"
+  ],
+  "src/lib/roster_scheduler.ts": [
+    "PRA_USIA_DINI",
+    "USIA_DINI",
+    "PRA_PEMULA",
+    "PEMULA",
+    "KADET",
+    "JUNIOR",
+    "UNDER_21",
+    "SENIOR",
+    "VETERAN",
+    "LAINNYA",
+    "FESTIVAL_KATA",
+    "FESTIVAL_KUMITE",
+    "KATA_MUDA",
+    "KATA_KADET_KE_ATAS",
+    "KATA_BEREGU",
+    "KUMITE_MUDA",
+    "KUMITE_KADET_JUNIOR",
+    "KUMITE_U21_SENIOR",
+    "KUMITE_BEREGU",
+    "AGE_COHORT",
+    "SINGLE_ELIM_SHARED_BRONZE",
+    "Tidak ada pendaftar",
+    "Hanya 1 peserta/tim (Tidak ditandingkan / Perlu merge)",
+    "TIM",
+    "PSRT",
+    "FESTIVAL_PAIRING",
+    "OPEN_KATA_INDIVIDUAL",
+    "OPEN_KATA_TEAM",
+    "OPEN_KUMITE_INDIVIDUAL",
+    "OPEN_KUMITE_TEAM",
+    "{x} Kata",
+    "{x} Kumite",
+    "PUTRA",
+    "PUTRI"
+  ],
+  "src/lib/roster_settings.ts": [
+    "WIB",
+    "WIT",
+    "WITA",
+    "FESTIVAL"
+  ],
+  "src/lib/roster_sheet.ts": [
+    "FESTIVAL"
+  ],
+  "src/routes/+page.svelte": [
+    "tatami",
+    "bagan",
+    "perguruan",
+    "wasit",
+    "Ambrilindo — {name}",
+    "Port 8000",
+    "Festival"
+  ]
+}

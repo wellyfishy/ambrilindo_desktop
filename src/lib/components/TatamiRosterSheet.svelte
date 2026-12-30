@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   /**
    * Roster for the table of one tatami: A4 portrait, one page per tatami per day, large enough to
    * read from two metres, with room to tick off and to write the real times.
@@ -6,7 +7,8 @@
   import { tick, type Snippet } from "svelte";
   import { AMBRILINDO_LOGO_DATA_URL, FORKI_LOGO_DATA_URL } from "$lib/assets_base64";
   import { clockText, phaseRank, type DaySchedule, type ScheduledClass } from "$lib/roster_scheduler";
-  import { PHASE_LABEL, rosterDay, rosterTitle, rowTone } from "$lib/roster_sheet";
+  import { breakName } from "$lib/timetable_helpers";
+  import { phaseLabels, rosterDay, rosterTitle, rowTone } from "$lib/roster_sheet";
 
   interface Props {
     days: DaySchedule[];
@@ -34,11 +36,11 @@
     for (const item of items) {
       for (; block < item.blockIndex; block++) {
         const b = day.breaks[block];
-        out.push({ bar: `${b.label.toUpperCase()} ${clockText(b.startMin)} – ${clockText(b.endMin)}`, rest: true });
+        out.push({ bar: `${breakName(b.label).toUpperCase()} ${clockText(b.startMin)} – ${clockText(b.endMin)}`, rest: true });
         phase = 0;
       }
       const now = item.isText ? 0 : phaseRank(item);
-      if (now !== phase && now > 0) out.push({ bar: PHASE_LABEL[now], rest: false });
+      if (now !== phase && now > 0) out.push({ bar: phaseLabels()[now], rest: false });
       phase = now;
       out.push({ item });
     }
@@ -70,7 +72,7 @@
 
 <div bind:this={el} style="display: contents;">
   {#each pages as { day, tatami }, i (`${day.dayIndex}-${tatami.tatamiIndex}`)}
-    {@const title = rosterDay({ label: `Hari ${day.dayIndex}`, tanggal: day.dateIso })}
+    {@const title = rosterDay({ label: t("Hari {n}", { n: day.dayIndex }), tanggal: day.dateIso })}
     {#snippet content()}
       <div class="tatami-page">
         <!-- not <header>: the print styles of the app hide those -->
@@ -79,17 +81,17 @@
           {#if !kopLogo}<img src={AMBRILINDO_LOGO_DATA_URL} class="logo wide" alt="" />{/if}
           <div class="who">
             <div class="event">{eventName || kopNama}</div>
-            <div class="when">{title.title}{title.date ? ` • ${title.date}` : ""} • Mulai {clockText(day.startMin)} {timezone}</div>
-            <div class="when">{tatami.totalMatches} Partai • {tatami.totalEntries} Psrt{tatami.totalTeams ? ` + ${tatami.totalTeams} Tim` : ""} • Selesai ±{clockText(tatami.endMin)}</div>
+            <div class="when">{t("{title}{date} • Mulai {time} {timezone}", { title: title.title, date: title.date ? ` • ${title.date}` : "", time: clockText(day.startMin), timezone })}</div>
+            <div class="when">{t("{bouts} partai • {athletes} peserta{teams} • Selesai ±{time}", { bouts: tatami.totalMatches, athletes: tatami.totalEntries, teams: tatami.totalTeams ? ` ${t("+ {n} tim", { n: tatami.totalTeams })}` : "", time: clockText(tatami.endMin) })}</div>
           </div>
-          <div class="number">TATAMI {tatami.tatamiNumber}</div>
+          <div class="number">{t("TATAMI {number}", { number: tatami.tatamiNumber })}</div>
         </div>
-        {#if draft}<div class="draft">DRAF, BELUM LOLOS PEMERIKSAAN</div>{/if}
+        {#if draft}<div class="draft">{t("DRAF, BELUM LOLOS PEMERIKSAAN")}</div>{/if}
         <table>
           <thead>
             <tr>
-              <th class="no">No</th><th class="jam">Est. Jam</th><th class="lama">Durasi</th><th>Kelas Pertandingan</th><th class="psrt">Psrt/Tim</th><th class="prt">Prt</th><th class="cek">Panggil</th
-              ><th class="tulis">Mulai</th><th class="tulis">Selesai</th>
+              <th class="no">{t("No")}</th><th class="jam">{t("Jam")}</th><th class="lama">{t("Lama")}</th><th>{t("Nomor tanding", { ctx: "satu" })}</th><th class="psrt">{t("Peserta")}</th><th class="prt">{t("Partai")}</th><th class="cek">{t("Panggil")}</th
+              ><th class="tulis">{t("Mulai", { ctx: "jam" })}</th><th class="tulis">{t("Selesai", { ctx: "jam" })}</th>
             </tr>
           </thead>
           <tbody>
@@ -103,9 +105,9 @@
                   <td class="jam">{c.startTime}</td>
                   <td class="lama">{c.durationMinutes}m</td>
                   <td class="kelas"
-                    >{#if c.gender}<b class="pill {c.gender === 'PUTRA' ? 'pa' : 'pi'}">{c.gender === "PUTRA" ? "PA" : "PI"}</b>{/if} {rosterTitle(c, merged)}</td
+                    >{#if c.gender}<b class="pill {c.gender === 'PUTRA' ? 'pa' : 'pi'}">{c.gender === "PUTRA" ? t("PA") : t("PI")}</b>{/if} {rosterTitle(c, merged)}</td
                   >
-                  <td class="psrt">{c.entryCount > 0 ? (c.entryUnit === "TIM" ? `${c.entryCount} Tim` : c.entryCount) : ""}</td>
+                  <td class="psrt">{c.entryCount > 0 ? (c.entryUnit === "TIM" ? t("{n} tim", { n: c.entryCount }) : c.entryCount) : ""}</td>
                   <td class="prt">{c.matchCount || ""}</td>
                   <td class="cek"><span></span></td>
                   <td class="tulis"><span></span></td>

@@ -189,7 +189,7 @@ export async function venueFetch(pathOrUrl: string, init: RequestInit = {}): Pro
 }
 
 /** The host laptop is off, or this one is not on its Wi-Fi. */
-const hostAway = () => t("Laptop utama tidak terhubung. Cek Wi-Fi dan laptop utamanya.", "The main laptop is not connected. Check the Wi-Fi and the main laptop.");
+const hostAway = () => t("Laptop utama tidak terhubung. Cek Wi-Fi dan laptop utamanya.");
 
 /** Calls the host's universal RPC dispatcher over HTTP with a 15-second timeout. */
 async function remoteCall<T = any>(command: string, args: Record<string, any> = {}): Promise<T> {
@@ -216,7 +216,7 @@ async function remoteCall<T = any>(command: string, args: Record<string, any> = 
     });
   } catch (err: any) {
     if (err?.name === "AbortError") {
-      throw new Error(t("Laptop utama terlalu lama menjawab. Coba lagi.", "The main laptop took too long to answer. Try again."));
+      throw new Error(t("Laptop utama terlalu lama menjawab. Coba lagi."));
     }
     // the browser only says "Failed to fetch"
     throw err instanceof TypeError ? new Error(hostAway()) : err;
@@ -237,7 +237,7 @@ async function remoteCall<T = any>(command: string, args: Record<string, any> = 
 
   const json = await res.json();
   if (json.status === "error") {
-    throw new Error(json.message || t("Laptop utama tidak bisa menjalankan ini.", "The main laptop cannot do this."));
+    throw new Error(json.message || t("Laptop utama tidak bisa menjalankan ini."));
   }
 
   return json.data as T;

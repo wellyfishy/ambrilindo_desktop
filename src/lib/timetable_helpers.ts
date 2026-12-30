@@ -1,3 +1,4 @@
+import { t } from "$lib/i18n.svelte";
 import { findTimeClashes, formatMinutesToTime, rowConflicts } from "$lib/auto_schedule";
 import type {
   EnrichedTimetableCell,
@@ -49,7 +50,18 @@ export function sessionNumberAt(rows: Pick<EnrichedTimetableRow, "row_type">[], 
 /** Returns true only when a category is placed AND has no missing split parts left. */
 /** The database names days "Day 1, 5 Jan 2026"; on screen and on paper it is "Hari 1, …". */
 export function dayName(label: string): string {
-  return label.replace(/^Day\b/, "Hari");
+  return label.replace(/^(?:Day|Hari)\s+(\d+)/, (_, n) => t("Hari {n}", { n }));
+}
+
+/** A break of the schedule on screen and on paper. In the database it is always ISHOMA or JEDA …, which the time model reads. */
+export function breakName(label: string): string {
+  const text = label.trim();
+  const wait = text.match(/^JEDA (\d+) MENIT$/i);
+  if (wait) return t("JEDA {n} MENIT", { n: wait[1] });
+  if (/^JEDA MAGHRIB$/i.test(text)) return t("JEDA MAGHRIB");
+  if (/^ISHOMA$/i.test(text)) return t("ISHOMA");
+  if (/^ISHOMA \/ ISTIRAHAT SIANG$/i.test(text)) return t("ISHOMA / ISTIRAHAT SIANG");
+  return label;
 }
 
 const START_TIME_KEY = (eventId: number) => `ambrilindo_jadwal_mulai_${eventId}`;

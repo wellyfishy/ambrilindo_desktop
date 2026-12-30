@@ -89,7 +89,7 @@ export function canOpenDiscipline(module: LicenseModule | null): boolean {
 
 export function lockedMessage(module: LicenseModule | null): string {
   const label = module ? MODULE_LABELS[module] : "Kata / Kumite";
-  return t(`Modul ${label} terkunci. Buka menu Lisensi untuk aktivasi.`, `${label} is locked. Open the Licence menu to activate it.`);
+  return t("Modul {label} terkunci. Buka menu Lisensi untuk aktivasi.", { label });
 }
 
 /** Errors raised by the Rust license gate start with "Modul … terkunci". */

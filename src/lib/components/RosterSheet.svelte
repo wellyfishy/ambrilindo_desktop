@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { locale, t } from "$lib/i18n.svelte";
   /**
    * The roster on ONE A4 landscape sheet, always: the days below each other, a column per tatami, and
    * per class its turn, its name and how many take part. The festival is one row per tatami, and no
@@ -10,6 +11,7 @@
   import { clockText, type DaySchedule, type UnscheduledClass } from "$lib/roster_scheduler";
   import { piece } from "$lib/print_design/fields";
   import type { BlockStyle } from "$lib/print_design/types";
+  import { breakName } from "$lib/timetable_helpers";
   import { classLabel, dayParts, daysTitle, hasOpenClasses, rosterDay } from "$lib/roster_sheet";
 
   interface Props {
@@ -62,15 +64,15 @@
   let used = $derived(days.filter((d) => d.tatamis.some((t) => t.items.length > 0)));
   let shown = $derived(used.length > 0 ? used : days);
   /** Nobody entered: that is not worth a place on paper. */
-  let alone = $derived(notPlayed.filter((c) => c.entryCount > 0).map((c) => `${c.category === "FESTIVAL" ? "Festival " : ""}${classLabel(c.name).replace(/ (?=[-+]\d)/g, "\u00a0")}`));
-  const printedAt = new Date().toLocaleString("id-ID", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }).replace(/,/g, "").replace(/(\d{2})\.(\d{2})$/, "$1:$2");
+  let alone = $derived(notPlayed.filter((c) => c.entryCount > 0).map((c) => `${c.category === "FESTIVAL" ? `${t("Festival")} ` : ""}${classLabel(c.name).replace(/ (?=[-+]\d)/g, "\u00a0")}`));
+  const printedAt = new Date().toLocaleString(locale(), { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }).replace(/,/g, "").replace(/(\d{2})\.(\d{2})$/, "$1:$2");
 
   const barTitle = (d: DaySchedule) => {
-    const { title, date } = rosterDay({ label: `Hari ${d.dayIndex}`, tanggal: d.dateIso });
+    const { title, date } = rosterDay({ label: t("Hari {n}", { n: d.dayIndex }), tanggal: d.dateIso });
     return [title, date].filter(Boolean).join(" • ");
   };
-  const totals = (t: DaySchedule["tatamis"][number]) =>
-    [`${t.totalMatches} partai`, t.totalEntries || !t.totalTeams ? `${t.totalEntries} atlet` : "", t.totalTeams ? `${t.totalTeams} tim` : ""].filter(Boolean).join(" • ");
+  const totals = (it: DaySchedule["tatamis"][number]) =>
+    [t("{n} partai", { n: it.totalMatches }), it.totalEntries || !it.totalTeams ? t("{n} atlet", { n: it.totalEntries }) : "", it.totalTeams ? t("{n} tim", { n: it.totalTeams }) : ""].filter(Boolean).join(" • ");
 
   let oneFestival = $derived(hasOpenClasses(shown));
   /** Tatamis below each other instead of beside each other, when there are too many for the width. */
@@ -185,39 +187,39 @@
       <!-- not <header>: the print styles of the app hide those -->
       <div class="roster-head">
         {#if kopLogo && !logoFailed}
-          <img src={kopLogo} class="logo" alt="" {...piece("logo", "Logo event")} data-src="field:logo_roster" onerror={() => (logoFailed = true)} />
+          <img src={kopLogo} class="logo" alt="" {...piece("logo", t("Logo event"))} data-src="field:logo_roster" onerror={() => (logoFailed = true)} />
         {:else}
-          <img src={FORKI_LOGO_DATA_URL} class="logo" alt="FORKI" {...piece("logo", "Logo event")} data-src="field:logo_roster" />
+          <img src={FORKI_LOGO_DATA_URL} class="logo" alt="FORKI" {...piece("logo", t("Logo event"))} data-src="field:logo_roster" />
         {/if}
-        <img src={AMBRILINDO_LOGO_DATA_URL} class="logo wide" alt="Ambrilindo" {...piece("ambrilindo", "Logo Ambrilindo")} data-src="img:ambrilindo" />
+        <img src={AMBRILINDO_LOGO_DATA_URL} class="logo wide" alt="Ambrilindo" {...piece("ambrilindo", t("Logo Ambrilindo"))} data-src="img:ambrilindo" />
         <div class="who">
-          <h3 {...piece("event", "Nama event", "{nama_event}")}>{eventName || kopNama}</h3>
-          {#if eventName && kopNama && kopNama !== eventName}<p {...piece("penyelenggara", "Penyelenggara", "{penyelenggara}")}>{kopNama}</p>{/if}
-          {#if kopAlamat || kopKontak}<p {...piece("alamat", "Alamat dan kontak", "{alamat_kontak}")}>{[kopAlamat.replace(/\s*\n\s*/g, ", "), kopKontak].filter(Boolean).join(" • ")}</p>{/if}
-          <p class="doc" {...piece("judul", "Judul")}>ROSTER PERTANDINGAN</p>
+          <h3 {...piece("event", t("Nama event"), "{nama_event}")}>{eventName || kopNama}</h3>
+          {#if eventName && kopNama && kopNama !== eventName}<p {...piece("penyelenggara", t("Penyelenggara"), "{penyelenggara}")}>{kopNama}</p>{/if}
+          {#if kopAlamat || kopKontak}<p {...piece("alamat", t("Alamat dan kontak"), "{alamat_kontak}")}>{[kopAlamat.replace(/\s*\n\s*/g, ", "), kopKontak].filter(Boolean).join(" • ")}</p>{/if}
+          <p class="doc" {...piece("judul", t("Judul"))}>{t("ROSTER PERTANDINGAN")}</p>
         </div>
-        {#if draft}<div class="draft">DRAF, BELUM LOLOS PEMERIKSAAN</div>{/if}
+        {#if draft}<div class="draft">{t("DRAF, BELUM LOLOS PEMERIKSAAN")}</div>{/if}
       </div>
     {/if}
-    <div class="roster-body" {...box ? {} : piece("isi", "Roster")} data-block>
+    <div class="roster-body" {...box ? {} : piece("isi", t("Roster"))} data-block>
       <div class="roster-flow">
         <div class="roster-days">
           {#each shown as day (day.dayIndex)}
             <section class="roster-day">
-              <div class="day-bar"><b>{barTitle(day)}</b><span>Mulai {clockText(day.startMin)} {timezone}</span></div>
+              <div class="day-bar"><b>{barTitle(day)}</b><span>{t("Mulai {time} {timezone}", { time: clockText(day.startMin), timezone })}</span></div>
               {#each bandsOf(day) as band, n (n)}
                 <table>
                   <thead>
                     <tr>
-                      {#each band.tatamis as t (t.tatamiIndex)}
-                        <th><div><span class="line" data-free>TATAMI {t.tatamiNumber}{#if t.items.length > 0}{" "}<span class="sum">({totals(t)})</span>{/if}</span></div></th>
+                      {#each band.tatamis as it (it.tatamiIndex)}
+                        <th><div><span class="line" data-free>{t("TATAMI {number}", { number: it.tatamiNumber })}{#if it.items.length > 0}{" "}<span class="sum">({totals(it)})</span>{/if}</span></div></th>
                       {/each}
                     </tr>
                   </thead>
                   <tbody>
                     {#each dayParts(band, oneFestival, merged) as { pause, rows }, b (b)}
                       {#if pause}
-                        <tr class="pause"><td colspan={band.tatamis.length}>{pause.label} • {clockText(pause.startMin)} – {clockText(pause.endMin)}</td></tr>
+                        <tr class="pause"><td colspan={band.tatamis.length}>{breakName(pause.label)} • {clockText(pause.startMin)} – {clockText(pause.endMin)}</td></tr>
                       {/if}
                       {#each rows as row, r (r)}
                         <tr>
@@ -244,13 +246,13 @@
           <div class="notes">
             {#if !look?.hide?.includes("catatan")}
               <div class="important">
-                <b>PENTING</b><span>{look?.words?.catatan || "Jadwal bersifat estimasi. Atlet & official wajib berada di area pemanasan 30 menit sebelum partai dimulai."}</span>
+                <b>{t("PENTING")}</b><span>{look?.words?.catatan || t("Jam di jadwal ini perkiraan. Atlet dan official wajib berada di area pemanasan 30 menit sebelum partai dimulai.")}</span>
               </div>
             {/if}
-            {#if waiting.length > 0}<div class="note"><b>Belum dijadwalkan:</b> {waiting.join(", ")}</div>{/if}
-            {#if alone.length > 0}<div class="note"><b>Tidak ditandingkan:</b> {alone.join(", ")}</div>{/if}
+            {#if waiting.length > 0}<div class="note"><b>{t("Belum dijadwalkan:")}</b> {waiting.join(", ")}</div>{/if}
+            {#if alone.length > 0}<div class="note"><b>{t("Tidak dimainkan:")}</b> {alone.join(", ")}</div>{/if}
           </div>
-          <span class="printed">Dicetak: {printedAt} • Ambrilindo</span>
+          <span class="printed">{t("Dicetak: {date} • Ambrilindo", { date: printedAt })}</span>
         </div>
       </div>
     </div>
@@ -258,7 +260,7 @@
 {/snippet}
 
 <div bind:this={el} class="roster-sheets">
-  {@render frame(sheet, 0, 1, { title: daysTitle(shown), start: shown.length > 0 ? `MULAI ${clockText(shown[0].startMin)} ${timezone}` : "" })}
+  {@render frame(sheet, 0, 1, { title: daysTitle(shown), start: shown.length > 0 ? t("MULAI {time} {timezone}", { time: clockText(shown[0].startMin), timezone }) : "" })}
 </div>
 
 <style>

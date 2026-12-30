@@ -1,3 +1,5 @@
+import { t } from "$lib/i18n.svelte";
+
 /**
  * Roster engine: classes and a day configuration in, a structured schedule and its QA report out.
  *
@@ -16,17 +18,19 @@ export type EntryUnit = "TIM" | "PSRT";
 export const AGE_GROUPS = ["PRA_USIA_DINI", "USIA_DINI", "PRA_PEMULA", "PEMULA", "KADET", "JUNIOR", "UNDER_21", "SENIOR", "VETERAN", "LAINNYA"] as const;
 export type AgeGroup = (typeof AGE_GROUPS)[number];
 export const AGE_LABEL: Record<AgeGroup, string> = {
-  PRA_USIA_DINI: "Pra Usia Dini",
-  USIA_DINI: "Usia Dini",
-  PRA_PEMULA: "Pra Pemula",
-  PEMULA: "Pemula",
-  KADET: "Kadet",
-  JUNIOR: "Junior",
-  UNDER_21: "Under 21",
-  SENIOR: "Senior",
-  VETERAN: "Veteran",
-  LAINNYA: "Lainnya",
+  get PRA_USIA_DINI() { return t("Pra Usia Dini"); },
+  get USIA_DINI() { return t("Usia Dini"); },
+  get PRA_PEMULA() { return t("Pra Pemula"); },
+  get PEMULA() { return t("Pemula"); },
+  get KADET() { return t("Kadet"); },
+  get JUNIOR() { return t("Junior"); },
+  get UNDER_21() { return t("Under 21"); },
+  get SENIOR() { return t("Senior"); },
+  get VETERAN() { return t("Veteran"); },
+  get LAINNYA() { return t("Lainnya", { ctx: "usia" }); },
 };
+/** A group as the database names it ("Usia Dini", "Under-21"), in the language of the app. */
+export const groupLabel = (group: string): string => AGE_LABEL[AGE_GROUPS.find((g) => g === group.toUpperCase().replace(/[\s-]+/g, "_")) ?? "LAINNYA"];
 
 export type BracketSystem = "FESTIVAL_PAIRING" | "SINGLE_ELIM_SHARED_BRONZE" | "SINGLE_ELIM_BRONZE_MATCH" | "WKF_REPECHAGE";
 export type DayGroupingMode = "AGE_COHORT" | "DISCIPLINE_FIRST";
@@ -65,15 +69,15 @@ export type DurationKey =
   | "KUMITE_BEREGU";
 
 export const DURATION_PRESETS: { key: DurationKey; label: string; minutes: number }[] = [
-  { key: "FESTIVAL_KATA", label: "Festival Kata", minutes: 2.5 },
-  { key: "FESTIVAL_KUMITE", label: "Festival Kumite", minutes: 2 },
-  { key: "KATA_MUDA", label: "Kata, Pra Usia Dini – Pemula", minutes: 3 },
-  { key: "KATA_KADET_KE_ATAS", label: "Kata, Kadet – Senior", minutes: 4 },
-  { key: "KATA_BEREGU", label: "Kata Beregu", minutes: 5.5 },
-  { key: "KUMITE_MUDA", label: "Kumite, Pra Usia Dini – Pemula", minutes: 3 },
-  { key: "KUMITE_KADET_JUNIOR", label: "Kumite, Kadet – Junior", minutes: 3.5 },
-  { key: "KUMITE_U21_SENIOR", label: "Kumite, Under 21 – Senior", minutes: 4.5 },
-  { key: "KUMITE_BEREGU", label: "Kumite Beregu", minutes: 12 },
+  { key: "FESTIVAL_KATA", get label() { return t("Festival Kata"); }, minutes: 2.5 },
+  { key: "FESTIVAL_KUMITE", get label() { return t("Festival Kumite"); }, minutes: 2 },
+  { key: "KATA_MUDA", get label() { return t("Kata, Pra Usia Dini – Pemula"); }, minutes: 3 },
+  { key: "KATA_KADET_KE_ATAS", get label() { return t("Kata, Kadet – Senior"); }, minutes: 4 },
+  { key: "KATA_BEREGU", get label() { return t("Kata beregu"); }, minutes: 5.5 },
+  { key: "KUMITE_MUDA", get label() { return t("Kumite, Pra Usia Dini – Pemula"); }, minutes: 3 },
+  { key: "KUMITE_KADET_JUNIOR", get label() { return t("Kumite, Kadet – Junior"); }, minutes: 3.5 },
+  { key: "KUMITE_U21_SENIOR", get label() { return t("Kumite, Under 21 – Senior"); }, minutes: 4.5 },
+  { key: "KUMITE_BEREGU", get label() { return t("Kumite beregu"); }, minutes: 12 },
 ];
 
 export interface BreakWindow {
@@ -398,7 +402,7 @@ export function partitionDays(classes: Timed[], config: EventScheduleConfig): { 
     const kata = dayOf.get(`${AGE_LABEL[age]} Kata`);
     const kumite = dayOf.get(`${AGE_LABEL[age]} Kumite`);
     if (kata !== undefined && kumite !== undefined && kata !== kumite)
-      warnings.push(`${AGE_LABEL[age]} terlalu banyak untuk 1 hari: Kata di Hari ${days[kata].dayIndex}, Kumite di Hari ${days[kumite].dayIndex}.`);
+      warnings.push(t("{group} terlalu banyak untuk 1 hari: kata di Hari {kata}, kumite di Hari {kumite}.", { group: AGE_LABEL[age], kata: days[kata].dayIndex, kumite: days[kumite].dayIndex }));
   }
   return { byDay, warnings };
 }
@@ -699,8 +703,8 @@ export function overloadWarnings(days: DaySchedule[]): string[] {
     if (d.tatamis.every((t) => t.items.length === 0) || end(d) <= d.targetEndMin + OVERLOAD_MIN) return [];
     const roomy = days.find((o) => o !== d && end(o) < o.targetEndMin - OVERLOAD_MIN);
     const oldest = AGE_GROUPS.filter((a) => d.tatamis.some((t) => t.items.some((c) => c.ageGroup === a))).pop();
-    const advice = roomy && oldest ? `memindahkan ${AGE_LABEL[oldest]} ke Hari ${roomy.dayIndex}` : "menambah tatami atau menambah hari";
-    return [`Hari ${d.dayIndex} melebihi target ${clockText(d.targetEndMin)} (est. selesai ±${clockText(end(d))}). Disarankan ${advice}.`];
+    const advice = roomy && oldest ? t("memindahkan {group} ke Hari {day}", { group: AGE_LABEL[oldest], day: roomy.dayIndex }) : t("menambah tatami atau menambah hari");
+    return [t("Hari {day} melebihi target {target} (perkiraan selesai {end}). Saran: {advice}.", { day: d.dayIndex, target: clockText(d.targetEndMin), end: clockText(end(d)), advice })];
   });
 }
 
@@ -722,15 +726,15 @@ export function buildSchedule(input: RawClassInput[], config: EventScheduleConfi
 // Stage 5: QA
 // ---------------------------------------------------------------------------
 
-export const QA_NAMES = [
-  "Tidak ada kelas dengan 1 peserta",
-  "Tidak ada baris yang mencampur Kata dan Kumite",
-  `Selisih selesai antar tatami maksimal ${MAX_SPREAD_MIN} menit`,
-  "Tidak ada kelas yang terpotong istirahat",
-  "Urutan fase dan jeda istirahat atlet terpenuhi",
-  "Setiap baris punya nomor, jam, peserta, dan partai",
-  "Total di header sama dengan jumlah barisnya",
-  "Tidak ada rowspan di lembar cetak",
+export const qaNames = () => [
+  t("Tidak ada nomor tanding dengan 1 peserta"),
+  t("Tidak ada baris yang mencampur kata dan kumite"),
+  t("Selisih jam selesai antar tatami paling lama {n} menit", { n: MAX_SPREAD_MIN }),
+  t("Tidak ada nomor tanding yang terpotong istirahat"),
+  t("Urutan nomor tanding dan istirahat atlet terpenuhi"),
+  t("Setiap baris punya nomor, jam, peserta, dan partai"),
+  t("Jumlah di kepala tabel sama dengan isi barisnya"),
+  t("Susunan tabel di lembar cetak benar"),
 ];
 
 export function finishSpread(day: DaySchedule): number {
@@ -740,9 +744,10 @@ export function finishSpread(day: DaySchedule): number {
 
 /** The eight invariants. The last one is about the sheet itself: `markup` is its HTML. */
 export function validateSchedule(days: DaySchedule[], config: Pick<EventScheduleConfig, "sameCohortRestBufferMin">, markup?: string): QaReport {
-  const problems: string[][] = QA_NAMES.map(() => []);
+  const names = qaNames();
+  const problems: string[][] = names.map(() => []);
   for (const day of days) {
-    const all = day.tatamis.flatMap((t) => t.items.map((c) => ({ c, where: `Hari ${day.dayIndex}, Tatami ${t.tatamiNumber} #${c.sequenceNo} ${c.name}` })));
+    const all = day.tatamis.flatMap((it) => it.items.map((c) => ({ c, where: t("Hari {day}, Tatami {tatami} #{no} {name}", { day: day.dayIndex, tatami: it.tatamiNumber, no: c.sequenceNo, name: c.name }) })));
     for (const { c, where } of all) {
       if (!c.isText && c.entryCount < 2) problems[0].push(`${where} (${c.entryCount})`);
       const upper = c.name.toUpperCase();
@@ -759,22 +764,22 @@ export function validateSchedule(days: DaySchedule[], config: Pick<EventSchedule
     const longest = Math.max(0, ...classes.map((x) => x.c.durationMinutes));
     const excused = classes.length < day.tatamis.length || longest > 2 * (total - longest);
     if (spread > MAX_SPREAD_MIN && !excused)
-      problems[2].push(`Hari ${day.dayIndex}: ${spread} menit (${day.tatamis.map((t) => `T${t.tatamiNumber} ${clockText(t.endMin)}`).join(", ")})`);
+      problems[2].push(t("Hari {day}: {spread} menit ({ends})", { day: day.dayIndex, spread, ends: day.tatamis.map((t) => `T${t.tatamiNumber} ${clockText(t.endMin)}`).join(", ") }));
 
     for (const early of classes)
       for (const late of classes) {
         const gap = restBetween(early.c, late.c, config.sameCohortRestBufferMin);
         if (gap !== null && late.c.startMin < early.c.endMin + gap)
-          problems[4].push(`${late.where} mulai ${late.c.startTime}, seharusnya ${gap} menit setelah ${early.c.name} (${early.c.endTime})`);
+          problems[4].push(t("{where} mulai {startTime}, seharusnya {gap} menit setelah {name} ({endTime})", { where: late.where, startTime: late.c.startTime, gap, name: early.c.name, endTime: early.c.endTime }));
       }
 
-    for (const t of day.tatamis) {
-      const sum = tatamiTotals(t.items);
-      if (sum.totalMatches !== t.totalMatches || sum.totalEntries !== t.totalEntries || sum.totalTeams !== t.totalTeams)
-        problems[6].push(`Hari ${day.dayIndex}, Tatami ${t.tatamiNumber}`);
+    for (const it of day.tatamis) {
+      const sum = tatamiTotals(it.items);
+      if (sum.totalMatches !== it.totalMatches || sum.totalEntries !== it.totalEntries || sum.totalTeams !== it.totalTeams)
+        problems[6].push(t("Hari {day}, Tatami {tatami}", { day: day.dayIndex, tatami: it.tatamiNumber }));
     }
   }
-  if (markup !== undefined && /\browspan\s*=/i.test(markup)) problems[7].push("Lembar cetak memakai rowspan");
-  const checks = QA_NAMES.map((name, i) => ({ id: i + 1, name, ok: problems[i].length === 0, problems: problems[i] }));
+  if (markup !== undefined && /\browspan\s*=/i.test(markup)) problems[7].push(t("Ada sel tabel yang tergabung"));
+  const checks = names.map((name, i) => ({ id: i + 1, name, ok: problems[i].length === 0, problems: problems[i] }));
   return { ok: checks.every((c) => c.ok), checks };
 }

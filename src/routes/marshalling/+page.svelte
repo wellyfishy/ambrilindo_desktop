@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { locale, t } from "$lib/i18n.svelte";
   import { onMount, onDestroy } from "svelte";
   import { page } from "$app/state";
   import VenueHeader from "$lib/components/VenueHeader.svelte";
@@ -12,7 +13,7 @@
   let isLoading = $state(true);
   let httpOk = $state(false);
   let isSendingCall = $state(false);
-  let currentTime = $state(new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+  let currentTime = $state(new Date().toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
   let timerInterval: any = null;
   let refreshInterval: any = null;
   let socket: TatamiSocket | null = null;
@@ -66,7 +67,7 @@
   onMount(async () => {
     // Clock
     timerInterval = setInterval(() => {
-      currentTime = new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      currentTime = new Date().toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit", second: "2-digit" });
     }, 1000);
 
     // Initial Load

@@ -169,12 +169,12 @@ describe("sheets", () => {
   it("is short: start, break, one warning, and who has no opponent", () => {
     const t = text(master);
     for (const part of ["ROSTER PERTANDINGAN", "Hari 1 Mulai 08:00 WITA", "ISHOMA • 12:00 – 13:00", "30 menit sebelum partai dimulai"]) expect(t).toContain(part);
-    expect(t).toMatch(/Tidak ditandingkan: Senior Kata Perorangan Putra, .*Festival Usia Dini Kumite -45 Kg Putra/);
+    expect(t).toMatch(/Tidak dimainkan: Senior Kata Perorangan Putra, .*Festival Usia Dini Kumite -45 Kg Putra/);
     // nobody entered
     expect(t).not.toMatch(/[:,] Kadet Kata Perorangan Putri/);
     for (const gone of ["Legenda", "Psrt", "Selesai Pagi", "MERGE"]) expect(t).not.toContain(gone);
     expect(t).not.toContain("DRAF");
-    expect(text(perTatami)).toContain("No Est. Jam Durasi Kelas Pertandingan Psrt/Tim Prt Panggil Mulai Selesai");
+    expect(text(perTatami)).toContain("No Jam Lama Nomor tanding Peserta Partai Panggil Mulai Selesai");
     expect(text(perTatami)).toContain("FESTIVAL KATA");
   });
 });

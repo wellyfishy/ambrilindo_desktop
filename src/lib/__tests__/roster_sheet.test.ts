@@ -33,7 +33,7 @@ describe("printed roster", () => {
     // done at 10:00, on again after lunch: that tatami had its break
     expect(kinds([row(cat(1, 1, "A", 60), cat(2, 2, "B", 180)), lunch, later])).toEqual([]);
     expect(kinds([], null)).toEqual([]);
-    expect(kinds([row({ ...cat(1, 1, "SENIOR - KATA PERORANGAN PUTRA", 15), atlet_count: 1 })])).toEqual(["1 kategori tanpa lawan"]);
+    expect(kinds([row({ ...cat(1, 1, "SENIOR - KATA PERORANGAN PUTRA", 15), atlet_count: 1 })])).toEqual(["1 nomor tanding tanpa lawan"]);
   });
 
   it("writes the date once, in Indonesian", () => {

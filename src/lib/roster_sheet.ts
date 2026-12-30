@@ -2,6 +2,7 @@
  * What the printed roster sheets show: names, dates, colours, rows, and
  * what the organiser should still settle. The schedule itself is read by roster_adapter.ts.
  */
+import { locale, t } from "$lib/i18n.svelte";
 import { computeColumnTimes, formatMinutesToTime, isBreakText } from "$lib/auto_schedule";
 import type { BreakWindow, DaySchedule, ScheduledClass } from "$lib/roster_scheduler";
 import { dayName } from "$lib/timetable_helpers";
@@ -25,7 +26,7 @@ export function rosterDay(day: { label: string; tanggal: string | null }): { tit
   const [title, ...rest] = dayName(day.label).split(",");
   const m = (day.tanggal || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
   const date = m
-    ? new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString("id-ID", { weekday: "long", day: "numeric", month: "long", year: "numeric" })
+    ? new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString(locale(), { weekday: "long", day: "numeric", month: "long", year: "numeric" })
     : day.tanggal || rest.join(",").trim();
   return { title: title.trim(), date };
 }
@@ -54,7 +55,7 @@ export function rowTone(c: Pick<ScheduledClass, "category" | "discipline" | "isT
   return c.isText ? "text" : c.discipline === "KATA" ? "kata" : "kum";
 }
 
-export const PHASE_LABEL = ["", "FESTIVAL KATA", "FESTIVAL KUMITE", "KATA PERORANGAN", "KATA BEREGU", "KUMITE PERORANGAN", "KUMITE BEREGU"];
+export const phaseLabels = () => ["", t("FESTIVAL KATA"), t("FESTIVAL KUMITE"), t("KATA PERORANGAN"), t("KATA BEREGU"), t("KUMITE PERORANGAN"), t("KUMITE BEREGU")];
 
 /** One place on the one-page roster. */
 export interface PaperItem {
@@ -106,8 +107,8 @@ export function dayParts(day: DaySchedule, oneFestival: boolean, merged?: Map<nu
 export function daysTitle(days: Pick<DaySchedule, "dayIndex" | "dateIso">[]): string {
   if (days.length === 0) return "";
   const [first, last] = [days[0], days[days.length - 1]];
-  const { title, date } = rosterDay({ label: `Hari ${first.dayIndex}`, tanggal: first.dateIso });
-  return days.length > 1 ? `HARI ${first.dayIndex}–${last.dayIndex}` : [title.toUpperCase(), date].filter(Boolean).join(" • ");
+  const { title, date } = rosterDay({ label: t("Hari {n}", { n: first.dayIndex }), tanggal: first.dateIso });
+  return days.length > 1 ? t("HARI {from}–{to}", { from: first.dayIndex, to: last.dayIndex }) : [title.toUpperCase(), date].filter(Boolean).join(" • ");
 }
 
 /** Shortest stop that counts as a lunch break, and the hours in which it has to fall. */
@@ -158,19 +159,19 @@ export function dayWarnings(
   if (nonStop.length > 0) {
     const from = formatMinutesToTime(Math.min(...nonStop.map((n) => n.from)));
     const to = formatMinutesToTime(Math.max(...nonStop.map((n) => n.to)));
-    const where = nonStop.length < working ? ` di Tatami ${nonStop.map((n) => n.tatami).join(", ")}` : "";
+    const where = nonStop.length < working ? ` ${t("di Tatami {list}", { list: nonStop.map((n) => n.tatami).join(", ") })}` : "";
     out.push({
       kind: "lunch",
-      short: `Belum ada istirahat siang${where}`,
-      text: `${name} belum ada istirahat siang${where} (${from}–${to}).`,
+      short: t("Belum ada istirahat siang{where}", { where }),
+      text: t("{name} belum ada istirahat siang{where} ({from}–{to}).", { name, where, from, to }),
     });
   }
-  if (!day.tanggal) out.push({ kind: "date", short: "Tanggal belum diisi", text: `Tanggal ${name} belum diisi.` });
+  if (!day.tanggal) out.push({ kind: "date", short: t("Tanggal belum diisi"), text: t("Tanggal {name} belum diisi.", { name }) });
   if (alone.size > 0) {
     out.push({
       kind: "alone",
-      short: `${alone.size} kategori tanpa lawan`,
-      text: `Belum ada lawan: ${[...alone].join(", ")}.`,
+      short: t("{n} nomor tanding tanpa lawan", { n: alone.size }),
+      text: t("Belum ada lawan: {list}.", { list: [...alone].join(", ") }),
     });
   }
   return out;

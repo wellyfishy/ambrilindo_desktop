@@ -5,13 +5,13 @@
   import { dim, glideHeight, growIn, growOut, isCalm, retype, swapIn, swapOut } from "$lib/motion";
   import type { DemoEventPreset } from "$lib/types";
 
-  const DEFAULT_DEMO_NAME = t("KEJUARAAN KARATE DEMO AMBRILINDO 2026", "AMBRILINDO DEMO KARATE CHAMPIONSHIP 2026");
+  const DEFAULT_DEMO_NAME = t("KEJUARAAN KARATE DEMO AMBRILINDO 2026");
   const TATAMI_PRESETS = [0, 1, 2, 3, 4, 6, 8];
   // Read once: the language is only changed on the landing page, while no dialog is open.
-  const PARTS = [t("Atlet", "Athletes"), t("Bagan", "Brackets"), t("Jadwal", "Schedule"), t("Hasil", "Results")];
+  const PARTS = [t("Atlet"), t("Bagan"), t("Jadwal"), t("Hasil")];
   const PRESETS: { id: DemoEventPreset; title: string; has: string[] }[] = [
-    { id: "ready", title: t("Siap pakai", "Ready to use"), has: PARTS },
-    { id: "raw", title: t("Belum drawing", "Not drawn yet"), has: PARTS.slice(0, 1) },
+    { id: "ready", title: t("Siap pakai"), has: PARTS },
+    { id: "raw", title: t("Belum drawing"), has: PARTS.slice(0, 1) },
   ];
 
   interface Props {
@@ -61,7 +61,7 @@
     errorMessage = "";
     const trimmedNama = namaEvent.trim();
     if (!trimmedNama) {
-      errorMessage = t("Nama event / kejuaraan wajib diisi.", "Enter the name of the event.");
+      errorMessage = t("Nama event / kejuaraan wajib diisi.");
       return;
     }
     const normalizedKode = kodeEvent.trim().toUpperCase();
@@ -79,7 +79,7 @@
         errorMessage = hostWords(err);
       }
     } catch (e: any) {
-      errorMessage = hostWords(typeof e === "string" ? e : e?.message || t("Gagal membuat event.", "The event could not be created."));
+      errorMessage = hostWords(typeof e === "string" ? e : e?.message || t("Gagal membuat event."));
     }
   }
 
@@ -113,14 +113,14 @@
             <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
           </svg>
         </div>
-        <h3 id="add-event-modal-title" class="text-lg font-black text-white tracking-tight">{t("Tambah event baru", "Add a new event")}</h3>
+        <h3 id="add-event-modal-title" class="text-lg font-black text-white tracking-tight">{t("Tambah event baru")}</h3>
       </div>
       <button
         type="button"
         onclick={onClose}
         disabled={isSubmitting}
         class="w-11 h-11 -my-2 -mr-2 rounded-xl text-zinc-400 hover:text-white hover:bg-white/[0.06] transition flex items-center justify-center disabled:opacity-40 cursor-pointer"
-        aria-label={t("Tutup", "Close")}
+        aria-label={t("Tutup")}
       >
         <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
           <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -139,7 +139,7 @@
           ? 'text-black'
           : 'text-zinc-400 hover:text-white'}"
       >
-        {t("Event Kosong", "Empty event")}
+        {t("Event Kosong")}
       </button>
       <button
         type="button"
@@ -149,7 +149,7 @@
           ? 'text-black'
           : 'text-zinc-400 hover:text-white'}"
       >
-        {t("Event Demo", "Demo event")}
+        {t("Event Demo")}
       </button>
     </div>
 
@@ -164,7 +164,7 @@
     <form onsubmit={(e) => { e.preventDefault(); handleSubmit(); }} class="space-y-4">
       <div class="space-y-1.5">
         <label for="event-name-input" class="text-sm font-bold text-zinc-300 block">
-          {t("Nama Event / Kejuaraan", "Event name")} <span class="text-rose-400">*</span>
+          {t("Nama Event / Kejuaraan")} <span class="text-rose-400">*</span>
         </label>
         <input
           use:focusOnMount
@@ -173,7 +173,7 @@
           type="text"
           bind:value={namaEvent}
           oninput={() => (errorMessage = "")}
-          placeholder={mode === "demo" ? DEFAULT_DEMO_NAME : t("Contoh: AMBRILINDO OPEN 2026", "Example: AMBRILINDO OPEN 2026")}
+          placeholder={mode === "demo" ? DEFAULT_DEMO_NAME : t("Contoh: AMBRILINDO OPEN 2026")}
           class="w-full bg-[#111215] border border-white/[0.1] text-white text-sm px-3.5 h-11 rounded-xl outline-none focus:border-white transition select-text"
           required
         />
@@ -181,7 +181,7 @@
 
       <div class="space-y-1.5">
         <label for="event-code-input" class="text-sm font-bold text-zinc-300 block">
-          {t("Kode Event (Opsional)", "Event code (optional)")}
+          {t("Kode Event (Opsional)")}
         </label>
         <input
           id="event-code-input"
@@ -189,7 +189,7 @@
           type="text"
           bind:value={kodeEvent}
           oninput={() => (errorMessage = "")}
-          placeholder={mode === "demo" ? t("Dibuat otomatis: DEMO-…", "Made automatically: DEMO-…") : t("Dibuat otomatis kalau dikosongkan", "Made automatically if left empty")}
+          placeholder={mode === "demo" ? t("Dibuat otomatis: DEMO-…") : t("Dibuat otomatis kalau dikosongkan")}
           class="w-full bg-[#111215] border border-white/[0.1] text-white text-sm px-3.5 h-11 rounded-xl outline-none focus:border-white transition uppercase placeholder:normal-case select-text"
         />
       </div>
@@ -197,8 +197,8 @@
       <div class="swap" use:glideHeight={mode}>
         {#if mode === "empty"}
           <div in:swapIn={{ from: -1 }} out:swapOut={{ to: -1 }} class="space-y-2">
-            <span class="text-sm font-bold text-zinc-300 block">{t("Jumlah tatami", "Number of tatami")}</span>
-            <div class="relative grid grid-cols-7 gap-2" role="radiogroup" aria-label={t("Jumlah tatami", "Number of tatami")}>
+            <span class="text-sm font-bold text-zinc-300 block">{t("Jumlah tatami")}</span>
+            <div class="relative grid grid-cols-7 gap-2" role="radiogroup" aria-label={t("Jumlah tatami")}>
               <span class="chosen tatami" style:--at={TATAMI_PRESETS.indexOf(initialTatamis)} aria-hidden="true"></span>
               {#each TATAMI_PRESETS as count (count)}
                 {@const selected = initialTatamis === count}
@@ -221,8 +221,8 @@
 
         {#if mode === "demo"}
           <div in:swapIn={{ from: 1 }} out:swapOut={{ to: 1 }} class="space-y-2">
-            <span class="text-sm font-bold text-zinc-300 block">{t("Isi contoh", "Sample data")}</span>
-            <div class="relative grid auto-rows-fr gap-2" role="radiogroup" aria-label={t("Isi contoh", "Sample data")}>
+            <span class="text-sm font-bold text-zinc-300 block">{t("Isi contoh")}</span>
+            <div class="relative grid auto-rows-fr gap-2" role="radiogroup" aria-label={t("Isi contoh")}>
               <span class="chosen preset" style:--at={PRESETS.findIndex((p) => p.id === preset)} aria-hidden="true"></span>
               {#each PRESETS as p (p.id)}
                 {@const selected = preset === p.id}
@@ -261,7 +261,7 @@
           disabled={isSubmitting}
           class="h-11 px-5 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-300 border border-white/[0.1] font-semibold text-sm rounded-xl transition cursor-pointer disabled:opacity-40"
         >
-          {t("Batal", "Cancel")}
+          {t("Batal")}
         </button>
         <button
           type="submit"
@@ -269,9 +269,9 @@
           class="{isSubmitting ? 'working' : ''} h-11 px-5 bg-white hover:bg-zinc-200 text-black font-bold text-sm rounded-xl shadow-md transition flex items-center cursor-pointer"
         >
           {#if isSubmitting}
-            <span>{mode === "demo" ? t("Membuat Event Demo...", "Creating demo event…") : t("Menyimpan...", "Saving…")}</span>
+            <span>{mode === "demo" ? t("Membuat Event Demo...") : t("Menyimpan...")}</span>
           {:else}
-            {t("Buat Event", "Create")}<span class="extra" class:open={mode === "demo"} aria-hidden={mode !== "demo"}><span>&nbsp;{t("Demo", "demo")}</span></span>{#if language() === "en"}&nbsp;event{/if}
+            {t("Buat Event")}<span class="extra" class:open={mode === "demo"} aria-hidden={mode !== "demo"}><span>&nbsp;{t("Demo")}</span></span>{#if language() === "en"}&nbsp;event{/if}
           {/if}
         </button>
       </div>

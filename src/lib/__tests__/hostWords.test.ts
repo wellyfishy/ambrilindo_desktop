@@ -10,9 +10,9 @@ afterEach(() => setLanguage("id"));
 describe("language", () => {
   it("starts in Indonesian and changes at once", () => {
     expect(language()).toBe("id");
-    expect(t("Batal", "Cancel")).toBe("Batal");
+    expect(t("Batal")).toBe("Batal");
     setLanguage("en");
-    expect(t("Batal", "Cancel")).toBe("Cancel");
+    expect(t("Batal")).toBe("Cancel");
     expect(eventStatus({ total_matches: 1200, finished_matches: 4 } as EventOverview)).toBe("4 of 1,200 bouts");
   });
   it("names the languages in English, whatever is chosen", () => {

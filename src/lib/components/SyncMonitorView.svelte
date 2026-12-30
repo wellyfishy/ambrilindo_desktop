@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { locale, t } from "$lib/i18n.svelte";
   import { onDestroy, onMount, untrack } from "svelte";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { invoke, isClientMode } from "$lib/api_client";
@@ -51,7 +52,7 @@
   const WEB = "ambrilindo.com";
   const client = isClientMode();
   const toast = (message: string) => onShowToast?.(message);
-  const number = new Intl.NumberFormat("id-ID");
+  const number = { format: (n: number) => n.toLocaleString(locale()) };
 
   const nothing: Data = {
     config: { mode: "production", url: "", label: "" },

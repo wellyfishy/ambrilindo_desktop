@@ -78,8 +78,8 @@
 
   function roleLabel(role: string): string {
     return role.startsWith("admin_tatami_")
-      ? `Admin Tatami ${role.replace("admin_tatami_", "")}`
-      : "Admin Utama";
+      ? t("Admin Tatami {number}", { number: role.replace("admin_tatami_", "") })
+      : t("Admin utama");
   }
 
   function isRoleValidForTatamis(role: string, list: TatamiItem[]): boolean {
@@ -103,20 +103,20 @@
     let next = remembered;
     if (!isRoleValidForTatamis(remembered, tatamis)) {
       next = "admin_utama";
-      showToast(`${roleLabel(remembered)} tidak ada di event ini. Role kembali ke Admin Utama.`);
+      showToast(t("{role} tidak ada di event ini. Peranmu kembali ke admin utama.", { role: roleLabel(remembered) }));
     } else if (eventChanged && next !== previous) {
-      showToast(`Role di event ini: ${roleLabel(next)}`);
+      showToast(t("Peranmu di event ini: {role}", { role: roleLabel(next) }));
     }
     activeRole = next;
     rolesByEvent[eventId] = next;
     persistRolesByEvent();
   }
 
-  const DEFAULT_CHANNEL: ActiveChannel = {
+  const DEFAULT_CHANNEL: ActiveChannel = $derived({
     type: "tatami",
     id: "tatami-manager",
-    name: "Tatami",
-  };
+    name: t("Tatami"),
+  });
 
   /**
    * A bracket that is gone (deleted, another event) must not stay open: the main bracket of its
@@ -139,7 +139,7 @@
   let activeChannel = $state<ActiveChannel>({
     type: "tatami",
     id: "tatami-manager",
-    name: "Tatami",
+    name: t("Tatami"),
   });
 
   // Tournament Data State
@@ -176,7 +176,7 @@
       type: "bagan",
       id: targetId,
       name: found?.nama_bagan || fallbackName || `bagan-${targetId}`,
-      subtitle: `Bagan [${code}]`,
+      subtitle: t("Bagan [{code}]", { code }),
     });
   }
 
@@ -195,7 +195,7 @@
   function openCategoryBagan(categoryId: number, categoryName: string) {
     const ofCategory = bagans.filter((b) => b.nomor_tanding_id === categoryId);
     if (ofCategory.length === 0) {
-      showToast(`Nomor tanding "${categoryName}" belum memiliki bagan (belum di-drawing).`);
+      showToast(t("{name} belum punya bagan. Lakukan drawing dulu.", { name: categoryName }));
       return;
     }
     const nonRepechage = ofCategory.filter((b) => !/REFERCHANGE|REPECHAGE/i.test(b.nama_bagan || ""));
@@ -216,7 +216,7 @@
     }
     appMode = "solo";
     setConnectionConfig("solo");
-    showToast("Semua perangkat diputus. Event tetap bisa dipakai di laptop ini.");
+    showToast(t("Semua perangkat diputus. Event tetap bisa dipakai di laptop ini."));
   }
 
   // Toast State
@@ -252,7 +252,7 @@
     manualDrawingModal = false;
     if (selectedEventId) await selectEvent(selectedEventId);
     focusDrawnBagan({ focusCategoryId: category.id });
-    showToast(`Bagan ${category.nama_nomor_tanding} disimpan (${knockoutBouts([category])} partai).`);
+    showToast(t("Bagan {name} disimpan ({n} partai).", { name: category.nama_nomor_tanding, n: knockoutBouts([category]) }));
   }
 
   async function handleDrawingComplete(opts?: { focusCategoryId?: number; focusBaganId?: number; silentToast?: boolean }) {
@@ -261,7 +261,7 @@
     }
     focusDrawnBagan(opts);
     if (!opts?.silentToast) {
-      showToast("Bagan tersimpan");
+      showToast(t("Bagan tersimpan"));
     }
   }
 
@@ -336,7 +336,7 @@
       setConnectionConfig("solo");
     } catch (err) {
       console.error("Gagal menghentikan server:", err);
-      showToast(t("Perangkat belum bisa diputuskan. Coba lagi.", "The devices could not be disconnected. Try again."));
+      showToast(t("Perangkat belum bisa diputuskan. Coba lagi."));
     }
   }
 
@@ -346,10 +346,7 @@
    * operator when it did not work.
    */
   async function joinHost(url: string, last?: { eventId?: number; eventName?: string }): Promise<string | null> {
-    const unreachable = t(
-      "Laptop utama tidak menjawab. Pastikan event-nya sudah dibuka dan Wi-Fi kedua laptop sama.",
-      "The main laptop does not answer. Check that the event is open there and that both laptops use the same Wi-Fi.",
-    );
+    const unreachable = t("Laptop utama tidak menjawab. Pastikan event-nya sudah dibuka dan Wi-Fi kedua laptop sama.");
     let health: { status?: string; event_id?: number | null; pin_required?: boolean };
     try {
       const res = await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(4000), cache: "no-store" });
@@ -359,10 +356,7 @@
       return unreachable;
     }
     if (health.pin_required) {
-      return t(
-        "Laptop utama memakai PIN. Di laptop utama, buka Sambungkan perangkat dan matikan PIN, lalu coba lagi.",
-        "The main laptop uses a PIN. On the main laptop, press the QR button at the bottom left, turn the PIN off and try again.",
-      );
+      return t("Laptop utama memakai PIN. Di laptop utama, buka Sambungkan perangkat dan matikan PIN, lalu coba lagi.");
     }
 
     let events: EventItem[];
@@ -372,12 +366,12 @@
     } catch (err) {
       console.error("Gagal memuat data dari laptop utama:", err);
       setConnectionConfig("solo", LOCAL_HOST_URL);
-      return t("Data event dari laptop utama belum bisa dibuka. Coba lagi.", "The event data on the main laptop could not be opened. Try again.");
+      return t("Data event dari laptop utama belum bisa dibuka. Coba lagi.");
     }
 
     hostUrl = url;
     initLiveSync(url);
-    databaseSummary = { db_path: `Remote Host (${url})`, media_path: `${url}/media`, events };
+    databaseSummary = { db_path: t("Laptop utama ({url})", { url }), media_path: `${url}/media`, events };
     selectedEventId = null;
     tatamis = [];
     bagans = [];
@@ -463,11 +457,11 @@
       if (summary) {
         databaseSummary = summary;
         await selectInitialEvent(summary);
-        showToast(t("File data event dibuka", "Event data file opened"));
+        showToast(t("File data event dibuka"));
       }
     } catch (err: any) {
       console.error("Gagal memuat database:", err);
-      showToast(t("File itu tidak bisa dibuka. Pilih file data event Ambrilindo.", "That file cannot be opened. Choose an Ambrilindo event data file."));
+      showToast(t("File itu tidak bisa dibuka. Pilih file data event Ambrilindo."));
     }
   }
 
@@ -522,7 +516,7 @@
       // Never keep showing the previous event's tatamis and brackets under this one.
       tatamis = [];
       bagans = withFestivalBagan([], eventId);
-      showToast(t("Gagal memuat data event. Coba pilih event lagi.", "The event data could not be loaded. Choose the event again."));
+      showToast(t("Gagal memuat data event. Coba pilih event lagi."));
     }
     isEventLoading = false;
     applyRoleForEvent(eventId, eventChanged);
@@ -578,7 +572,7 @@
     if (!list || selectedEventId === null) return;
     if (!list.some((e) => e.id === selectedEventId)) {
       await handleEventDeleted(selectedEventId);
-      showToast("Event yang dibuka sudah tidak ada di database. Daftar event diperbarui.");
+      showToast(t("Event yang tadi dibuka sudah tidak ada. Daftar event diperbarui."));
     }
   }
 
@@ -603,10 +597,7 @@
         });
         newEv = res.event;
         const people = res.people ?? res.athletes;
-        toastMessage = t(
-          `Event demo "${newEv.nama_event}" dibuat: ${people} atlet, ${res.categories} nomor tanding${res.bagans > 0 ? `, ${res.bagans} bagan` : ""}.`,
-          `Demo event "${newEv.nama_event}" created: ${people} athletes, ${res.categories} categories${res.bagans > 0 ? `, ${res.bagans} brackets` : ""}.`,
-        );
+        toastMessage = t("Event demo \"{nama_event}\" dibuat: {people} atlet, {categories} nomor tanding{brackets}.", { nama_event: newEv.nama_event, people, categories: res.categories, brackets: res.bagans > 0 ? `, ${t("{n} bagan", { n: res.bagans })}` : "" });
       } else {
         newEv = await invoke<EventItem>("create_event", {
           namaEvent: nama,
@@ -614,16 +605,16 @@
         });
         const requestedTatamis = Math.max(0, Math.min(12, Math.floor(options?.initialTatamis ?? 0)));
         let createdTatamis = 0;
-        for (let t = 1; t <= requestedTatamis; t++) {
+        for (let number = 1; number <= requestedTatamis; number++) {
           try {
-            await invoke("create_tatami", { eventId: newEv.id, tatamiNumber: t });
+            await invoke("create_tatami", { eventId: newEv.id, tatamiNumber: number });
             createdTatamis++;
           } catch (tErr) {
             console.warn(`Gagal membuat Tatami ${t} awal:`, tErr);
           }
         }
         const tatamiPart = createdTatamis > 0 ? ` (${createdTatamis} tatami)` : "";
-        toastMessage = t(`Event "${newEv.nama_event}" berhasil dibuat${tatamiPart}!`, `Event "${newEv.nama_event}" created${tatamiPart}.`);
+        toastMessage = t("Event \"{nama_event}\" berhasil dibuat{tatamiPart}!", { nama_event: newEv.nama_event, tatamiPart });
       }
 
       if (databaseSummary) {
@@ -637,7 +628,7 @@
       showToast(toastMessage);
       if (appMode === "landing") await openHere(newEv.id);
     } catch (err: any) {
-      const msg = typeof err === "string" ? err : err?.message || t("Gagal menambahkan event.", "The event could not be added.");
+      const msg = typeof err === "string" ? err : err?.message || t("Gagal menambahkan event.");
       return msg;
     } finally {
       isCreatingEvent = false;
@@ -651,21 +642,21 @@
     "summary_bagan", "summary_juara", "cetak", "sync", "master", "bagan", "festival",
   ];
 
-  const CHANNEL_LABELS: Partial<Record<ActiveChannel["type"], string>> = {
-    tatami: "Tatami",
-    roster: "Atlet",
-    contingent: "Kontingen",
-    perguruan: "Perguruan",
-    nomor_tanding: "Nomor tanding",
-    timetable: "Jadwal",
-    wasit: "Wasit dan juri",
-    summary_bagan: "Juara per bagan",
-    summary_juara: "Juara umum",
-    cetak: "Cetak",
-    sync: "Sinkronisasi web",
-    master: "Cadangan & Reset",
-    festival: "Roster festival",
-  };
+  const CHANNEL_LABELS: Partial<Record<ActiveChannel["type"], string>> = $derived({
+    tatami: t("Tatami"),
+    roster: t("Atlet"),
+    contingent: t("Kontingen"),
+    perguruan: t("Perguruan"),
+    nomor_tanding: t("Nomor tanding"),
+    timetable: t("Jadwal"),
+    wasit: t("Wasit dan juri"),
+    summary_bagan: t("Juara per bagan"),
+    summary_juara: t("Juara umum"),
+    cetak: t("Cetak"),
+    sync: t("Sinkronisasi web"),
+    master: t("Cadangan dan reset"),
+    festival: t("Roster festival"),
+  });
 
   async function handleSelectChannel(channel: ActiveChannel) {
     const label = CHANNEL_LABELS[channel.type];
@@ -776,7 +767,7 @@
         try {
           let restored: ActiveChannel = JSON.parse(savedChannel);
           // The "Buku hasil" channel was folded into "Cetak".
-          if ((restored.type as string) === "buku_hasil") restored = { type: "cetak", id: "cetak", name: "Cetak" };
+          if ((restored.type as string) === "buku_hasil") restored = { type: "cetak", id: "cetak", name: t("Cetak") };
           const restoredLabel = CHANNEL_LABELS[restored.type];
           activeChannel = restoredLabel ? { ...restored, name: restoredLabel } : restored;
         } catch (_) {}
@@ -816,7 +807,7 @@
     hostFailCount = 0;
     hostOfflineWaiting = false;
     void returnToLanding();
-    showToast("Laptop utama terputus. Gabung lagi setelah laptop utama menyala.");
+    showToast(t("Laptop utama terputus. Gabung lagi setelah laptop utama menyala."));
   }
 
   async function checkHost() {
@@ -824,7 +815,7 @@
     hostCheckBusy = true;
     try {
       if (await isHostReachable()) {
-        if (hostOfflineWaiting) showToast("Laptop utama tersambung kembali");
+        if (hostOfflineWaiting) showToast(t("Laptop utama tersambung kembali"));
         hostFailCount = 0;
         hostOfflineWaiting = false;
         return;
@@ -1014,7 +1005,7 @@
       {activeRole}
       onSelectRole={(role) => {
         setRole(role);
-        showToast(`Peran: ${roleLabel(role)}`);
+        showToast(t("Peranmu: {role}", { role: roleLabel(role) }));
       }}
       onSelectChannel={(channel) => {
         const same = channel.type === activeChannel.type && channel.id === activeChannel.id;
@@ -1124,7 +1115,7 @@
                 eventId={selectedEventId || 1}
                 eventName={activeEvent?.nama_event || ""}
                 hostAddress={hostUrl}
-                onOpenWinners={() => handleSelectChannel({ type: "summary_bagan", id: "summary-bagan", name: "Juara per bagan" })}
+                onOpenWinners={() => handleSelectChannel({ type: "summary_bagan", id: "summary-bagan", name: t("Juara per bagan") })}
               />
             {:else if activeChannel.type === "summary_bagan"}
               <!-- Summary Bagan (Daftar Juara Seluruh Bagan) -->
@@ -1134,7 +1125,7 @@
                 hostAddress={hostUrl}
                 onOpenBobModal={() => openDrawing("bob")}
                 onOpenBagan={openBaganById}
-                onOpenCategories={() => handleSelectChannel({ type: "nomor_tanding", id: "categories", name: "Nomor tanding" })}
+                onOpenCategories={() => handleSelectChannel({ type: "nomor_tanding", id: "categories", name: t("Nomor tanding") })}
               />
             {:else if activeChannel.type === "nomor_tanding"}
               <!-- Nomor Tanding (Competition Categories & Division Management) -->
@@ -1154,15 +1145,15 @@
                 hostAddress={hostUrl}
                 onShowToast={showToast}
                 onOpenCategoryBagan={openCategoryBagan}
-                onOpenCategories={() => handleSelectChannel({ type: "nomor_tanding", id: "categories", name: "Nomor tanding" })}
+                onOpenCategories={() => handleSelectChannel({ type: "nomor_tanding", id: "categories", name: t("Nomor tanding") })}
               />
             {:else if activeChannel.type === "festival"}
               <!-- Festival Roster Maker View -->
               <FestivalRosterView
                 eventId={selectedEventId || 1}
                 onShowToast={showToast}
-                onOpenCategories={() => handleSelectChannel({ type: "nomor_tanding", id: "categories", name: "Nomor tanding" })}
-                onOpenSchedule={() => guardedNavigate(() => handleSelectChannel({ type: "timetable", id: "timetable-editor", name: "Jadwal" }))}
+                onOpenCategories={() => handleSelectChannel({ type: "nomor_tanding", id: "categories", name: t("Nomor tanding") })}
+                onOpenSchedule={() => guardedNavigate(() => handleSelectChannel({ type: "timetable", id: "timetable-editor", name: t("Jadwal") }))}
               />
             {:else if activeChannel.type === "wasit"}
               <!-- Referee database (assignment happens in the Tatami Manager) -->
@@ -1173,7 +1164,7 @@
                 eventName={activeEvent?.nama_event || ""}
                 hostAddress={hostUrl}
                 onShowToast={showToast}
-                onOpenSchedule={() => guardedNavigate(() => handleSelectChannel({ type: "timetable", id: "timetable-editor", name: "Jadwal" }))}
+                onOpenSchedule={() => guardedNavigate(() => handleSelectChannel({ type: "timetable", id: "timetable-editor", name: t("Jadwal") }))}
               />
             {/if}
           </div>
@@ -1220,7 +1211,7 @@
     {#key drawingOpened}
       <DrawingBaganModal
         eventId={selectedEventId}
-        eventName={activeEvent?.nama_event || 'Event'}
+        eventName={activeEvent?.nama_event || t("Event")}
         liveSync={!!activeEvent?.is_live_sync_enabled}
         initialCategoryId={drawingCategoryId}
         onClose={() => (drawingModal = false)}
@@ -1249,7 +1240,7 @@
         onSuccess={async (result) => {
           bobDrawingModal = false;
           await handleDrawingComplete({ focusBaganId: result.bagan_id, silentToast: true });
-          showToast(`Bagan ${result.nama_bob} dibuat (${result.athlete_count} juara).`);
+          showToast(t("Bagan {name} dibuat ({n} juara).", { name: result.nama_bob, n: result.athlete_count }));
         }}
       />
     {/key}
@@ -1262,15 +1253,15 @@
   <!-- Unsaved changes: ask before leaving an editor (e.g. the timetable) -->
   {#if leaveRequest.guard}
     <Dialog
-      title="Simpan perubahan {leaveRequest.guard.label.toLowerCase()}?"
-      submit="Simpan dan lanjut"
-      cancelLabel="Tetap di sini"
+      title={t("Simpan perubahan {what}?", { what: leaveRequest.guard.label.toLowerCase() })}
+      submit={t("Simpan dan lanjut")}
+      cancelLabel={t("Tetap di sini")}
       width="max-w-lg"
       busy={leaveRequest.saving}
       onclose={cancelLeave}
       onsubmit={saveAndLeave}
     >
-      <p class="text-sm text-zinc-200">Kalau tidak disimpan, perubahannya hilang.</p>
+      <p class="text-sm text-zinc-200">{t("Kalau tidak disimpan, perubahannya hilang.")}</p>
       {#snippet extra()}
         <button
           type="button"
@@ -1278,7 +1269,7 @@
           disabled={leaveRequest.saving}
           class="h-10 px-4 text-rose-300 border border-rose-500/30 hover:bg-rose-500/10 font-semibold text-sm rounded-xl transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300/60"
         >
-          Buang perubahan
+          {t("Buang perubahan")}
         </button>
       {/snippet}
     </Dialog>
@@ -1287,7 +1278,7 @@
   {#if hostOfflineWaiting}
     <div class="fixed top-3 left-1/2 -translate-x-1/2 z-50 bg-[#181a20] border border-amber-500/50 text-amber-200 text-xs font-semibold px-4 py-2.5 rounded-xl shadow-2xl flex items-center gap-2">
       <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse"></span>
-      <span>Laptop utama terputus. Selesaikan dulu pertandingan ini. Setelah panel skor ditutup, laptop ini kembali ke layar awal.</span>
+      <span>{t("Laptop utama terputus. Selesaikan dulu partai ini. Setelah panel skor ditutup, laptop ini kembali ke layar awal.")}</span>
     </div>
   {/if}
 

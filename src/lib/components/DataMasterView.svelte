@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { locale, t } from "$lib/i18n.svelte";
   import { untrack } from "svelte";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { invoke, isClientMode } from "$lib/api_client";
@@ -27,7 +28,7 @@
 
   // These commands only run on the main computer.
   const client = isClientMode();
-  const number = new Intl.NumberFormat("id-ID");
+  const number = { format: (n: number) => n.toLocaleString(locale()) };
   const many = (n: number, what: string) => `${number.format(n)} ${what}`;
 
   const nothing = { bagans: 0, festival: 0, athletes: 0, categories: 0, contingents: 0, perguruans: 0, tatamis: 0, wasits: 0, days: 0 };

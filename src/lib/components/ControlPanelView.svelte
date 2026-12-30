@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { locale, t } from "$lib/i18n.svelte";
   import { onMount, onDestroy, untrack, tick } from "svelte";
   import AskHost from "$lib/components/AskHost.svelte";
   import { ask, tell, isAsking, dropQuestions } from "$lib/ask.svelte";
@@ -319,7 +320,7 @@
 
   function formatClaimTime(ms: number | null): string {
     if (!ms) return "";
-    return new Date(ms).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+    return new Date(ms).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
   }
 
   // Claim the current tatami, keep the claim alive, and listen to that tatami's
@@ -3290,7 +3291,7 @@
   >
     <span class="w-2 h-2 rounded-full bg-amber-400 shrink-0" aria-hidden="true"></span>
     <span class="text-[13px] leading-4 font-semibold text-amber-200 whitespace-nowrap">
-      Skor dikembalikan dari jam {new Date(restoredDraftAt).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}. Waktu dijeda.
+      Skor dikembalikan dari jam {new Date(restoredDraftAt).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit", second: "2-digit" })}. Waktu dijeda.
     </span>
     <button
       type="button"

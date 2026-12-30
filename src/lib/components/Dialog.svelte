@@ -73,7 +73,7 @@
       <div class="pl-6 pr-4 py-3 border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
         <h3 class="text-lg font-black text-white tracking-tight break-words min-w-0">{title}</h3>
         {@render aside?.()}
-        <button type="button" onclick={onclose} disabled={busy} aria-label={t("Tutup", "Close")} class="w-10 h-10 rounded-xl text-zinc-400 hover:text-white hover:bg-white/[0.08] flex items-center justify-center transition-colors cursor-pointer shrink-0 disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40">
+        <button type="button" onclick={onclose} disabled={busy} aria-label={t("Tutup")} class="w-10 h-10 rounded-xl text-zinc-400 hover:text-white hover:bg-white/[0.08] flex items-center justify-center transition-colors cursor-pointer shrink-0 disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40">
           <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
         </button>
       </div>
@@ -90,7 +90,7 @@
       {#if submit}
       <div class="px-6 py-4 border-t border-white/[0.08] flex flex-wrap items-center justify-end gap-2 shrink-0">
         <button type="button" data-cancel onclick={cancel} disabled={busy} class="h-10 px-4 bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-sm rounded-xl hover:bg-white/[0.08] hover:text-white transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">
-          {cancelLabel ?? t("Batal", "Cancel")}
+          {cancelLabel ?? t("Batal")}
         </button>
         {@render extra?.()}
         <button
@@ -101,7 +101,7 @@
             : 'bg-white text-black hover:bg-zinc-200'}"
         >
           {#key busy}
-            <span in:pop class="relative block whitespace-nowrap">{busy ? (submitting ?? t("Menyimpan…", "Saving…")) : submit}</span>
+            <span in:pop class="relative block whitespace-nowrap">{busy ? (submitting ?? t("Menyimpan…")) : submit}</span>
           {/key}
         </button>
       </div>

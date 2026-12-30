@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { bonesOut } from "$lib/motion";
 
   /** Shape of the schedule grid while it is read: one column per tatami. */
@@ -8,7 +9,7 @@
 </script>
 
 <div out:bonesOut class="bones absolute inset-0" role="status">
-  <span class="sr-only">Memuat jadwal</span>
+  <span class="sr-only">{t("Memuat jadwal")}</span>
   <div class="h-full flex flex-col" aria-hidden="true">
     <div class="flex h-14 shrink-0 items-center bg-[#111215] border-b border-white/[0.08]">
       <div class="w-36 shrink-0 px-4"><div class="bone h-4 w-12"></div></div>

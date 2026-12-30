@@ -1,6 +1,7 @@
+import { locale, t } from "$lib/i18n.svelte";
 import type { SyncQueueEntry, UnsentChanges } from "./types";
 
-const number = new Intl.NumberFormat("id-ID");
+const number = { format: (n: number) => n.toLocaleString(locale()) };
 
 /** "3 hasil dan bagan 1 nomor tanding", or "" when nothing is missing. */
 export function missedLabel(u: UnsentChanges): string {
@@ -71,8 +72,8 @@ export function stamp(text: string | null, now = new Date()): string {
   if (!text) return "";
   const at = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(text) ? text : `${text.replace(" ", "T")}Z`);
   if (Number.isNaN(at.getTime())) return "";
-  const time = at.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
-  return at.toDateString() === now.toDateString() ? time : `${at.toLocaleDateString("id-ID", { day: "numeric", month: "short" })} ${time}`;
+  const time = at.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
+  return at.toDateString() === now.toDateString() ? time : `${at.toLocaleDateString(locale(), { day: "numeric", month: "short" })} ${time}`;
 }
 
 export type SyncAction = "license" | "link" | "retry" | "bagan" | "live" | "auto" | "missed";

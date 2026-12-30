@@ -6,6 +6,7 @@
  * that is checked and printed is always read back from the rows (`readSchedule`), also after they
  * were changed by hand. A wait for the athletes' rest is kept as a JEDA cell.
  */
+import { t } from "$lib/i18n.svelte";
 import {
   computeColumnTimes,
   customTextAthletes,
@@ -168,8 +169,8 @@ export function readSchedule(
       breaks.push({ label: row.label_text || "ISHOMA", startMin: w.start, endMin: w.end, overflowToleranceMin: BREAK_TOLERANCE_MIN });
       return;
     }
-    tatamis.forEach((t, k) => {
-      const cell = row.cells.find((c) => c.tatami_id === t.id);
+    tatamis.forEach((it, k) => {
+      const cell = row.cells.find((c) => c.tatami_id === it.id);
       const slot = times[k].slots[r];
       if (!cell || !slot || isJedaCell(cell)) return;
       if (isLunchCell(cell)) {
@@ -186,7 +187,7 @@ export function readSchedule(
       };
       const shared = { ...base, sequenceNo: columns[k].length + 1, blockIndex: breaks.length, isSpillover: false };
       if (cell.nomor_tanding_id) {
-        const name = cell.nomor_tanding_nama || `Nomor tanding #${cell.nomor_tanding_id}`;
+        const name = cell.nomor_tanding_nama || t("Nomor tanding #{id}", { id: cell.nomor_tanding_id });
         const cls = byId.get(cell.nomor_tanding_id)?.roster_class ?? classFromName(cell.nomor_tanding_id, name, cell.atlet_count);
         columns[k].push({
           ...cls,
@@ -427,12 +428,14 @@ export function makeRoster(req: RosterRequest): RosterResult {
   const schedules = dayIndexes.map((i) =>
     readSchedule({ ...days[i], rows: rows.get(i)! }, tatamis, req.categories, startMin, parseTimeToMinutes(settings.targetEnd)),
   );
+  /** Said again below, about what is really on paper. */
+  const planned = new Set(overloadWarnings(plan.days));
   return {
     rows,
     schedules,
     scheduled: plan.days.reduce((n, d) => n + d.tatamis.reduce((m, t) => m + t.items.length, 0), 0),
     unscheduled: plan.unscheduledClasses,
-    warnings: [...plan.warnings.filter((w) => !w.includes("melebihi target")), ...overloadWarnings(schedules)],
+    warnings: [...plan.warnings.filter((w) => !planned.has(w)), ...overloadWarnings(schedules)],
     clashes: dayIndexes.flatMap((i) => findTimeClashes(rows.get(i)!, ids, startMin, req.ntAthletes)),
   };
 }

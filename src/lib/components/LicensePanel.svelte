@@ -37,45 +37,39 @@
       const days = Math.ceil(diffSecs / 86_400);
       return {
         kind: days <= 3 ? "urgent" : "warn",
-        text: t(
-          `Lisensi habis ${days} hari lagi. Perpanjang sebelum ${fmtDate(st.expiresAt)}.`,
-          `The licence expires in ${days} ${days === 1 ? "day" : "days"}. Renew it before ${fmtDate(st.expiresAt)}.`,
-        ),
+        text: t("Lisensi habis {n} hari lagi. Perpanjang sebelum {date}.", { n: days, date: fmtDate(st.expiresAt) }),
       };
     }
     if (st.state === "expired" && diffSecs <= 0 && -diffSecs <= 48 * 3600) {
       const hrsLeft = Math.max(1, Math.ceil((48 * 3600 + diffSecs) / 3600));
       return {
         kind: "grace",
-        text: t(
-          `Skor kata dan kumite masih bisa dipakai ${hrsLeft} jam lagi. Drawing dan kirim ke web sudah terkunci.`,
-          `Kata and kumite scoring still work for ${hrsLeft} more ${hrsLeft === 1 ? "hour" : "hours"}. The draw and sending to the web are locked.`,
-        ),
+        text: t("Skor kata dan kumite masih bisa dipakai {n} jam lagi. Drawing dan kirim ke web sudah terkunci.", { n: hrsLeft }),
       };
     }
     return null;
   });
 
   const STATE: Record<string, { text: string; cls: string }> = $derived({
-    active: { text: t("Aktif", "Active"), cls: "bg-emerald-500/15 text-emerald-200" },
-    expired: { text: t("Habis", "Expired"), cls: "bg-amber-500/15 text-amber-200" },
-    invalid: { text: t("Tidak berlaku", "Not valid"), cls: "bg-rose-500/15 text-rose-200" },
-    clock_tampered: { text: t("Jam laptop salah", "Wrong laptop clock"), cls: "bg-rose-500/15 text-rose-200" },
-    none: { text: t("Belum aktif", "Not active"), cls: "bg-white/[0.08] text-zinc-200" },
+    active: { text: t("Aktif"), cls: "bg-emerald-500/15 text-emerald-200" },
+    expired: { text: t("Habis"), cls: "bg-amber-500/15 text-amber-200" },
+    invalid: { text: t("Tidak berlaku"), cls: "bg-rose-500/15 text-rose-200" },
+    clock_tampered: { text: t("Jam laptop salah"), cls: "bg-rose-500/15 text-rose-200" },
+    none: { text: t("Belum aktif"), cls: "bg-white/[0.08] text-zinc-200" },
   });
   const badge = $derived(STATE[st?.state ?? "none"] ?? STATE.none);
   const hasSavedKey = $derived(!!st?.key);
 
   function fmtDate(epoch: number | null | undefined): string {
-    if (!epoch) return t("Selamanya", "Forever");
+    if (!epoch) return t("Selamanya");
     return new Date(epoch * 1000).toLocaleDateString(locale(), { day: "2-digit", month: "short", year: "numeric" });
   }
   function daysLeft(epoch: number | null | undefined): string {
     if (!epoch) return "";
     const d = Math.ceil((epoch * 1000 - Date.now()) / 86_400_000);
-    if (d < 0) return t(`lewat ${-d} hari`, `${-d} ${d === -1 ? "day" : "days"} ago`);
-    if (d === 0) return t("hari terakhir", "last day");
-    return t(`${d} hari lagi`, `${d} ${d === 1 ? "day" : "days"} left`);
+    if (d < 0) return t("lewat {n} hari", { n: -d });
+    if (d === 0) return t("hari terakhir");
+    return t("{n} hari lagi", { n: d });
   }
   function fmtDateTime(epoch: number | null | undefined): string {
     if (!epoch) return "-";
@@ -91,14 +85,14 @@
       if (kind === "activate") {
         res = await invoke<LicenseStatus>("activate_license", { key: keyInput });
         keyInput = "";
-        onShowToast(t("Lisensi aktif di laptop ini", "The licence is active on this laptop"));
+        onShowToast(t("Lisensi aktif di laptop ini"));
       } else if (kind === "refresh") {
         res = await invoke<LicenseStatus>("refresh_license");
-        onShowToast(t("Lisensi diperbarui", "Licence refreshed"));
+        onShowToast(t("Lisensi diperbarui"));
       } else {
         res = await invoke<LicenseStatus>("deactivate_license");
         confirmRelease = false;
-        onShowToast(t("Lisensi dilepas dari laptop ini", "Licence released from this laptop"));
+        onShowToast(t("Lisensi dilepas dari laptop ini"));
       }
       license.status = res;
     } catch (err) {
@@ -117,11 +111,11 @@
 </script>
 
 {#if license.panelOpen && confirmRelease}
-  <Dialog title={t("Lepas lisensi dari laptop ini?", "Release the licence from this laptop?")} submit={t("Lepas", "Release")} submitting={t("Melepas…", "Releasing…")} danger busy={busy === "deactivate"} error={error ?? ""} onclose={close} oncancel={() => (confirmRelease = false)} onsubmit={() => run("deactivate")}>
-    <p class="text-sm text-zinc-200 leading-relaxed">{t("Kata, kumite, dan drawing terkunci di laptop ini sampai lisensi diaktifkan lagi. Data event tetap ada.", "Kata, kumite and the draw stay locked on this laptop until the licence is activated again. Your event data is kept.")}</p>
+  <Dialog title={t("Lepas lisensi dari laptop ini?")} submit={t("Lepas")} submitting={t("Melepas…")} danger busy={busy === "deactivate"} error={error ?? ""} onclose={close} oncancel={() => (confirmRelease = false)} onsubmit={() => run("deactivate")}>
+    <p class="text-sm text-zinc-200 leading-relaxed">{t("Kata, kumite, dan drawing terkunci di laptop ini sampai lisensi diaktifkan lagi. Data event tetap ada.")}</p>
   </Dialog>
 {:else if license.panelOpen}
-  <Dialog title={t("Lisensi", "Licence")} width="max-w-lg" error={error ?? ""} busy={busy !== ""} onclose={close} onsubmit={() => keyInput.trim() && !clientMode && st?.state !== "active" && run("activate")}>
+  <Dialog title={t("Lisensi")} width="max-w-lg" error={error ?? ""} busy={busy !== ""} onclose={close} onsubmit={() => keyInput.trim() && !clientMode && st?.state !== "active" && run("activate")}>
     {#snippet aside()}
       {#key badge.text}<span in:pop class="mr-auto px-2.5 py-1 rounded-lg text-[13px] font-semibold whitespace-nowrap {badge.cls}">{badge.text}</span>{/key}
     {/snippet}
@@ -137,9 +131,9 @@
               {:else}
                 <svg class="w-4 h-4 text-zinc-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 018 0v4" /></svg>
               {/if}
-              {m === "drawing" ? t("Drawing", "Draw") : MODULE_LABELS[m].replace("Ambrilindo ", "")}
+              {m === "drawing" ? t("Drawing") : MODULE_LABELS[m].replace("Ambrilindo ", "")}
             </span>
-            <span class="block mt-0.5 text-[13px] {on ? 'text-emerald-200' : 'text-zinc-300'}">{on ? t("Terbuka", "Unlocked") : t("Terkunci", "Locked")}</span>
+            <span class="block mt-0.5 text-[13px] {on ? 'text-emerald-200' : 'text-zinc-300'}">{on ? t("Terbuka") : t("Terkunci")}</span>
           </li>
         {/each}
       </ul>
@@ -153,36 +147,36 @@
 
       {#if st?.buyer}
         <dl class="grid grid-cols-[auto_1fr] gap-x-5 gap-y-1.5 text-sm select-text">
-          <dt class="text-zinc-400">{t("Atas nama", "Registered to")}</dt>
+          <dt class="text-zinc-400">{t("Atas nama")}</dt>
           <dd class="text-white font-semibold">{st.buyer}{st.org ? `, ${st.org}` : ""}</dd>
-          <dt class="text-zinc-400">{t("Berlaku sampai", "Valid until")}</dt>
+          <dt class="text-zinc-400">{t("Berlaku sampai")}</dt>
           <dd>{fmtDate(st.expiresAt)}{st.expiresAt ? ` (${daysLeft(st.expiresAt)})` : ""}</dd>
         </dl>
       {/if}
 
       {#if clientMode}
-        <p class="text-sm text-zinc-200">{t("Lisensi diatur dari laptop utama.", "The licence is managed on the main laptop.")}</p>
+        <p class="text-sm text-zinc-200">{t("Lisensi diatur dari laptop utama.")}</p>
       {:else if st?.state !== "active"}
         <div>
-          <label for="license-key" class={LABEL}>{t("Kode lisensi (perlu internet)", "Licence code (needs internet)")}</label>
+          <label for="license-key" class={LABEL}>{t("Kode lisensi (perlu internet)")}</label>
           <div class="flex gap-2">
             <input id="license-key" data-first type="text" bind:value={keyInput} placeholder="AMBR-XXXXX-XXXXX-XXXXX-XXXXX" autocomplete="off" spellcheck="false" class="{FIELD} min-w-0 flex-1 font-mono uppercase" />
-            <button type="submit" disabled={!keyInput.trim() || busy !== ""} class="{PRIMARY} !h-11">{busy === "activate" ? t("Mengaktifkan…", "Activating…") : t("Aktifkan", "Activate")}</button>
+            <button type="submit" disabled={!keyInput.trim() || busy !== ""} class="{PRIMARY} !h-11">{busy === "activate" ? t("Mengaktifkan…") : t("Aktifkan")}</button>
           </div>
         </div>
       {/if}
 
       {#if st?.buyer}
         <details class="rounded-xl border border-white/[0.1] bg-[#111215] text-sm text-zinc-300">
-          <summary class="px-3.5 py-3 cursor-pointer font-semibold hover:text-white rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40">{t("Info untuk teknisi", "Info for technicians")}</summary>
+          <summary class="px-3.5 py-3 cursor-pointer font-semibold hover:text-white rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40">{t("Info untuk teknisi")}</summary>
           <dl class="px-3.5 pb-3.5 grid grid-cols-[auto_1fr] gap-x-5 gap-y-1.5 select-text">
-            <dt class="text-zinc-400">{t("Kode", "Code")}</dt>
+            <dt class="text-zinc-400">{t("Kode")}</dt>
             <dd class="font-mono break-all">{st.key ?? `…${st.keyHint}`}</dd>
-            <dt class="text-zinc-400">{t("Boleh dipakai di", "Can be used on")}</dt>
-            <dd>{t(`${st.maxDevices} laptop`, `${st.maxDevices} ${st.maxDevices === 1 ? "laptop" : "laptops"}`)}</dd>
-            <dt class="text-zinc-400">{t("Laptop ini", "This laptop")}</dt>
+            <dt class="text-zinc-400">{t("Boleh dipakai di")}</dt>
+            <dd>{t("{n} laptop", { n: st.maxDevices })}</dd>
+            <dt class="text-zinc-400">{t("Laptop ini")}</dt>
             <dd class="break-all">{st.deviceName}</dd>
-            <dt class="text-zinc-400">{t("Terakhir diperiksa", "Last checked")}</dt>
+            <dt class="text-zinc-400">{t("Terakhir diperiksa")}</dt>
             <dd>{fmtDateTime(st.lastCheckedAt)}</dd>
           </dl>
         </details>
@@ -190,10 +184,10 @@
 
       <div class="flex flex-wrap items-center gap-2">
         {#if hasSavedKey && !clientMode}
-          <button type="button" onclick={() => { error = null; confirmRelease = true; }} disabled={busy !== ""} class={SECONDARY}>{t("Lepas dari laptop ini", "Release from this laptop")}</button>
-          <button type="button" onclick={() => run("refresh")} disabled={busy !== ""} class={SECONDARY}>{busy === "refresh" ? t("Memperbarui…", "Refreshing…") : t("Perbarui", "Refresh")}</button>
+          <button type="button" onclick={() => { error = null; confirmRelease = true; }} disabled={busy !== ""} class={SECONDARY}>{t("Lepas dari laptop ini")}</button>
+          <button type="button" onclick={() => run("refresh")} disabled={busy !== ""} class={SECONDARY}>{busy === "refresh" ? t("Memperbarui…") : t("Perbarui")}</button>
         {/if}
-        <button type="button" data-cancel onclick={close} disabled={busy !== ""} class="{st?.state === 'active' ? PRIMARY : SECONDARY} ml-auto">{t("Tutup", "Close")}</button>
+        <button type="button" data-cancel onclick={close} disabled={busy !== ""} class="{st?.state === 'active' ? PRIMARY : SECONDARY} ml-auto">{t("Tutup")}</button>
       </div>
     </div>
   </Dialog>
