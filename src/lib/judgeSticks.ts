@@ -5,6 +5,7 @@
 // those keystrokes; nothing goes to the server except the resulting banner.
 // Ported from Ambrilindo Local `backend/static/mouse.js`.
 
+import { t } from "$lib/i18n.svelte";
 import type { StickLogEntry, StickLogMode } from "$lib/types";
 
 export type Side = "aka" | "ao";
@@ -143,7 +144,7 @@ export function classifyStickEvent(
     return {
       mode: "check",
       votes: singleVotes,
-      result: `UJI · J${lastPress.judge} ${sideLabel} ${LEVEL_SHORT[lastPress.level]}`,
+      result: t("UJI · J{judge} {corner} {level}", { judge: lastPress.judge, corner: sideLabel, level: LEVEL_SHORT[lastPress.level] }),
       tone: lastPress.side,
       isHantei: false,
       lastPress,
@@ -159,7 +160,7 @@ export function classifyStickEvent(
         ? `HANTEI AKA ${aka}–${ao}`
         : ao > aka
           ? `HANTEI AO ${ao}–${aka}`
-          : `HANTEI SERI ${aka}–${ao}`;
+          : t("HANTEI SERI {aka}–{ao}", { aka, ao });
     return {
       mode: "hantei",
       votes: state.votes,
@@ -195,7 +196,7 @@ export function classifyStickEvent(
     return {
       mode,
       votes: state.votes,
-      result: "1 JURI",
+      result: t("1 JURI"),
       tone: "none",
       isHantei: false,
       lastPress,
@@ -205,7 +206,7 @@ export function classifyStickEvent(
   return {
     mode,
     votes: state.votes,
-    result: "PECAH",
+    result: t("BERBEDA"),
     tone: "none",
     isHantei: false,
     lastPress,

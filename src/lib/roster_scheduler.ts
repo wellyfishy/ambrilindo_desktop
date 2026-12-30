@@ -351,9 +351,9 @@ export function partitionDays(classes: Timed[], config: EventScheduleConfig): { 
   let units: { name: string; list: Timed[] }[];
   if (config.dayGroupingMode === "DISCIPLINE_FIRST") {
     units = [
-      { name: "Festival", list: free.filter((c) => c.category === "FESTIVAL") },
-      { name: "Kata", list: free.filter((c) => c.category === "OPEN" && c.discipline === "KATA") },
-      { name: "Kumite", list: free.filter((c) => c.category === "OPEN" && c.discipline === "KUMITE") },
+      { name: t("Festival"), list: free.filter((c) => c.category === "FESTIVAL") },
+      { name: t("Kata"), list: free.filter((c) => c.category === "OPEN" && c.discipline === "KATA") },
+      { name: t("Kumite"), list: free.filter((c) => c.category === "OPEN" && c.discipline === "KUMITE") },
     ];
   } else {
     const capacity = Math.max(...days.map(dayCapacity));

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { onMount } from "svelte";
   import { invoke } from "$lib/api_client";
   import { isAsking } from "$lib/ask.svelte";
@@ -261,19 +262,19 @@
     const elimRounds = elimRoundsOf(list);
     const maxRound = elimRounds.length > 0 ? elimRounds[elimRounds.length - 1][0] : r;
 
-    if (meta.isRoundRobinBagan) return `Round Robin · B${r}`;
+    if (meta.isRoundRobinBagan) return t("Round robin · babak {r}", { r });
     if (isFest) {
-      if (maxRound >= 2) return r >= maxRound ? "Final" : "Semifinal";
-      return "Festival";
+      if (maxRound >= 2) return r >= maxRound ? t("Final") : t("Semifinal");
+      return t("Festival");
     }
-    if (meta.isRepechageBagan) return r >= maxRound ? "Final Repechage" : `Repechage B${r}`;
+    if (meta.isRepechageBagan) return r >= maxRound ? t("Final repechage") : t("Repechage babak {r}", { r });
     if ((meta.poolCount === 2 || meta.poolCount === 4) && !meta.isFinalBagan) {
       return getRoundTitle(meta, r, elimRounds.length || 4);
     }
-    if (r === 4) return "Final";
-    if (r === 3) return "Semifinal";
-    if (r === 2) return "Perempat Final";
-    return `Babak ${r}`;
+    if (r === 4) return t("Final");
+    if (r === 3) return t("Semifinal");
+    if (r === 2) return t("Perempat final");
+    return t("Babak {r}", { r });
   }
 
   function isBaganLocked(b: BaganItem): boolean {
@@ -445,7 +446,7 @@
         selectCandidate({
           match: recCurrent,
           baganId: currentBaganId,
-          baganName: currentBaganName || currentBaganInfo?.nama_bagan || `Bagan #${currentBaganId}`,
+          baganName: currentBaganName || currentBaganInfo?.nama_bagan || t("Bagan #{id}", { id: currentBaganId }),
           baganInfo: currentBaganInfo,
           allInBagan: projectedCurrent,
           fromOtherBagan: false,
@@ -472,7 +473,7 @@
             selectCandidate({
               match: nextBout,
               baganId: cand.id,
-              baganName: cand.nama_bagan || `Bagan #${cand.id}`,
+              baganName: cand.nama_bagan || t("Bagan #{id}", { id: cand.id }),
               baganInfo: cand,
               allInBagan: projectedRows,
               fromOtherBagan: true,
@@ -500,21 +501,21 @@
     class="bg-[#181a20] border border-white/10 rounded-2xl w-full max-w-2xl max-h-[88vh] flex flex-col shadow-2xl overflow-hidden"
     role="dialog"
     aria-modal="true"
-    aria-label="Partai berikutnya"
+    aria-label={t("Partai berikutnya")}
   >
     <!-- Header -->
     <div class="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
       <div class="flex items-center gap-2.5 min-w-0">
-        <h3 class="text-base font-black text-white">Partai berikutnya</h3>
+        <h3 class="text-base font-black text-white">{t("Partai berikutnya")}</h3>
         <span class="px-2 py-0.5 rounded text-[13px] leading-4 font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
-          Tatami {tatamiNumber}
+          {t("Tatami {number}", { number: tatamiNumber })}
         </span>
       </div>
       <button
         type="button"
         onclick={onClose}
         disabled={isSubmitting}
-        aria-label="Tutup"
+        aria-label={t("Tutup")}
         class="w-10 h-10 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40"
       >
         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M6 18L18 6M6 6l12 12" /></svg>
@@ -530,13 +531,13 @@
           </svg>
           <div class="text-[13px] leading-relaxed {canSaveCurrent ? 'text-amber-200' : canSwitchWithoutSave ? 'text-sky-200' : 'text-rose-200'}">
             {#if isTeamUnfinished}
-              <strong>Pertandingan beregu belum selesai</strong> (skor tim <span class="font-bold text-white">{currentSummary?.teamScoreText || "0 – 0"}</span>). Tekan <strong>Selesaikan beregu</strong> dulu di panel skor.
+              <strong>{t("Pertandingan beregu belum selesai")}</strong> {t("(skor tim")} <span class="font-bold text-white">{currentSummary?.teamScoreText || "0 – 0"}</span>{t("). Tekan")} <strong>{t("Selesaikan beregu")}</strong> {t("dulu di panel skor.")}
             {:else if canSaveCurrent}
-              <strong>Partai saat ini belum disimpan</strong> ({currentSummary?.akaName} vs {currentSummary?.aoName} · skor <span class="font-bold text-white">{currentSummary?.scoreText}</span>, pemenang <strong class="text-white">{currentSummary?.detectedWinnerSide === "1" ? "AKA" : currentSummary?.detectedWinnerSide === "2" ? "AO" : "SERI"}</strong>). Hasilnya ikut tersimpan saat kamu lanjut.
+              <strong>{t("Partai saat ini belum disimpan")}</strong> {t("({akaName} vs {aoName} · skor", { akaName: currentSummary?.akaName, aoName: currentSummary?.aoName })} <span class="font-bold text-white">{currentSummary?.scoreText}</span>{t(", pemenang")} <strong class="text-white">{currentSummary?.detectedWinnerSide === "1" ? "AKA" : currentSummary?.detectedWinnerSide === "2" ? "AO" : t("SERI")}</strong>{t("). Hasilnya ikut tersimpan saat kamu lanjut.")}
             {:else if canSwitchWithoutSave}
-              <strong>Partai saat ini belum dimulai</strong> ({currentSummary?.akaName} vs {currentSummary?.aoName} · skor masih <span class="font-bold text-white">0 – 0</span>). Kamu bisa langsung pindah ke partai lain.
+              <strong>{t("Partai saat ini belum dimulai")}</strong> {t("({akaName} vs {aoName} · skor masih", { akaName: currentSummary?.akaName, aoName: currentSummary?.aoName })} <span class="font-bold text-white">0 – 0</span>{t("). Kamu bisa langsung pindah ke partai lain.")}
             {:else}
-              <strong>Partai saat ini belum selesai</strong> ({currentSummary?.akaName} vs {currentSummary?.aoName} · belum ada pemenang). Pilih dulu pemenangnya di panel skor.
+              <strong>{t("Partai saat ini belum selesai")}</strong> {t("({akaName} vs {aoName} · belum ada pemenang). Pilih dulu pemenangnya di panel skor.", { akaName: currentSummary?.akaName, aoName: currentSummary?.aoName })}
             {/if}
           </div>
         </div>
@@ -546,7 +547,7 @@
     {#if isLoading}
       <div class="py-16 flex flex-col items-center justify-center gap-2.5 text-zinc-400 text-[13px] leading-4">
         <div class="w-6 h-6 border-2 border-white/70 border-t-transparent rounded-full animate-spin"></div>
-        <span>Membuka daftar partai…</span>
+        <span>{t("Membuka daftar partai…")}</span>
       </div>
     {:else if loadError}
       <div class="p-6 text-center text-[13px] leading-4 text-rose-400">{loadError}</div>
@@ -561,12 +562,12 @@
             <div class="flex items-center justify-between gap-2 text-[13px] leading-4">
               <div class="flex items-center gap-2 min-w-0">
                 <span class="px-1.5 py-0.5 rounded bg-white/[0.08] text-white font-bold text-[13px] leading-4 shrink-0">
-                  {sel.fromOtherBagan ? "Bagan lain" : "Berikutnya"}
+                  {sel.fromOtherBagan ? t("Bagan lain") : t("Berikutnya")}
                 </span>
                 <span class="text-zinc-300 font-bold truncate uppercase">{sel.baganName}</span>
               </div>
               <span class="text-zinc-400 shrink-0 font-bold">
-                Partai {sel.match.urutan || 1} · {formatRoundLabel(sel.match, sel.baganInfo, sel.baganName, sel.allInBagan)}
+                {t("Partai {no} · {round}", { no: sel.match.urutan || 1, round: formatRoundLabel(sel.match, sel.baganInfo, sel.baganName, sel.allInBagan) })}
               </span>
             </div>
 
@@ -587,7 +588,7 @@
                     <span class="text-[13px] leading-4 font-black text-red-400">AKA</span>
                     {#if sel.match._projectedSide === "1"}
                       <span class="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[13px] leading-4 font-bold">
-                        Pemenang partai ini
+                        {t("Pemenang partai ini")}
                       </span>
                     {/if}
                   </div>
@@ -623,7 +624,7 @@
                     <span class="text-[13px] leading-4 font-black text-blue-400">AO</span>
                     {#if sel.match._projectedSide === "2"}
                       <span class="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[13px] leading-4 font-bold">
-                        Pemenang partai ini
+                        {t("Pemenang partai ini")}
                       </span>
                     {/if}
                   </div>
@@ -640,7 +641,7 @@
         {:else}
           <div class="rounded-xl border border-white/[0.08] bg-[#181a20] p-3.5 flex items-center justify-between gap-3">
             <span class="text-[13px] leading-4 text-zinc-300">
-              Partai di bagan ini sudah habis. Pilih dari bagan lain.
+              {t("Partai di bagan ini sudah habis. Pilih dari bagan lain.")}
             </span>
             {#if allBagans.length > 1 && activeTab !== "other"}
               <button
@@ -648,7 +649,7 @@
                 onclick={() => (activeTab = "other")}
                 class="h-10 px-3 bg-white/[0.06] hover:bg-white/[0.12] text-white text-[13px] leading-4 font-semibold rounded-lg border border-white/[0.1] shrink-0 cursor-pointer"
               >
-                Bagan lain
+                {t("Bagan lain")}
               </button>
             {/if}
           </div>
@@ -665,7 +666,7 @@
               ? 'bg-white text-black'
               : 'text-zinc-400 hover:text-white'}"
           >
-            Bagan ini ({unplayedCurrentMatches.length})
+            {t("Bagan ini ({n})", { n: unplayedCurrentMatches.length })}
           </button>
           {#if allBagans.length > 1}
             <button
@@ -675,7 +676,7 @@
                 ? 'bg-white text-black'
                 : 'text-zinc-400 hover:text-white'}"
             >
-              Bagan lain ({allBagans.length - 1})
+              {t("Bagan lain ({n})", { n: allBagans.length - 1 })}
             </button>
           {/if}
         </div>
@@ -683,12 +684,12 @@
         {#if activeTab === "current"}
           <label class="inline-flex items-center gap-2 h-10 text-[13px] leading-4 text-zinc-300 cursor-pointer">
             <input type="checkbox" bind:checked={showFinishedInCurrent} class="w-4 h-4 accent-white cursor-pointer" />
-            <span>Tampilkan yang selesai</span>
+            <span>{t("Tampilkan yang selesai")}</span>
           </label>
         {:else}
           <label class="inline-flex items-center gap-2 h-10 text-[13px] leading-4 text-zinc-300 cursor-pointer">
             <input type="checkbox" bind:checked={showFinishedInOther} class="w-4 h-4 accent-white cursor-pointer" />
-            <span>Tampilkan yang selesai</span>
+            <span>{t("Tampilkan yang selesai")}</span>
           </label>
         {/if}
       </div>
@@ -698,7 +699,7 @@
         {#if activeTab === "current"}
           {#if displayedCurrentMatches.length === 0}
             <div class="py-8 text-center text-[13px] leading-4 text-zinc-400">
-              Semua partai di bagan ini sudah selesai.
+              {t("Semua partai di bagan ini sudah selesai.")}
             </div>
           {:else}
             {#each displayedCurrentMatches as m (m.id)}
@@ -711,7 +712,7 @@
                   selectCandidate({
                     match: m,
                     baganId: currentBaganId,
-                    baganName: currentBaganName || currentBaganInfo?.nama_bagan || `Bagan #${currentBaganId}`,
+                    baganName: currentBaganName || currentBaganInfo?.nama_bagan || t("Bagan #{id}", { id: currentBaganId }),
                     baganInfo: currentBaganInfo,
                     allInBagan: currentMatches,
                     fromOtherBagan: false,
@@ -724,17 +725,17 @@
               >
                 <div class="min-w-0 flex-1 space-y-1">
                   <div class="flex items-center flex-wrap gap-1.5 text-[13px] leading-4">
-                    <span class="font-bold text-zinc-200">Partai {m.urutan || 1}</span>
+                    <span class="font-bold text-zinc-200">{t("Partai {no}", { no: m.urutan || 1 })}</span>
                     <span class="text-zinc-400">·</span>
                     <span class="text-zinc-400 uppercase">
                       {formatRoundLabel(m, currentBaganInfo, currentBaganName, currentMatches)}
                     </span>
                     {#if isCurrent}
-                      <span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold">Sedang dibuka</span>
+                      <span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold">{t("Sedang dibuka")}</span>
                     {:else if m._projectedSide}
-                      <span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 font-bold">Menunggu partai ini</span>
+                      <span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 font-bold">{t("Menunggu partai ini")}</span>
                     {:else if m.selesai}
-                      <span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-bold">Selesai</span>
+                      <span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-bold">{t("Selesai")}</span>
                     {/if}
                   </div>
                   <div class="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[13px] leading-4">
@@ -755,7 +756,7 @@
                   </div>
                 </div>
                 {#if isPicked}
-                  <span class="text-[13px] leading-4 font-bold px-2 py-0.5 rounded bg-white text-black shrink-0">Dipilih</span>
+                  <span class="text-[13px] leading-4 font-bold px-2 py-0.5 rounded bg-white text-black shrink-0">{t("Dipilih")}</span>
                 {/if}
               </button>
             {/each}
@@ -766,7 +767,7 @@
             <input
               type="text"
               bind:value={searchQuery}
-              placeholder="Cari nomor tanding atau kode bagan"
+              placeholder={t("Cari nomor tanding atau kode bagan")}
               class="w-full bg-[#111215] text-[13px] leading-4 text-white px-3 py-2 rounded-xl border border-white/[0.1] focus:border-white outline-none select-text"
             />
             {#if hasScheduleFilter}
@@ -780,13 +781,13 @@
                         ? 'bg-white text-black'
                         : 'text-zinc-400 hover:text-white'}"
                     >
-                      Semua hari
+                      {t("Semua hari")}
                     </button>
                     {#each dayOptions as d (d.dayId)}
                       <button
                         type="button"
                         onclick={() => (otherDayId = d.dayId)}
-                        title={d.date ? `${d.label} (${d.date}${d.isToday ? ' · Hari ini' : ''})` : d.label}
+                        title={d.date ? `${d.label} (${d.date}${d.isToday ? ` ${t("· Hari ini")}` : ''})` : d.label}
                         class="px-2.5 h-10 rounded-lg text-[13px] leading-4 font-bold transition cursor-pointer inline-flex items-center gap-1 {otherDayId === d.dayId
                           ? 'bg-white text-black'
                           : 'text-zinc-400 hover:text-white'}"
@@ -809,7 +810,7 @@
                         ? 'bg-white text-black'
                         : 'text-zinc-400 hover:text-white'}"
                     >
-                      Semua tatami
+                      {t("Semua tatami")}
                     </button>
                     {#each tatamiOptions as t (t.tatamiNumber)}
                       <button
@@ -830,7 +831,7 @@
 
           {#if filteredOtherBagans.length === 0}
             <div class="py-8 text-center text-[13px] leading-4 text-zinc-400 space-y-2">
-              <div>Tidak ada bagan lain yang cocok.</div>
+              <div>{t("Tidak ada bagan lain yang cocok.")}</div>
               {#if otherDayId !== "all" || otherTatami !== "all"}
                 <button
                   type="button"
@@ -840,7 +841,7 @@
                   }}
                   class="px-3 h-10 rounded-lg text-[13px] leading-4 font-semibold text-zinc-200 bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] transition cursor-pointer"
                 >
-                  Tampilkan semua bagan
+                  {t("Tampilkan semua bagan")}
                 </button>
               {/if}
             </div>
@@ -868,15 +869,15 @@
                       </span>
                     {/if}
                     <span class="text-[13px] leading-4 font-bold text-white truncate">
-                      {b.nama_bagan || `Bagan #${b.id}`}
+                      {b.nama_bagan || t("Bagan #{id}", { id: b.id })}
                     </span>
                   </div>
                   <div class="flex items-center gap-2 shrink-0 text-[13px] leading-4 text-zinc-400">
                     {#if locked}
-                      <span class="text-amber-400">Terkunci</span>
+                      <span class="text-amber-400">{t("Terkunci")}</span>
                     {:else}
                       {#if isBaganCompleted(b)}
-                        <span class="px-1.5 py-0.5 rounded text-[13px] leading-4 font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">Selesai</span>
+                        <span class="px-1.5 py-0.5 rounded text-[13px] leading-4 font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">{t("Selesai")}</span>
                       {/if}
                       <svg class="w-4 h-4 {expanded ? 'rotate-180' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M19 9l-7 7-7-7" /></svg>
                     {/if}
@@ -886,10 +887,10 @@
                 {#if expanded}
                   <div class="border-t border-white/[0.06] p-2 space-y-1.5 bg-[#0d0f12]">
                     {#if loadingBaganId === b.id}
-                      <div class="py-3 text-center text-[13px] leading-4 text-zinc-400">Membuka partai…</div>
+                      <div class="py-3 text-center text-[13px] leading-4 text-zinc-400">{t("Membuka partai…")}</div>
                     {:else if visibleRows.length === 0}
                       <div class="py-3 text-center text-[13px] leading-4 text-zinc-400">
-                        {playable.length === 0 ? "Belum ada partai siap main." : "Semua partai di bagan ini sudah selesai."}
+                        {playable.length === 0 ? t("Belum ada partai siap main.") : t("Semua partai di bagan ini sudah selesai.")}
                       </div>
                     {:else}
                       {#each visibleRows as m (m.id)}
@@ -901,7 +902,7 @@
                             selectCandidate({
                               match: m,
                               baganId: b.id,
-                              baganName: b.nama_bagan || `Bagan #${b.id}`,
+                              baganName: b.nama_bagan || t("Bagan #{id}", { id: b.id }),
                               baganInfo: b,
                               allInBagan: projectedRows,
                               fromOtherBagan: true,
@@ -912,23 +913,23 @@
                         >
                           <div class="min-w-0 flex-1">
                             <div class="flex items-center flex-wrap gap-1.5 text-[13px] leading-4 text-zinc-400">
-                              <span class="font-bold text-zinc-200">Partai {m.urutan || 1}</span>
+                              <span class="font-bold text-zinc-200">{t("Partai {no}", { no: m.urutan || 1 })}</span>
                               <span>·</span>
                               <span class="uppercase">{formatRoundLabel(m, b, b.nama_bagan || "", projectedRows)}</span>
                               {#if m._projectedSide}
-                                <span class="px-1 rounded bg-amber-500/15 text-amber-300 font-bold">Perkiraan</span>
+                                <span class="px-1 rounded bg-amber-500/15 text-amber-300 font-bold">{t("Perkiraan")}</span>
                               {:else if m.selesai}
-                                <span class="px-1 rounded bg-emerald-500/15 text-emerald-300 font-bold">Selesai</span>
+                                <span class="px-1 rounded bg-emerald-500/15 text-emerald-300 font-bold">{t("Selesai")}</span>
                               {/if}
                             </div>
                             <div class="text-[13px] leading-4 font-bold truncate mt-0.5">
                               <span class="text-red-400">{m.atlet1_nama || "AKA"}</span>
-                              <span class="text-zinc-400 mx-1.5 text-[13px] leading-4">vs</span>
+                              <span class="text-zinc-400 mx-1.5 text-[13px] leading-4">{t("vs")}</span>
                               <span class="text-blue-400">{m.atlet2_nama || "AO"}</span>
                             </div>
                           </div>
                           {#if isPicked}
-                            <span class="text-[13px] leading-4 font-bold px-2 py-0.5 rounded bg-white text-black shrink-0">Dipilih</span>
+                            <span class="text-[13px] leading-4 font-bold px-2 py-0.5 rounded bg-white text-black shrink-0">{t("Dipilih")}</span>
                           {/if}
                         </button>
                       {/each}
@@ -950,17 +951,17 @@
         disabled={isSubmitting}
         class="h-10 px-4 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.1] font-semibold text-[13px] leading-4 rounded-xl transition cursor-pointer disabled:opacity-40"
       >
-        Batal
+        {t("Batal")}
       </button>
       {#if canSwitchWithoutSave}
         <button
           type="button"
           onclick={handleSwitchWithoutSaveClick}
           disabled={!canConfirmWithoutSave}
-          title={!selected ? "Pilih dulu partainya" : "Pindah ke partai yang dipilih. Partai kosong ini tidak disimpan"}
+          title={!selected ? t("Pilih dulu partainya") : t("Pindah ke partai yang dipilih. Partai kosong ini tidak disimpan")}
           class="h-10 px-4 bg-white hover:bg-zinc-200 text-black font-bold text-[13px] leading-4 rounded-xl shadow-md transition active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer"
         >
-          <span>{isSubmitting ? "Membuka…" : "Pindah ke partai ini"}</span>
+          <span>{isSubmitting ? t("Membuka…") : t("Pindah ke partai ini")}</span>
           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.4">
             <path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6" />
           </svg>
@@ -972,19 +973,19 @@
           disabled={!canConfirm}
           title={!canSaveCurrent
             ? isTeamUnfinished
-              ? "Selesaikan dulu pertandingan beregunya"
-              : "Pilih dulu pemenang partai yang sedang dibuka"
+              ? t("Selesaikan dulu pertandingan beregunya")
+              : t("Pilih dulu pemenang partai yang sedang dibuka")
             : !selected
-            ? "Pilih dulu partainya"
+            ? t("Pilih dulu partainya")
             : ""}
           class="h-10 px-4 font-bold text-[13px] leading-4 rounded-xl shadow-md transition active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer {isCurrentSavedFinished
             ? 'bg-white hover:bg-zinc-200 text-black'
             : 'bg-emerald-600 hover:bg-emerald-500 text-white'}"
         >
           {#if isSubmitting}
-            <span>{isCurrentSavedFinished ? "Membuka…" : "Menyimpan…"}</span>
+            <span>{isCurrentSavedFinished ? t("Membuka…") : t("Menyimpan…")}</span>
           {:else}
-            <span>{isCurrentSavedFinished ? "Buka partai ini" : "Simpan dan lanjut"}</span>
+            <span>{isCurrentSavedFinished ? t("Buka partai ini") : t("Simpan dan lanjut")}</span>
             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.4">
               <path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6" />
             </svg>

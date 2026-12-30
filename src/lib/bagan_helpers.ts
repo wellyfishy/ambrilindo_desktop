@@ -1,3 +1,5 @@
+import { t } from "$lib/i18n.svelte";
+
 /** Pure helpers for bracket classification, drawing defaults, and BOB filtering. */
 
 export function isBobBaganName(name?: string | null): boolean {
@@ -52,9 +54,9 @@ export const MAX_DRAW_ATHLETES = 64;
 
 /** Why a category cannot be drawn now, or null. Its results would be lost when it already played. */
 export function drawingBlocked(c: { athlete_count: number; finished_matches?: number }): string | null {
-  if ((c.finished_matches ?? 0) > 0) return "Sudah bertanding";
-  if (c.athlete_count <= 0) return "Belum ada atlet";
-  if (c.athlete_count > MAX_DRAW_ATHLETES) return `Lebih dari ${MAX_DRAW_ATHLETES} atlet`;
+  if ((c.finished_matches ?? 0) > 0) return t("Sudah bertanding");
+  if (c.athlete_count <= 0) return t("Belum ada atlet");
+  if (c.athlete_count > MAX_DRAW_ATHLETES) return t("Lebih dari {n} atlet", { n: MAX_DRAW_ATHLETES });
   return null;
 }
 

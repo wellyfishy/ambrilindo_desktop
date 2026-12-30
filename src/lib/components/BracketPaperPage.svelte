@@ -8,6 +8,7 @@
   so it is identical on screen, in a hidden print-only copy and on paper.
 -->
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import type { DetailBaganItem } from "$lib/types";
   import { FORKI_LOGO_DATA_URL, AMBRILINDO_LOGO_DATA_URL } from "$lib/assets_base64";
   import BracketTree from "$lib/components/BracketTree.svelte";
@@ -82,22 +83,22 @@
   >
     <!-- div, not <header>: app.css hides every <header> in print -->
     {#if !bare}
-    <div class="paper-banner" style="height: {BANNER_H}px; margin-bottom: {GAP}px;" {...piece("garis-atas", "Garis atas")} data-line="bottom">
+    <div class="paper-banner" style="height: {BANNER_H}px; margin-bottom: {GAP}px;" {...piece("garis-atas", t("Garis atas"))} data-line="bottom">
       <div class="paper-banner-logos">
-        <img src={FORKI_LOGO_DATA_URL} alt="FORKI" class="paper-logo-forki" {...piece("forki", "Logo FORKI")} data-src="img:forki" />
-        <span class="paper-logo-divider" {...piece("garis-logo", "Garis kecil")} data-shape></span>
-        <img src={AMBRILINDO_LOGO_DATA_URL} alt="Ambrilindo" class="paper-logo-ambrilindo" {...piece("ambrilindo", "Logo Ambrilindo")} data-src="img:ambrilindo" />
+        <img src={FORKI_LOGO_DATA_URL} alt="FORKI" class="paper-logo-forki" {...piece("forki", t("Logo FORKI"))} data-src="img:forki" />
+        <span class="paper-logo-divider" {...piece("garis-logo", t("Garis kecil"))} data-shape></span>
+        <img src={AMBRILINDO_LOGO_DATA_URL} alt="Ambrilindo" class="paper-logo-ambrilindo" {...piece("ambrilindo", t("Logo Ambrilindo"))} data-src="img:ambrilindo" />
       </div>
       <div class="paper-banner-title">
-        <h1 {...piece("judul", "Judul", "{judul_bagan}")}>{baganKode ? `(${baganKode}) ` : ""}{categoryName}</h1>
+        <h1 {...piece("judul", t("Judul"), "{judul_bagan}")}>{baganKode ? `(${baganKode}) ` : ""}{categoryName}</h1>
         {#if kind === "elim" && subtitle}
-          <p {...piece("event", "Nama event", "{event_bagan}")}>{subtitle}</p>
+          <p {...piece("event", t("Nama event"), "{event_bagan}")}>{subtitle}</p>
         {/if}
       </div>
     </div>
     {/if}
 
-    <div style="width: {TREE_BOX_W}px; height: {TREE_BOX_H}px; position: relative;" {...bare ? {} : piece("isi", "Bagan")} data-block>
+    <div style="width: {TREE_BOX_W}px; height: {TREE_BOX_H}px; position: relative;" {...bare ? {} : piece("isi", t("Bagan"))} data-block>
       {#if kind === "festival"}
         <FestivalBracketSheet
           {categoryName}

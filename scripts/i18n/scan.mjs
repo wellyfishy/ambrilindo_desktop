@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { parse } from "svelte/compiler";
 
 export const ROOT = fileURLToPath(new URL("../..", import.meta.url));
-const SKIP_FILES = /(__tests__|\.test\.ts$|[\\/]lang[\\/]|i18n\.svelte\.ts$|assets_base64|host_words\.ts$)/;
+const SKIP_FILES = /(__tests__|\.test\.ts$|[\\/]lang[\\/]|i18n\.svelte\.ts$|assets_base64|host_words|kata_data|perguruan_logos\.ts$)/;
 
 export function sourceFiles(dir = join(ROOT, "src")) {
   return readdirSync(dir, { withFileTypes: true, recursive: true })
@@ -34,7 +34,7 @@ export function looksLikeText(s) {
   if (css && css >= words.length / 3) return false;
   if (/^[A-Z][a-z]/.test(bare)) return !/^[A-Z][a-zA-Z]*[a-z][A-Z]\w*$/.test(bare) && !/^(Arrow\w+|Key[A-Z]|Escape|Enter|Tab|Space|Backspace|Delete|Home|End|Page\w+|Shift|Control|Meta|Alt|Authorization|Content-Type|Bearer.*)$/.test(bare);
   if (/^[A-Z][A-Z ]+/.test(bare)) return !/^[A-Z0-9_]+$/.test(bare) || bare.length > 2;
-  return words.length > 1 && words.filter((w) => /^[(“"]?[a-zà-ÿ]{2,}[),.:?!”"]?$/i.test(w)).length >= Math.max(1, words.length / 2) && !/[{}();=<>]|::|\d(px|ms|s|%|deg|mm)\b|^(cubic-bezier|rgba?|url|var|calc|none|inset)\b/.test(bare);
+  return words.length > 1 && words.filter((w) => /^[(“"]?[a-zà-ÿ]{2,}[),.:?!”"]?$/i.test(w)).length >= Math.max(1, words.length / 2) && !/[{};=<>]|\w\(|::|\d(px|ms|s|%|deg|mm)\b|^(cubic-bezier|rgba?|url|var|calc|none|inset)\b/.test(bare);
 }
 /** Lower-case single words are listed only when they are Indonesian words the app shows. */
 const LOWER = new Set("partai bagan atlet hasil juara medali kontingen perguruan nomor hari sesi tatami menit detik jam putra putri beregu perorangan umur berat dan atau dari ke di belum sudah selesai menang kalah seri wasit juri tim orang laptop halaman lembar emas perak perunggu merah biru kosong dipilih baru lagi data kelas babak skor poin anggota pelatih gambar tulisan kotak garis logo semua lain otomatis mati nyala terkirim menunggu".split(" "));

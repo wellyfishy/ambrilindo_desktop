@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   // Arena TV scoreboard page. Receives the tatami's live state (Tauri IPC on the
   // host, LAN WebSocket on other devices, BroadcastChannel between windows) and
   // hands every message to the shared ScoreboardDisplay template, which is also
@@ -153,7 +154,7 @@
 <div class="sb-page">
   <ScoreboardDisplay bind:this={display} tatami={tatamiNumber} connected={isLocalSyncConnected} />
 </div>
-<PortalExitButton title="Keluar dari Scoreboard?" autohide />
+<PortalExitButton title={t("Keluar dari scoreboard?")} autohide />
 
 <style>
   .sb-page {

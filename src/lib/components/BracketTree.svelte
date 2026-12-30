@@ -7,6 +7,7 @@
   version: light palette, no hover/click and no screen-only status chips.
 -->
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import type { DetailBaganItem, EnrichedAtletItem, TatamiItem } from "$lib/types";
   import { isMatchLive, getRunningTatamiForMatch } from "$lib/liveSync";
   import {
@@ -90,7 +91,7 @@
     skipRounds = 0,
     showKata = false,
     highlightMatchId = null,
-    clickHint = "Klik untuk membuka panel skor",
+    clickHint = undefined,
     matchBadge = null,
     emptyName = null,
     podiumScale = 1,
@@ -152,7 +153,7 @@
       tabindex="0"
       onkeydown={(e) => { if (interactive && clickable && e.key === 'Enter' && !isEditMode) onMatchClick?.(match); }}
       style={zoom !== 1 ? `zoom: ${zoom}; width: ${cardW / zoom}px;` : undefined}
-      title={!interactive || !clickable || isEditMode ? undefined : clickHint}
+      title={!interactive || !clickable || isEditMode ? undefined : clickHint ?? t("Klik untuk membuka panel skor")}
     >
       <!-- Match Card Header -->
       <div class="card-header-bar flex items-center justify-between px-1.5 h-[13px] {isDarkMode ? 'bg-[#101215] border-white/[0.12] text-zinc-100' : 'bg-slate-200 border-slate-400 text-slate-950'} border-b text-[8px] font-black font-mono tracking-wider">
@@ -164,20 +165,20 @@
               {repLabel}
             </span>
           {:else if roundNum === 4 && meta.poolCount === 4 && !meta.isFinalBagan}
-            <span class="font-black">MATCH {match.urutan || slotNum}</span>
+            <span class="font-black">{t("PARTAI {no}", { no: match.urutan || slotNum })}</span>
           {:else if roundNum === 4}
             <span class="final-title {isDarkMode ? 'text-amber-300' : 'text-amber-800'} font-black flex items-center gap-1">
               <svg class="w-2.5 h-2.5 fill-current shrink-0" viewBox="0 0 24 24">
                 <path d="M19 5h-2V3H7v2H5c-1.1 0-2 .9-2 2v1c0 2.55 1.92 4.63 4.39 4.94A5.01 5.01 0 0011 15.9V19H7v2h10v-2h-4v-3.1a5.01 5.01 0 003.61-2.96C19.08 12.63 21 10.55 21 8V7c0-1.1-.9-2-2-2zM5 8V7h2v3.82C5.84 10.4 5 9.3 5 8zm14 0c0 1.3-.84 2.4-2 2.82V7h2v1z"/>
               </svg>
-              <span>{meta.poolCount === 2 && !meta.isFinalBagan ? "SEMI FINAL" : "PARTAI FINAL"}</span>
+              <span>{meta.poolCount === 2 && !meta.isFinalBagan ? t("SEMIFINAL") : t("FINAL")}</span>
             </span>
           {:else if roundNum === 3 && (meta.poolCount === 2 || meta.poolCount === 4) && !meta.isFinalBagan}
-            <span class="font-black">MATCH {match.urutan || slotNum}</span>
+            <span class="font-black">{t("PARTAI {no}", { no: match.urutan || slotNum })}</span>
           {:else if roundNum === 3}
-            <span class="font-black">SEMI {match.urutan || slotNum}</span>
+            <span class="font-black">{t("SEMI {no}", { no: match.urutan || slotNum })}</span>
           {:else}
-            <span class="font-black">MATCH {match.urutan || slotNum}</span>
+            <span class="font-black">{t("PARTAI {no}", { no: match.urutan || slotNum })}</span>
           {/if}
         </span>
         {#if matchBadge && interactive && !isEditMode}
@@ -190,12 +191,12 @@
           <!-- paper: no screen status chips -->
         {:else if match.selesai}
           <span class="text-[7.5px] font-black text-emerald-400 bg-emerald-950/40 border border-emerald-500/30 px-1 rounded">
-            SELESAI
+            {t("SELESAI")}
           </span>
         {:else if liveSyncVersion >= 0 && isMatchLive(match.id, tatamis)}
           {@const liveTNum = getRunningTatamiForMatch(match.id, tatamis) || (tatamis?.find((t) => t.id === match.assigned_tatami_id || t.tatami_number === match.assigned_tatami_id)?.tatami_number ?? (match.assigned_tatami_id && match.assigned_tatami_id < 20 ? match.assigned_tatami_id : 1))}
           <span class="text-[7.5px] font-black text-white bg-red-600 px-1 py-px rounded tracking-wide animate-pulse shadow-xs">
-            LIVE T{liveTNum}
+            {t("LIVE T{liveTNum}", { liveTNum })}
           </span>
         {/if}
       </div>
@@ -212,10 +213,10 @@
               onclick={(e) => e.stopPropagation()}
               class="w-full text-[11.5px] h-[24px] font-semibold px-1 rounded border {isDarkMode ? 'bg-[#1e2024] text-zinc-100 border-amber-500/50 focus:border-amber-400' : 'bg-white text-slate-900 border-amber-500/70 focus:border-amber-600'} focus:outline-none focus:ring-1 focus:ring-amber-500 truncate"
             >
-              <option value={null}>Kosong</option>
+              <option value={null}>{t("Kosong")}</option>
               {#if match.atlet1_id && !categoryAthletes.some((a) => a.id === match.atlet1_id)}
                 <option value={match.atlet1_id}>
-                  {match.atlet1_nama || `Atlet #${match.atlet1_id}`} ({match.atlet1_kontingen || '-'})
+                  {match.atlet1_nama || t("Atlet #{id}", { id: match.atlet1_id })} ({match.atlet1_kontingen || '-'})
                 </option>
               {/if}
               {#each categoryAthletes as a (a.id)}
@@ -238,12 +239,12 @@
                 {#if match.atlet1_logo && logoMap[match.atlet1_logo]}
                   <img
                     src={logoMap[match.atlet1_logo]}
-                    alt="Logo"
+                    alt={t("Logo")}
                     class="player-dojo-logo w-3 h-3 max-w-3 max-h-3 object-contain shrink-0"
                   />
                 {/if}
                 {#if match.atlet1_is_priority}
-                  <span class="seed-star-icon inline-flex items-center text-amber-500 shrink-0" title="Unggulan / Seeded">
+                  <span class="seed-star-icon inline-flex items-center text-amber-500 shrink-0" title={t("Unggulan")}>
                     <svg class="w-2.5 h-2.5 fill-current" viewBox="2 2 20 20">
                       <path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/>
                     </svg>
@@ -254,14 +255,14 @@
             <div class="min-w-0 flex-1 leading-tight">
               <div class="flex items-center space-x-1 min-w-0">
                 {#if match.pemenang === '1'}
-                  <span class="text-amber-400 shrink-0" title="Pemenang">
+                  <span class="text-amber-400 shrink-0" title={t("Pemenang")}>
                     <svg class="w-2.5 h-2.5 fill-current" viewBox="0 0 24 24">
                       <path d="M5 16L3 5l5.5 5L12 4l3.5 6L21 5l-2 11H5zm14 3c0 .6-.4 1-1 1H6c-.6 0-1-.4-1-1v-1h14v1z"/>
                     </svg>
                   </span>
                 {/if}
                 <span class="player-name-text truncate block text-[8.5px] leading-[10px] {match.atlet1_nama ? (isDarkMode ? (match.pemenang === '1' ? 'font-black text-amber-300' : 'font-black text-white') : 'font-black text-black') : (isDarkMode ? 'italic text-zinc-400 font-bold' : 'italic text-slate-600 font-bold')}">
-                  {blank ? '\u00A0' : match.atlet1_nama || (match.atlet1_id ? `Atlet #${match.atlet1_id}` : akaWaiting ? 'Pemenang partai sebelumnya' : (emptyName?.(match, 1) ?? 'BYE'))}
+                  {blank ? '\u00A0' : match.atlet1_nama || (match.atlet1_id ? t("Atlet #{id}", { id: match.atlet1_id }) : akaWaiting ? t("Pemenang partai sebelumnya") : (emptyName?.(match, 1) ?? t("BYE")))}
                 </span>
                 {#if match.vr1 && !blank && (match.atlet1_id || match.atlet1_nama)}
                   <span class="text-[7px] font-mono font-black px-0.5 bg-red-600 text-white rounded shrink-0">VR</span>
@@ -274,7 +275,7 @@
                 <div class="kata-row flex items-center leading-none mt-[0.5px]">
                   <span
                     class="kata-badge-aka text-[6px] font-black px-1 py-0 inline-flex items-center leading-[7.5px] {isDarkMode ? 'bg-red-500/25 text-red-200 border-red-500/50' : 'bg-red-100 text-red-900 border-red-400'} border rounded max-w-[130px] truncate"
-                    title="Kata: {match.kata1}"
+                    title={t("Kata: {kata}", { kata: match.kata1 })}
                   >
                     {match.kata1}
                   </span>
@@ -286,7 +287,7 @@
             {#if match.scorekecil1 !== null && match.scorekecil1 !== undefined && String(match.scorekecil1).trim() !== ''}
               <span
                 class="text-[7px] font-mono font-bold {isDarkMode ? 'text-zinc-400' : 'text-slate-600'}"
-                title="Skor kecil / akumulasi poin AKA: {match.scorekecil1}"
+                title={t("Skor kecil AKA: {n}", { n: match.scorekecil1 })}
               >({match.scorekecil1})</span>
             {/if}
             {#if forfeitLabel(match, "1")}
@@ -311,10 +312,10 @@
               onclick={(e) => e.stopPropagation()}
               class="w-full text-[11.5px] h-[24px] font-semibold px-1 rounded border {isDarkMode ? 'bg-[#1e2024] text-zinc-100 border-amber-500/50 focus:border-amber-400' : 'bg-white text-slate-900 border-amber-500/70 focus:border-amber-600'} focus:outline-none focus:ring-1 focus:ring-amber-500 truncate"
             >
-              <option value={null}>Kosong</option>
+              <option value={null}>{t("Kosong")}</option>
               {#if match.atlet2_id && !categoryAthletes.some((a) => a.id === match.atlet2_id)}
                 <option value={match.atlet2_id}>
-                  {match.atlet2_nama || `Atlet #${match.atlet2_id}`} ({match.atlet2_kontingen || '-'})
+                  {match.atlet2_nama || t("Atlet #{id}", { id: match.atlet2_id })} ({match.atlet2_kontingen || '-'})
                 </option>
               {/if}
               {#each categoryAthletes as a (a.id)}
@@ -337,12 +338,12 @@
                 {#if match.atlet2_logo && logoMap[match.atlet2_logo]}
                   <img
                     src={logoMap[match.atlet2_logo]}
-                    alt="Logo"
+                    alt={t("Logo")}
                     class="player-dojo-logo w-3 h-3 max-w-3 max-h-3 object-contain shrink-0"
                   />
                 {/if}
                 {#if match.atlet2_is_priority}
-                  <span class="seed-star-icon inline-flex items-center text-amber-500 shrink-0" title="Unggulan / Seeded">
+                  <span class="seed-star-icon inline-flex items-center text-amber-500 shrink-0" title={t("Unggulan")}>
                     <svg class="w-2.5 h-2.5 fill-current" viewBox="2 2 20 20">
                       <path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/>
                     </svg>
@@ -353,14 +354,14 @@
             <div class="min-w-0 flex-1 leading-tight">
               <div class="flex items-center space-x-1 min-w-0">
                 {#if match.pemenang === '2'}
-                  <span class="text-amber-400 shrink-0" title="Pemenang">
+                  <span class="text-amber-400 shrink-0" title={t("Pemenang")}>
                     <svg class="w-2.5 h-2.5 fill-current" viewBox="2 2 20 20">
                       <path d="M5 16L3 5l5.5 5L12 4l3.5 6L21 5l-2 11H5zm14 3c0 .6-.4 1-1 1H6c-.6 0-1-.4-1-1v-1h14v1z"/>
                     </svg>
                   </span>
                 {/if}
                 <span class="player-name-text truncate block text-[8.5px] leading-[10px] {match.atlet2_nama ? (isDarkMode ? (match.pemenang === '2' ? 'font-black text-amber-300' : 'font-black text-white') : 'font-black text-black') : (isDarkMode ? 'italic text-zinc-400 font-bold' : 'italic text-slate-600 font-bold')}">
-                  {blank ? '\u00A0' : match.atlet2_nama || (match.atlet2_id ? `Atlet #${match.atlet2_id}` : (emptyName?.(match, 2) ?? 'BYE'))}
+                  {blank ? '\u00A0' : match.atlet2_nama || (match.atlet2_id ? t("Atlet #{id}", { id: match.atlet2_id }) : (emptyName?.(match, 2) ?? t("BYE")))}
                 </span>
                 {#if match.vr2 && !blank && (match.atlet2_id || match.atlet2_nama)}
                   <span class="text-[7px] font-mono font-black px-0.5 bg-blue-600 text-white rounded shrink-0">VR</span>
@@ -373,7 +374,7 @@
                 <div class="kata-row flex items-center leading-none mt-[0.5px]">
                   <span
                     class="kata-badge-ao text-[6px] font-black px-1 py-0 inline-flex items-center leading-[7.5px] {isDarkMode ? 'bg-blue-500/25 text-blue-200 border-blue-500/50' : 'bg-blue-100 text-blue-900 border-blue-400'} border rounded max-w-[130px] truncate"
-                    title="Kata: {match.kata2}"
+                    title={t("Kata: {kata}", { kata: match.kata2 })}
                   >
                     {match.kata2}
                   </span>
@@ -385,7 +386,7 @@
             {#if match.scorekecil2 !== null && match.scorekecil2 !== undefined && String(match.scorekecil2).trim() !== ''}
               <span
                 class="text-[7px] font-mono font-bold {isDarkMode ? 'text-zinc-400' : 'text-slate-600'}"
-                title="Skor kecil / akumulasi poin AO: {match.scorekecil2}"
+                title={t("Skor kecil AO: {n}", { n: match.scorekecil2 })}
               >({match.scorekecil2})</span>
             {/if}
             {#if forfeitLabel(match, "2")}
@@ -442,7 +443,7 @@
         class="rep-pool-label absolute text-[11px] font-black font-mono tracking-wider {band.pool === 'A' ? (isDarkMode ? 'text-amber-400' : 'text-amber-700') : (isDarkMode ? 'text-blue-400' : 'text-blue-700')}"
         style="left: {repLayout.columns[0]?.x ?? 0}px; top: {band.labelY}px;"
       >
-        POOL {band.pool} — JUARA 3{band.pool}
+        {t("POOL {pool} — JUARA 3{pool2}", { pool: band.pool, pool2: band.pool })}
       </div>
     {/each}
 
@@ -454,7 +455,7 @@
           c.match.urutan || 1,
           c.zoom,
           c.width,
-          c.isBye ? "BYE" : c.col === repLayout.columns.length - 1 ? "PEREBUTAN JUARA 3" : `BABAK ${c.col + 1}`,
+          c.isBye ? t("BYE") : c.col === repLayout.columns.length - 1 ? t("PEREBUTAN JUARA 3") : t("BABAK {r}", { r: c.col + 1 }),
           !c.isBye,
           !c.isBye && c.col > 0 && !c.match.atlet1_id,
           c.isBye
@@ -511,7 +512,7 @@
               {@render matchCard(match, roundNum, slotNum, zoom, colWidth, null, true)}
             {:else}
               <div class="empty-slot w-full border border-dashed {isDarkMode ? 'border-zinc-700 text-zinc-400 bg-white/[0.02]' : 'border-slate-400 text-slate-600 bg-white/40'} rounded-md h-9 flex items-center justify-center text-[9px] font-mono font-bold">
-                Kosong
+                {t("Kosong")}
               </div>
             {/if}
           </div>
@@ -530,7 +531,7 @@
                       <path d="M19 5h-2V3H7v2H5c-1.1 0-2 .9-2 2v1c0 2.55 1.92 4.63 4.39 4.94A5.01 5.01 0 0011 15.9V19H7v2h10v-2h-4v-3.1a5.01 5.01 0 003.61-2.96C19.08 12.63 21 10.55 21 8V7c0-1.1-.9-2-2-2zM5 8V7h2v3.82C5.84 10.4 5 9.3 5 8zm14 0c0 1.3-.84 2.4-2 2.82V7h2v1z"/>
                     </svg>
                   </span>
-                  <span class="text-[11px] font-black {isDarkMode ? 'text-amber-300' : 'text-amber-950'} tracking-tight">Hasil Juara</span>
+                  <span class="text-[11px] font-black {isDarkMode ? 'text-amber-300' : 'text-amber-950'} tracking-tight">{t("Juara")}</span>
                 </div>
               </div>
 
@@ -545,12 +546,12 @@
                       {#if podium.j1.logo && logoMap[podium.j1.logo]}
                         <img
                           src={logoMap[podium.j1.logo]}
-                          alt="Logo"
+                          alt={t("Logo")}
                           class="podium-dojo-logo w-3.5 h-3.5 max-w-3.5 max-h-3.5 object-contain shrink-0"
                         />
                       {/if}
                       {#if podium.j1.is_priority}
-                        <span class="seed-star-icon inline-flex items-center text-amber-500 shrink-0" title="Unggulan / Seeded">
+                        <span class="seed-star-icon inline-flex items-center text-amber-500 shrink-0" title={t("Unggulan")}>
                           <svg class="w-2.5 h-2.5 fill-current" viewBox="2 2 20 20">
                             <path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/>
                           </svg>
@@ -574,12 +575,12 @@
                       {#if podium.j2.logo && logoMap[podium.j2.logo]}
                         <img
                           src={logoMap[podium.j2.logo]}
-                          alt="Logo"
+                          alt={t("Logo")}
                           class="podium-dojo-logo w-3.5 h-3.5 max-w-3.5 max-h-3.5 object-contain shrink-0"
                         />
                       {/if}
                       {#if podium.j2.is_priority}
-                        <span class="seed-star-icon inline-flex items-center text-amber-500 shrink-0" title="Unggulan / Seeded">
+                        <span class="seed-star-icon inline-flex items-center text-amber-500 shrink-0" title={t("Unggulan")}>
                           <svg class="w-2.5 h-2.5 fill-current" viewBox="2 2 20 20">
                             <path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/>
                           </svg>
@@ -603,12 +604,12 @@
                       {#if podium.j3a.logo && logoMap[podium.j3a.logo]}
                         <img
                           src={logoMap[podium.j3a.logo]}
-                          alt="Logo"
+                          alt={t("Logo")}
                           class="podium-dojo-logo w-3.5 h-3.5 max-w-3.5 max-h-3.5 object-contain shrink-0"
                         />
                       {/if}
                       {#if podium.j3a.is_priority}
-                        <span class="seed-star-icon inline-flex items-center text-amber-500 shrink-0" title="Unggulan / Seeded">
+                        <span class="seed-star-icon inline-flex items-center text-amber-500 shrink-0" title={t("Unggulan")}>
                           <svg class="w-2.5 h-2.5 fill-current" viewBox="2 2 20 20">
                             <path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/>
                           </svg>
@@ -632,12 +633,12 @@
                       {#if podium.j3b.logo && logoMap[podium.j3b.logo]}
                         <img
                           src={logoMap[podium.j3b.logo]}
-                          alt="Logo"
+                          alt={t("Logo")}
                           class="podium-dojo-logo w-3.5 h-3.5 max-w-3.5 max-h-3.5 object-contain shrink-0"
                         />
                       {/if}
                       {#if podium.j3b.is_priority}
-                        <span class="seed-star-icon inline-flex items-center text-amber-500 shrink-0" title="Unggulan / Seeded">
+                        <span class="seed-star-icon inline-flex items-center text-amber-500 shrink-0" title={t("Unggulan")}>
                           <svg class="w-2.5 h-2.5 fill-current" viewBox="2 2 20 20">
                             <path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/>
                           </svg>

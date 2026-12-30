@@ -31,8 +31,9 @@ if (step === "list") {
   const lines = [];
   list.forEach((e, i) => {
     if (e.at[0][0] !== last) lines.push(`== ${(last = e.at[0][0])}`);
-    if (e.text in en) return; // known, applied by itself
-    lines.push(`${i}${e.once ? "!" : ""} ${e.text}  @${e.at.slice(0, 3).map((a) => a[1]).join(",")}`);
+    const known = e.text in en;
+    if (known && !/^[\w-]+$/.test(e.text)) return; // applied by itself; a single word is shown (*), it may be data here
+    lines.push(`${known ? "*" : ""}${i}${e.once ? "!" : ""} ${e.text}  @${e.at.slice(0, 3).map((a) => a[1]).join(",")}`);
   });
   console.log(lines.join("\n"));
 }

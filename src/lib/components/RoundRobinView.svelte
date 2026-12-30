@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { flip } from "svelte/animate";
   import Segmented from "./Segmented.svelte";
   import { reason } from "$lib/eventData.svelte";
@@ -22,15 +23,15 @@
 
   /** Minutes per bout including the changeover, as in the referee commission's workbook */
   const BOUT_MINUTES = { kumite: 5, kata: 10 };
-  const WIN_REASON: Record<string, string> = {
-    normal: "Skor",
-    "8_point": "Selisih 8 poin",
+  const WIN_REASON: Record<string, string> = $derived({
+    normal: t("Skor"),
+    "8_point": t("Selisih 8 poin"),
     senshu: "Senshu",
     hantei: "Hantei",
     hansoku: "Hansoku",
     kiken: "Kiken",
     shikkaku: "Shikkaku",
-  };
+  });
   /** Places are cut into different medals after rank 1, 2 and 4 (3A and 3B are both bronze) */
   const MEDAL_CUTS = [1, 2, 4];
 
@@ -44,15 +45,15 @@
   function formatDuration(minutes: number): string {
     const h = Math.floor(minutes / 60);
     const m = minutes % 60;
-    return [h ? `${h} jam` : "", m || !h ? `${m} menit` : ""].filter(Boolean).join(" ");
+    return [h ? t("{h} jam", { h }) : "", m || !h ? t("{m} menit", { m }) : ""].filter(Boolean).join(" ");
   }
 
   // One part at a time on the screen; paper always gets all of them.
-  const PARTS = [
-    { value: "partai", label: "Partai" },
-    { value: "klasemen", label: "Klasemen" },
-    { value: "matriks", label: "Matriks" },
-  ];
+  const PARTS = $derived([
+    { value: "partai", label: t("Partai") },
+    { value: "klasemen", label: t("Klasemen") },
+    { value: "matriks", label: t("Pertemuan") },
+  ]);
   let picked = $state<string | null>(null);
   let part = $derived(picked ?? (data.is_completed ? "klasemen" : "partai"));
   let from = $state(0);
@@ -65,20 +66,20 @@
   const travel = () => ({ duration: isCalm() ? 0 : 320 });
 
   let facts = $derived([
-    { label: "Atlet", value: String(athleteCount) },
-    { label: "Partai selesai", value: `${data.finished_matches} / ${data.total_matches}` },
-    { label: "Putaran", value: String(data.total_rounds) },
-    { label: "Partai per atlet", value: String(Math.max(0, athleteCount - 1)) },
-    { label: `Perkiraan durasi (${boutMinutes} menit/partai)`, value: formatDuration(data.total_matches * boutMinutes) },
+    { label: t("Atlet"), value: String(athleteCount) },
+    { label: t("Partai selesai"), value: `${data.finished_matches} / ${data.total_matches}`, paperOnly: true },
+    { label: t("Putaran"), value: String(data.total_rounds) },
+    { label: t("Partai per atlet"), value: String(Math.max(0, athleteCount - 1)) },
+    { label: t("Perkiraan durasi ({boutMinutes} menit/partai)", { boutMinutes }), value: formatDuration(data.total_matches * boutMinutes) },
   ]);
 
   // ---- podium ----
   let podium = $derived.by(() => {
     const saved = [data.podium.j1, data.podium.j2, data.podium.j3a, data.podium.j3b];
-    return ["Juara 1", "Juara 2", "Juara 3A", "Juara 3B"].map((label, i) => {
+    return [t("Juara 1"), t("Juara 2"), t("Juara 3A"), t("Juara 3B")].map((label, i) => {
       const tone = ["gold", "silver", "bronze", "bronze"][i];
       const badge = ["1", "2", "3A", "3B"][i];
-      if (data.needs_tiebreak) return { label, tone, badge, name: "Menunggu keputusan", club: "" };
+      if (data.needs_tiebreak) return { label, tone, badge, name: t("Menunggu keputusan"), club: "" };
       if (data.is_completed) return { label, tone, badge, name: saved[i]?.name || "—", club: saved[i]?.contingent || "" };
       const leader = nothingPlayed ? undefined : data.standings[i];
       return { label, tone, badge, name: leader?.athlete_name || "—", club: leader ? club(leader) : "" };
@@ -125,14 +126,14 @@
       await onDecideTie(draftOrder);
       editingTie = null;
     } catch (err) {
-      tieError = `Urutan belum tersimpan. ${reason(err)}`;
+      tieError = t("Urutan belum tersimpan. {err}", { err: reason(err) });
     } finally {
       isSavingTie = false;
     }
   }
 
   function nameOf(id: number): string {
-    return data.standings.find((s) => s.athlete_id === id)?.athlete_name || `Atlet #${id}`;
+    return data.standings.find((s) => s.athlete_id === id)?.athlete_name || t("Atlet #{id}", { id });
   }
 
   // ---- tables ----
@@ -156,11 +157,11 @@
     return runs.map((r) => `${r.belt} ${r.count}`).join(", ");
   }
 
-  const RESULT = {
-    W: { mark: "✔", label: "menang" },
-    L: { mark: "✖", label: "kalah" },
-    D: { mark: "=", label: "seri" },
-  } as const;
+  const RESULT = $derived({
+    W: { mark: "✔", label: t("menang") },
+    L: { mark: "✖", label: t("kalah") },
+    D: { mark: "=", label: t("seri") },
+  } as const);
 
   let matchById = $derived(new Map(matches.map((m) => [m.id, m])));
   function openById(id: number | null) {
@@ -181,19 +182,19 @@
   });
 
   function resultText(m: DetailBaganItem): string {
-    if (!m.selesai) return m.assigned_tatami_id ? `Tatami ${resolveTatamiNumber(m.assigned_tatami_id)}` : "Belum main";
-    if (m.pemenang !== "1" && m.pemenang !== "2") return "Seri (Hikiwake)";
-    return `${m.pemenang === "1" ? "AKA" : "AO"} · ${WIN_REASON[m.win_reason || "normal"] ?? "Skor"}`;
+    if (!m.selesai) return m.assigned_tatami_id ? t("Tatami {number}", { number: resolveTatamiNumber(m.assigned_tatami_id) }) : t("Belum main");
+    if (m.pemenang !== "1" && m.pemenang !== "2") return t("Seri (hikiwake)");
+    return `${m.pemenang === "1" ? "AKA" : "AO"} · ${WIN_REASON[m.win_reason || "normal"] ?? t("Skor")}`;
   }
 </script>
 
 <div class="rr" class:dark={isDarkMode} style="--from: {from}px">
   <h2 class="print-title">{data.nama_bagan}{#if eventName}<small>{eventName}</small>{/if}</h2>
   <div class="top">
-  <div class="no-print"><Segmented label="Bagian" options={PARTS} value={part} onpick={show} /></div>
+  <div class="no-print"><Segmented label={t("Bagian")} options={PARTS} value={part} onpick={show} /></div>
   <dl class="facts">
     {#each facts as fact}
-      <div class:paper-only={fact.label === "Partai selesai"}>
+      <div class:paper-only={fact.paperOnly}>
         <dt>{fact.label}</dt>
         <dd>{fact.value}</dd>
       </div>
@@ -202,43 +203,43 @@
   </div>
 
   {#each medalTies as tie (tie.id)}
-    <section class="tie no-print" class:decided={tie.decided} aria-label="Atlet dengan hasil sama">
+    <section class="tie no-print" class:decided={tie.decided} aria-label={t("Atlet dengan hasil sama")}>
       {#if editingTie === tie.id}
-        <h3>Urutkan peringkat {tie.members[0].rank} sampai {tie.members[tie.members.length - 1].rank}</h3>
-        <p>Susun dari yang terbaik, sesuai keputusan Wasit (Hantei atau partai tambahan).</p>
+        <h3>{t("Urutkan peringkat {a} sampai {b}", { a: tie.members[0].rank, b: tie.members[tie.members.length - 1].rank })}</h3>
+        <p>{t("Susun dari yang terbaik, sesuai keputusan wasit (hantei atau partai tambahan).")}</p>
         <ol>
           {#each draftOrder as id, i (id)}
             <li animate:flip={travel()}>
               <span class="tie-rank">{tie.members[0].rank + i}</span>
               <span class="tie-name">{nameOf(id)}</span>
-              <button type="button" onclick={() => moveAthlete(i, -1)} disabled={i === 0 || isSavingTie} aria-label="Naikkan {nameOf(id)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 15l7-7 7 7" /></svg></button>
-              <button type="button" onclick={() => moveAthlete(i, 1)} disabled={i === draftOrder.length - 1 || isSavingTie} aria-label="Turunkan {nameOf(id)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" /></svg></button>
+              <button type="button" onclick={() => moveAthlete(i, -1)} disabled={i === 0 || isSavingTie} aria-label={t("Naikkan {id}", { id: nameOf(id) })}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 15l7-7 7 7" /></svg></button>
+              <button type="button" onclick={() => moveAthlete(i, 1)} disabled={i === draftOrder.length - 1 || isSavingTie} aria-label={t("Turunkan {id}", { id: nameOf(id) })}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" /></svg></button>
             </li>
           {/each}
         </ol>
         {#if tieError}<p class="tie-error" role="alert">{tieError}</p>{/if}
         <div class="tie-actions">
-          <button type="button" class="primary {isSavingTie ? 'working' : ''}" onclick={saveTie} disabled={isSavingTie}>{#key isSavingTie}<span in:pop class="relative inline-block">{isSavingTie ? "Menyimpan…" : "Simpan urutan"}</span>{/key}</button>
-          <button type="button" onclick={() => (editingTie = null)} disabled={isSavingTie}>Batal</button>
+          <button type="button" class="primary {isSavingTie ? 'working' : ''}" onclick={saveTie} disabled={isSavingTie}>{#key isSavingTie}<span in:pop class="relative inline-block">{isSavingTie ? t("Menyimpan…") : t("Simpan urutan")}</span>{/key}</button>
+          <button type="button" onclick={() => (editingTie = null)} disabled={isSavingTie}>{t("Batal")}</button>
         </div>
       {:else}
         <div class="tie-summary">
           <div>
-            <h3>{tie.decided ? "Urutan ditentukan manual" : "Juara belum bisa ditetapkan"}</h3>
+            <h3>{tie.decided ? t("Urutan ditentukan manual") : t("Juara belum bisa ditetapkan")}</h3>
             <p>
               {tie.members.map((m) => m.athlete_name).join(", ")}
-              {tie.decided ? "" : "masih sama kuat di semua hitungan."}
+              {tie.decided ? "" : t("masih sama kuat di semua hitungan.")}
             </p>
           </div>
           <button type="button" class:primary={!tie.decided} onclick={() => editTie(tie.id, tie.members)}>
-            {tie.decided ? "Ubah urutan" : "Tentukan urutan"}
+            {tie.decided ? t("Ubah urutan") : t("Tentukan urutan")}
           </button>
         </div>
       {/if}
     </section>
   {/each}
 
-  <section class="podium pane" data-off={part !== "klasemen" || undefined} aria-label={data.is_completed ? "Juara" : "Posisi sementara"}>
+  <section class="podium pane" data-off={part !== "klasemen" || undefined} aria-label={data.is_completed ? t("Juara") : t("Posisi sementara")}>
     {#each podium as place}
       <div class="place {place.tone}">
         <span class="badge" aria-hidden="true">{place.badge}</span>
@@ -253,37 +254,37 @@
 
   <section class="card pane" data-off={part !== "klasemen" || undefined}>
     <div class="card-head">
-      <h3>{data.is_completed ? "Klasemen akhir" : "Klasemen sementara"}</h3>
-      <span>{data.is_kata ? "Menang 3 poin, kalah 0" : "Menang 3 poin, seri 1, seri 0 – 0 dan kalah 0"}</span>
+      <h3>{data.is_completed ? t("Klasemen akhir") : t("Klasemen sementara")}</h3>
+      <span>{data.is_kata ? t("Menang 3 poin, kalah 0") : t("Menang 3 poin, seri 1, seri 0 – 0 dan kalah 0")}</span>
     </div>
     <div class="scroll">
       <table class="standings">
         <thead>
           <tr>
-            <th rowspan="2" scope="col">Pos</th>
-            <th rowspan="2" scope="col" class="left">Atlet</th>
-            <th rowspan="2" scope="col">Main</th>
-            <th rowspan="2" scope="col">Menang</th>
-            {#if !data.is_kata}<th rowspan="2" scope="col">Seri</th>{/if}
-            <th rowspan="2" scope="col">Kalah</th>
-            <th rowspan="2" scope="col" class="points">Poin</th>
-            <th rowspan="2" scope="col" title="Poin dari pertemuan dengan atlet yang poinnya sama">Head-to-head</th>
+            <th rowspan="2" scope="col">{t("Pos")}</th>
+            <th rowspan="2" scope="col" class="left">{t("Atlet")}</th>
+            <th rowspan="2" scope="col">{t("Main")}</th>
+            <th rowspan="2" scope="col">{t("Menang")}</th>
+            {#if !data.is_kata}<th rowspan="2" scope="col">{t("Seri")}</th>{/if}
+            <th rowspan="2" scope="col">{t("Kalah")}</th>
+            <th rowspan="2" scope="col" class="points">{t("Poin")}</th>
+            <th rowspan="2" scope="col" title={t("Poin dari pertemuan dengan atlet yang poinnya sama")}>{t("Head-to-head")}</th>
             {#if data.is_kata}
-              <th rowspan="2" scope="col">Suara juri</th>
+              <th rowspan="2" scope="col">{t("Suara juri")}</th>
             {:else}
-              <th colspan="4" scope="colgroup" class="group">Skor masuk</th>
-              <th colspan="4" scope="colgroup" class="group">Skor kebobolan</th>
-              <th rowspan="2" scope="col" class="group">Selisih</th>
+              <th colspan="4" scope="colgroup" class="group">{t("Skor didapat")}</th>
+              <th colspan="4" scope="colgroup" class="group">{t("Skor lawan")}</th>
+              <th rowspan="2" scope="col" class="group">{t("Selisih")}</th>
             {/if}
-            <th rowspan="2" scope="col">Ganti sabuk</th>
+            <th rowspan="2" scope="col">{t("Ganti sabuk")}</th>
           </tr>
           <tr>
             {#if !data.is_kata}
               {#each [0, 1] as _}
-                <th scope="col" class="group">Total</th>
-                <th scope="col">Yuko</th>
-                <th scope="col">Waza-ari</th>
-                <th scope="col">Ippon</th>
+                <th scope="col" class="group">{t("Total")}</th>
+                <th scope="col">{t("Yuko")}</th>
+                <th scope="col">{t("Waza-ari")}</th>
+                <th scope="col">{t("Ippon")}</th>
               {/each}
             {/if}
           </tr>
@@ -326,26 +327,26 @@
     </div>
     <footer>
       {#if data.is_kata}
-        Poin sama: head-to-head, lalu total suara juri. Kalau masih sama, urutannya ditentukan manual.
+        {t("Kalau poinnya sama: head-to-head, lalu total suara juri. Kalau masih sama, urutannya ditentukan manual.")}
       {:else}
-        Poin sama: head-to-head, skor masuk terbanyak, skor kebobolan tersedikit, lalu Ippon terbanyak. Kalau masih sama, urutannya ditentukan manual.
+        {t("Kalau poinnya sama: head-to-head, skor didapat terbanyak, skor lawan paling sedikit, lalu ippon terbanyak. Kalau masih sama, urutannya ditentukan manual.")}
       {/if}
       {#if hasPartialTechniques}
-        <br />Yuko, Waza-ari dan Ippon hanya dihitung dari partai yang rinciannya tercatat di control panel.
+        <br />{t("Yuko, waza-ari, dan ippon hanya dihitung dari partai yang dinilai lewat panel skor.")}
       {/if}
     </footer>
   </section>
 
   <section class="card pane" data-off={part !== "matriks" || undefined}>
     <div class="card-head">
-      <h3>Matriks pertemuan</h3>
-      <span>Skor atlet baris lebih dulu</span>
+      <h3>{t("Hasil pertemuan")}</h3>
+      <span>{t("Skor atlet di baris ditulis lebih dulu")}</span>
     </div>
     <div class="scroll">
       <table class="matrix">
         <thead>
           <tr>
-            <th scope="col" class="left">Atlet</th>
+            <th scope="col" class="left">{t("Atlet")}</th>
             {#each data.standings as s (s.athlete_id)}
               <th scope="col" title={s.athlete_name}><span class="col-rank">{s.rank}</span><span class="col-name">{s.athlete_name}</span></th>
             {/each}
@@ -364,13 +365,13 @@
                       type="button"
                       class="cell {cell.row_result ?? 'open'}"
                       onclick={() => openById(cell.match_id)}
-                      aria-label="Partai {cell.bout_number}, {athlete?.athlete_name} ({cell.row_belt}) lawan {nameOf(cell.col_athlete_id)}{result
-                        ? `: ${result.label} ${cell.row_score || 0} - ${cell.col_score || 0}, ${cell.row_points} poin`
-                        : ', belum main'}"
+                      aria-label={t("Partai {no}, {name} ({belt}) lawan {opponent}{result}", { no: cell.bout_number, name: athlete?.athlete_name, belt: cell.row_belt, opponent: nameOf(cell.col_athlete_id), result: result
+                        ? t(": {label} {a} - {b}, {n} poin", { label: result.label, a: cell.row_score || 0, b: cell.col_score || 0, n: cell.row_points })
+                        : t(", belum main") })}
                     >
                       {#if result}
                         <span class="score"><i>{result.mark}</i> {cell.row_score || 0} - {cell.col_score || 0}</span>
-                        <span class="sub">P{cell.bout_number} {cell.row_belt} · {cell.row_points} poin</span>
+                        <span class="sub">{t("P{no} {belt} · {n} poin", { no: cell.bout_number, belt: cell.row_belt, n: cell.row_points })}</span>
                       {:else}
                         <span class="score">P{cell.bout_number}</span>
                         <span class="sub">{cell.row_belt}</span>
@@ -388,21 +389,21 @@
 
   <section class="card pane" data-off={part !== "partai" || undefined}>
     <div class="card-head paper-only">
-      <h3>Urutan partai</h3>
+      <h3>{t("Urutan partai")}</h3>
     </div>
     <div class="rounds">
       {#each rounds as { round, bouts, resting } (round)}
         <div class="round">
-          <h4>Putaran {round}{#if resting.length}<small>Libur: {resting.join(", ")}</small>{/if}</h4>
+          <h4>{t("Putaran {round}", { round })}{#if resting.length}<small>{t("Istirahat: {names}", { names: resting.join(", ") })}</small>{/if}</h4>
           {#each bouts as { match: m, number } (m.id)}
             <button type="button" class="bout" onclick={() => onOpenMatch(m)}>
               <span class="bout-no">P{number}</span>
               <span class="corners">
                 <span class="corner aka" class:won={m.selesai && m.pemenang === "1"}>
-                  <span class="name">{m.atlet1_nama || `Atlet #${m.atlet1_id}`}</span>{#if forfeitLabel(m, "1")}<em class="forfeit">{forfeitLabel(m, "1")}</em>{/if}<b>{m.selesai ? m.score1 || 0 : ""}</b>
+                  <span class="name">{m.atlet1_nama || t("Atlet #{id}", { id: m.atlet1_id })}</span>{#if forfeitLabel(m, "1")}<em class="forfeit">{forfeitLabel(m, "1")}</em>{/if}<b>{m.selesai ? m.score1 || 0 : ""}</b>
                 </span>
                 <span class="corner ao" class:won={m.selesai && m.pemenang === "2"}>
-                  <span class="name">{m.atlet2_nama || `Atlet #${m.atlet2_id}`}</span>{#if forfeitLabel(m, "2")}<em class="forfeit">{forfeitLabel(m, "2")}</em>{/if}<b>{m.selesai ? m.score2 || 0 : ""}</b>
+                  <span class="name">{m.atlet2_nama || t("Atlet #{id}", { id: m.atlet2_id })}</span>{#if forfeitLabel(m, "2")}<em class="forfeit">{forfeitLabel(m, "2")}</em>{/if}<b>{m.selesai ? m.score2 || 0 : ""}</b>
                 </span>
               </span>
               <span class="bout-result">{resultText(m)}</span>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { onMount } from "svelte";
   import { page } from "$app/state";
   import { invoke, setConnectionConfig, getHostBaseUrl, isClientMode, isHostReachable } from "$lib/api_client";
@@ -77,7 +78,7 @@
         const res = await fetch(
           `${getHostBaseUrl()}/api/tatami/${tatamiNumber}/current-match${ev ? `?event=${ev}` : ""}`
         );
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (!res.ok) throw new Error(t("HTTP {status}", { status: res.status }));
         const m = (await res.json())?.data;
         if (m?.id && m?.bagan_id) {
           const u = new URL(window.location.href);
@@ -87,11 +88,11 @@
           return;
         }
         standbyTatami = tatamiNumber;
-        errorMessage = `Belum ada partai yang dibuka. Buka dulu dari Bagan atau Jadwal di laptop utama.`;
+        errorMessage = t("Belum ada partai yang dibuka. Buka dulu dari Bagan atau Jadwal di laptop utama.");
       } catch (err: any) {
         console.warn("Laptop utama tidak terjangkau:", err);
         standbyTatami = tatamiNumber;
-        errorMessage = "Belum tersambung ke laptop utama. Cek Wi-Fi, lalu muat ulang.";
+        errorMessage = t("Belum tersambung ke laptop utama. Cek Wi-Fi, lalu muat ulang.");
       }
       isLoading = false;
       return;
@@ -99,9 +100,9 @@
 
     // Handle stateless Festival match (no database required when matchId and baganId are 0)
     if (matchId === 0 && baganId === 0) {
-      const qAka = page.url.searchParams.get("aka") || "Aka Contestant";
+      const qAka = page.url.searchParams.get("aka") || t("Atlet AKA");
       const qAkaClub = page.url.searchParams.get("aka_club") || "None";
-      const qAo = page.url.searchParams.get("ao") || "Ao Contestant";
+      const qAo = page.url.searchParams.get("ao") || t("Atlet AO");
       const qAoClub = page.url.searchParams.get("ao_club") || "None";
       const qCat = page.url.searchParams.get("cat") || "FESTIVAL";
       const qDisc = (page.url.searchParams.get("disc") || "kumite").toLowerCase();
@@ -161,7 +162,7 @@
 
     try {
       if (!matchId || !baganId) {
-        throw new Error("Parameter matchId atau baganId tidak ditemukan di URL.");
+        throw new Error(t("Partainya tidak dikenali. Buka lagi dari Bagan atau Jadwal."));
       }
 
       // 1. Team match info first (Kumite Beregu): the host creates missing bouts and gives
@@ -215,7 +216,7 @@
           nextTeamInfo = null;
           const found = matches.find((m) => m.id === matchId);
           if (!found) {
-            throw new Error(`Partai dengan ID ${matchId} tidak ditemukan dalam bagan #${baganId}.`);
+            throw new Error(t("Partai ini sudah tidak ada di bagannya. Buka lagi dari Bagan."));
           }
           nextMatch = found;
         }
@@ -224,7 +225,7 @@
         nextTeamInfo = null;
         const found = matches.find((m) => m.id === matchId);
         if (!found) {
-          throw new Error(`Partai dengan ID ${matchId} tidak ditemukan dalam bagan #${baganId}.`);
+          throw new Error(t("Partai ini sudah tidak ada di bagannya. Buka lagi dari Bagan."));
         }
         nextMatch = found;
       }
@@ -296,9 +297,9 @@
       console.error("Gagal memuat detail partai:", err);
       if (showSpinner) {
         // Never show a stand-in match: scoring it would write results nowhere.
-        errorMessage = "Partai ini tidak bisa dibuka. Cek sambungan ke laptop utama.";
+        errorMessage = t("Partai ini tidak bisa dibuka. Cek sambungan ke laptop utama.");
       } else {
-        void tell("Data partai gagal diperbarui", reason(err));
+        void tell(t("Data partai belum diperbarui"), reason(err));
       }
     } finally {
       if (showSpinner) isLoading = false;
@@ -360,19 +361,19 @@
         await handleSwitchBout(created.bout_id);
       }
     } catch (err: any) {
-      await tell("Partai gagal ditambah", reason(err));
+      await tell(t("Partai belum bisa ditambah"), reason(err));
     }
   }
 
   async function handleDeleteBout(boutId: number) {
     const bout = teamMatchInfo?.bouts.find((b) => b.bout_id === boutId);
-    const yes = await ask({ title: bout ? `Hapus partai ${bout.round}?` : "Hapus partai ini?", lines: [], yes: "Ya, hapus", no: "Batal", danger: true });
+    const yes = await ask({ title: bout ? t("Hapus partai {no}?", { no: bout.round }) : t("Hapus partai ini?"), lines: [], yes: t("Ya, hapus"), no: t("Batal"), danger: true });
     if (!yes) return;
     try {
       await invoke("delete_team_bout", { boutId });
       await loadMatchData({ silent: true });
     } catch (err: any) {
-      await tell("Partai gagal dihapus", reason(err));
+      await tell(t("Partai belum bisa dihapus"), reason(err));
     }
   }
 
@@ -381,7 +382,7 @@
       await invoke("assign_bout_athletes", { input });
       await loadMatchData({ silent: true });
     } catch (err: any) {
-      await tell("Atlet partai gagal disimpan", reason(err));
+      await tell(t("Atlet partai belum tersimpan"), reason(err));
     }
   }
 
@@ -399,7 +400,7 @@
         baganId,
       });
     } catch (_) {}
-    await tell("Pertandingan beregu selesai", "Skor akhirnya sudah masuk ke bagan.");
+    await tell(t("Pertandingan beregu selesai"), t("Skor akhirnya sudah masuk ke bagan."));
     await handleCloseWindow();
   }
 
@@ -462,11 +463,11 @@
       // Operator tambahan whose LAN host is gone: the result cannot be saved, close the
       // window so the main window can leave the host.
       if (isClientMode() && !(await isHostReachable())) {
-        await tell("Hasil partai TIDAK tersimpan", "Laptop utama tidak tersambung. Panel ini akan ditutup.");
+        await tell(t("Hasil partai TIDAK tersimpan"), t("Laptop utama tidak tersambung. Panel ini akan ditutup."));
         await handleCloseWindow();
         return;
       }
-      await tell("Hasil partai gagal disimpan", reason(err));
+      await tell(t("Hasil partai belum tersimpan"), reason(err));
       throw err;
     }
   }
@@ -493,7 +494,7 @@
     try {
       const appWindow = getCurrentWebviewWindow();
       const titleSuffix = baganName ? ` - ${baganName}` : "";
-      await appWindow.setTitle(`Panel skor - Partai ${currentMatch?.urutan ?? targetMatchId}${titleSuffix}`);
+      await appWindow.setTitle(t("Panel skor - Partai {no}{titleSuffix}", { no: currentMatch?.urutan ?? targetMatchId, titleSuffix }));
     } catch (_) {}
   }
 
@@ -506,7 +507,7 @@
   {#if isLoading}
     <div class="w-full h-full flex flex-col items-center justify-center text-zinc-400 space-y-3">
       <div class="w-8 h-8 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
-      <span class="text-base font-semibold">Membuka panel skor…</span>
+      <span class="text-base font-semibold">{t("Membuka panel skor…")}</span>
     </div>
   {:else if errorMessage || !currentMatch}
     <div class="w-full h-full flex flex-col items-center justify-center text-red-400 p-6 text-center">
@@ -516,9 +517,9 @@
         </svg>
       </div>
       <h2 class="text-xl font-black text-white mb-1">
-        {standbyTatami ? `Tatami ${standbyTatami}` : "Panel skor tidak bisa dibuka"}
+        {standbyTatami ? t("Tatami {number}", { number: standbyTatami }) : t("Panel skor tidak bisa dibuka")}
       </h2>
-      <p class="text-base text-zinc-200 max-w-md mb-4">{errorMessage || "Partai tidak ditemukan."}</p>
+      <p class="text-base text-zinc-200 max-w-md mb-4">{errorMessage || t("Partai tidak ditemukan.")}</p>
       {#if standbyTatami}
         <div class="flex gap-2 mb-3">
           <button
@@ -526,13 +527,13 @@
             onclick={() => window.location.reload()}
             class="h-11 px-5 bg-white text-black hover:bg-zinc-200 font-bold text-sm rounded-xl shadow-md"
           >
-            Muat ulang
+            {t("Muat ulang")}
           </button>
           <a
             href={`/control-panel?matchId=0&baganId=0&isFestival=true&tatami=${standbyTatami}`}
             class="h-11 px-5 inline-flex items-center bg-white/[0.04] text-zinc-200 border border-white/[0.1] font-semibold text-sm rounded-xl"
           >
-            Partai festival manual
+            {t("Partai festival")}
           </a>
         </div>
       {/if}
@@ -541,7 +542,7 @@
         onclick={handleCloseWindow}
         class="h-11 px-5 bg-[#1e2029] hover:bg-[#2b2d31] border border-white/10 text-white text-sm font-bold rounded-xl transition"
       >
-        {typeof window !== "undefined" && !(window as any).__TAURI_INTERNALS__ ? "Pilih layar lain" : "Tutup jendela"}
+        {typeof window !== "undefined" && !(window as any).__TAURI_INTERNALS__ ? t("Pilih layar lain") : t("Tutup jendela")}
       </button>
     </div>
   {:else}

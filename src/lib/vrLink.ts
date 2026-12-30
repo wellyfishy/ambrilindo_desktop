@@ -9,6 +9,7 @@
 // on the same machine, over BroadcastChannel too; the control panel ignores the
 // duplicate.
 
+import { t } from "$lib/i18n.svelte";
 import { connectTatamiSocket, type TatamiSocket } from "$lib/liveSync";
 import { venueFetch } from "$lib/api_client";
 
@@ -284,7 +285,7 @@ async function postServer(path: string, body: any): Promise<boolean> {
 
 /** Coach: ask for a review of `points` (1/2/3) for a corner */
 export function sendVrRequest(tatami: number, side: VrSide, points: number, matchId?: number | null): Promise<boolean> {
-  const reason = `${POINT_NAME[points] ?? ""} (${points} POINT)`;
+  const reason = t("{name} ({n} POIN)", { name: POINT_NAME[points] ?? "", n: points });
   postLocal({ type: "vr_challenge_started", tatami, side, points, reason, matchId: matchId ?? null, timestamp: Date.now() });
   return postServer("/api/vr/challenge", { tatami, side, points, reason, matchId: matchId ?? null });
 }

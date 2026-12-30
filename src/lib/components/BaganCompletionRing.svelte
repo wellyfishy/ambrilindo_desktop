@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   interface Props {
     finished?: number;
     total?: number;
@@ -48,12 +49,12 @@
 
   let label = $derived.by(() => {
     if (safeTotal > 0) {
-      return `${safeFinished}/${safeTotal} partai selesai (${percent}%)`;
+      return t("{safeFinished}/{safeTotal} partai selesai ({percent}%)", { safeFinished, safeTotal, percent });
     }
     if (completedFallback) {
-      return "Selesai (langsung podium)";
+      return t("Selesai (langsung podium)");
     }
-    return "Belum ada partai";
+    return t("Belum ada partai");
   });
 </script>
 

@@ -49,7 +49,7 @@ describe("judgeSticks classification & history persistence", () => {
     tracker.press("a"); // J1 AKA 1
     tracker.press("j"); // J2 AO 1 (split, no score)
     const split = classifyStickEvent(lastState!, { timerRunning: true });
-    expect(split!.result).toBe("PECAH");
+    expect(split!.result).toBe("BERBEDA");
     expect(split!.tone).toBe("none");
 
     tracker.press("o"); // J3 AKA 3 -> AKA gets YUKO (1 + 3)

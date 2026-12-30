@@ -6,6 +6,7 @@
  * columns of 242 px (gap 32 px) and slots of 82/164/328/656 px, which is what the
  * connector coordinates below are computed from.
  */
+import { t } from "$lib/i18n.svelte";
 import type { BaganPodium, DetailBaganItem } from "$lib/types";
 
 export const TREE_WIDTH = 1064;
@@ -118,25 +119,25 @@ export function getRoundBadge(meta: BracketMeta, roundNum: number, totalElimRoun
 
 export function getRoundTitle(meta: BracketMeta, roundNum: number, totalElimRounds: number): string {
   if (meta.isRepechageBagan) {
-    if (roundNum === totalElimRounds) return "FINAL REPECHAGE (JUARA 3)";
-    return `BABAK ${roundNum} REPECHAGE`;
+    if (roundNum === totalElimRounds) return t("FINAL REPECHAGE (JUARA 3)");
+    return t("REPECHAGE BABAK {r}", { r: roundNum });
   }
   if (meta.poolCount === 2 && !meta.isFinalBagan) {
-    if (roundNum === 4) return "SEMI FINAL";
-    if (roundNum === 3) return "BABAK 8 BESAR";
-    if (roundNum === 2) return "BABAK 16 BESAR";
-    return "BABAK 32 BESAR";
+    if (roundNum === 4) return t("SEMIFINAL");
+    if (roundNum === 3) return t("8 BESAR");
+    if (roundNum === 2) return t("16 BESAR");
+    return t("32 BESAR");
   }
   if (meta.poolCount === 4 && !meta.isFinalBagan) {
-    if (roundNum === 4) return "BABAK 8 BESAR";
-    if (roundNum === 3) return "BABAK 16 BESAR";
-    if (roundNum === 2) return "BABAK 32 BESAR";
-    return "BABAK 64 BESAR";
+    if (roundNum === 4) return t("8 BESAR");
+    if (roundNum === 3) return t("16 BESAR");
+    if (roundNum === 2) return t("32 BESAR");
+    return t("64 BESAR");
   }
-  if (roundNum === 4) return "PARTAI FINAL";
-  if (roundNum === 3) return totalElimRounds >= 4 ? "SEMI FINAL" : "PARTAI FINAL";
-  if (roundNum === 2) return totalElimRounds >= 4 ? "PEREMPAT FINAL" : "SEMI FINAL";
-  return "BABAK 16 BESAR";
+  if (roundNum === 4) return t("FINAL");
+  if (roundNum === 3) return totalElimRounds >= 4 ? t("SEMIFINAL") : t("FINAL");
+  if (roundNum === 2) return totalElimRounds >= 4 ? t("PEREMPAT FINAL") : t("SEMIFINAL");
+  return t("16 BESAR");
 }
 
 export function getSlotCountForRound(roundNum: number): number {
@@ -362,22 +363,22 @@ export interface PodiumResult {
   j3b: PodiumEntry;
 }
 
-export const PODIUM_EMPTY = "Belum Ditentukan";
+const podiumEmpty = () => t("Belum ditentukan");
 
 function emptyEntry(): PodiumEntry {
-  return { name: PODIUM_EMPTY, contingent: "—", logo: null, is_priority: false };
+  return { name: podiumEmpty(), contingent: "—", logo: null, is_priority: false };
 }
 
 function side(m: DetailBaganItem, s: 1 | 2): PodiumEntry {
   return s === 1
     ? {
-        name: m.atlet1_nama || (m.atlet1_id ? `Atlet #${m.atlet1_id}` : "BYE"),
+        name: m.atlet1_nama || (m.atlet1_id ? t("Atlet #{id}", { id: m.atlet1_id }) : t("BYE")),
         contingent: m.atlet1_kontingen || "—",
         logo: m.atlet1_logo || null,
         is_priority: !!m.atlet1_is_priority,
       }
     : {
-        name: m.atlet2_nama || (m.atlet2_id ? `Atlet #${m.atlet2_id}` : "BYE"),
+        name: m.atlet2_nama || (m.atlet2_id ? t("Atlet #{id}", { id: m.atlet2_id }) : t("BYE")),
         contingent: m.atlet2_kontingen || "—",
         logo: m.atlet2_logo || null,
         is_priority: !!m.atlet2_is_priority,
@@ -403,7 +404,7 @@ export function computePodium(
   let j2 = fromDb(dbPodium?.j2 ?? null);
   let j3a = fromDb(dbPodium?.j3a ?? null);
   let j3b = fromDb(dbPodium?.j3b ?? null);
-  const empty = (e: PodiumEntry) => e.name === PODIUM_EMPTY;
+  const empty = (e: PodiumEntry) => e.name === podiumEmpty();
 
   if (meta.isRepechageBagan) {
     // Repechage brackets never crown J1/J2; bronze comes from dbPodium.

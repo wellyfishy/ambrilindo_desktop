@@ -613,7 +613,7 @@
             console.warn(`Gagal membuat Tatami ${t} awal:`, tErr);
           }
         }
-        const tatamiPart = createdTatamis > 0 ? ` (${createdTatamis} tatami)` : "";
+        const tatamiPart = createdTatamis > 0 ? ` ${t("({createdTatamis} tatami)", { createdTatamis })}` : "";
         toastMessage = t("Event \"{nama_event}\" berhasil dibuat{tatamiPart}!", { nama_event: newEv.nama_event, tatamiPart });
       }
 

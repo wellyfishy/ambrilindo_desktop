@@ -13,10 +13,81 @@
     "Junior",
     "Under-21",
     "Senior",
-    "Veteran"
+    "Veteran",
+    "Lainnya"
+  ],
+  "src/lib/bagan_helpers.ts": [
+    "putri",
+    "putra"
   ],
   "src/lib/components/AddEventModal.svelte": [
     "event"
+  ],
+  "src/lib/components/BaganView.svelte": [
+    "AMBRILINDO KARATE CHAMPIONSHIP"
+  ],
+  "src/lib/components/BoutCorners.svelte": [
+    "AKA"
+  ],
+  "src/lib/components/BracketPaperPage.svelte": [
+    "FORKI",
+    "Ambrilindo"
+  ],
+  "src/lib/components/BracketTree.svelte": [
+    "AKA",
+    "VR",
+    "AO"
+  ],
+  "src/lib/components/ControlPanelHistoryDropdown.svelte": [
+    "AKA",
+    "HANTEI"
+  ],
+  "src/lib/components/ControlPanelView.svelte": [
+    "YUKO",
+    "WAZA-ARI",
+    "IPPON",
+    "POST",
+    "AKA {effectiveAkaPoints} - {effectiveAoPoints} AO",
+    "AKA {akaScore} - {aoScore} AO",
+    "KIKEN",
+    "SHIKKAKU",
+    "AKA",
+    "+1 YUKO",
+    "+3 IPPON",
+    "SENSHU ON",
+    "SENSHU OFF",
+    "SENSHU",
+    "CHUI 1",
+    "CHUI 2",
+    "CHUI 3",
+    "HANSOKU CHUI",
+    "HANSOKU",
+    "HANTEI",
+    "vs",
+    "AO",
+    "KUMITE",
+    "KATA",
+    "AKA (+1)",
+    "AO (+1)",
+    "LO",
+    "+2 WAZA",
+    "VR",
+    "Hantei",
+    "AKA {akaSmallScore}",
+    "AO {aoSmallScore}",
+    "AKA ({team_aka_name})",
+    "AO ({team_ao_name})"
+  ],
+  "src/lib/components/FestivalBracketSheet.svelte": [
+    "AKA",
+    "AO"
+  ],
+  "src/lib/components/JudgeStickMonitor.svelte": [
+    "AKA",
+    "seri",
+    "HANTEI",
+    "Hantei",
+    "Yame"
   ],
   "src/lib/components/LandingGateway.svelte": [
     "Event",
@@ -25,6 +96,12 @@
   ],
   "src/lib/components/LicensePanel.svelte": [
     "AMBR-XXXXX-XXXXX-XXXXX-XXXXX"
+  ],
+  "src/lib/components/LoadNextMatchModal.svelte": [
+    "POOL",
+    "AKA",
+    "VS",
+    "AO"
   ],
   "src/lib/components/RosterSettingsFields.svelte": [
     "WIB",
@@ -35,6 +112,30 @@
     "logo",
     "FORKI",
     "Ambrilindo"
+  ],
+  "src/lib/components/RoundRobinView.svelte": [
+    "Senshu",
+    "Hantei",
+    "Hansoku",
+    "Kiken",
+    "Shikkaku",
+    "AKA",
+    "partai"
+  ],
+  "src/lib/components/ScoreboardDisplay.svelte": [
+    "YUKO",
+    "WAZA-ARI",
+    "IPPON",
+    "AKA",
+    "Senshu",
+    "VR",
+    "Ambrilindo",
+    "· {draws} HIKIWAKE",
+    "HIKIWAKE",
+    "VS",
+    "WAZA",
+    "HANTEI",
+    "seri"
   ],
   "src/lib/components/TimetableEditorView.svelte": [
     "Day {idx}",
@@ -60,7 +161,31 @@
     "({x} vs {x2})",
     "Aka",
     "Ao",
-    "tatami"
+    "tatami",
+    "{trim} ({festAthletesPerTatami} Atlet)"
+  ],
+  "src/lib/components/VenueBracket.svelte": [
+    "AKA",
+    "Kiken",
+    "Shikkaku"
+  ],
+  "src/lib/judgeSticks.ts": [
+    "YUKO",
+    "WAZA-ARI",
+    "IPPON",
+    "WAZA",
+    "AKA",
+    "seri",
+    "HANTEI AKA {aka}–{ao}",
+    "HANTEI AO {ao}–{aka}",
+    "AKA {x}"
+  ],
+  "src/lib/kataScoring.ts": [
+    "seri"
+  ],
+  "src/lib/kumiteRules.ts": [
+    "KIKEN",
+    "SHIKKAKU"
   ],
   "src/lib/license.svelte.ts": [
     "Ambrilindo Kata",
@@ -126,6 +251,13 @@
   "src/lib/roster_sheet.ts": [
     "FESTIVAL"
   ],
+  "src/lib/vrLink.ts": [
+    "YUKO",
+    "WAZA-ARI",
+    "IPPON",
+    "AKA",
+    "POST"
+  ],
   "src/routes/+page.svelte": [
     "tatami",
     "bagan",
@@ -134,5 +266,10 @@
     "Ambrilindo — {name}",
     "Port 8000",
     "Festival"
+  ],
+  "src/routes/control-panel/+page.svelte": [
+    "AMBRILINDO KARATE CHAMPIONSHIP",
+    "None",
+    "FESTIVAL"
   ]
 }

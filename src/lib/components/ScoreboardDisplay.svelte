@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   // The arena scoreboard itself, shared by the TV page (/scoreboard) and the
   // control panel preview. It only draws live state it is given; fetching that
   // state (Tauri IPC, LAN socket, BroadcastChannel) is the caller's job.
@@ -372,16 +373,16 @@
   const VR_POINT_NAMES = ["", "YUKO", "WAZA-ARI", "IPPON"];
   function vrRequestLabel(vr: ScoreboardVrChallenge): string {
     const n = vr.points ?? 0;
-    if (n >= 1 && n <= 3) return `REQUEST · ${VR_POINT_NAMES[n]} ${n}`;
-    return vr.reason ? `REQUEST · ${vr.reason}` : "REQUEST";
+    if (n >= 1 && n <= 3) return t("REQUEST · {x} {n}", { x: VR_POINT_NAMES[n], n });
+    return vr.reason ? t("REQUEST · {reason}", { reason: vr.reason }) : t("REQUEST");
   }
   function vrTitle(vr: ScoreboardVrChallenge): string {
-    return vr.status === "accepted" && vr.points ? `VR +${vr.points} POINT` : "VIDEO REVIEW";
+    return vr.status === "accepted" && vr.points ? t("VR +{n} POIN", { n: vr.points }) : t("VIDEO REVIEW");
   }
   function vrSubtitle(vr: ScoreboardVrChallenge): string {
-    if (vr.status === "accepted") return "ACCEPTED";
-    if (vr.status === "rejected") return "DECLINED";
-    if (vr.status === "minai") return "MINAI (INCONCLUSIVE)";
+    if (vr.status === "accepted") return t("ACCEPTED");
+    if (vr.status === "rejected") return t("DECLINED");
+    if (vr.status === "minai") return t("MINAI (INCONCLUSIVE)");
     return "";
   }
   let vrChimeTimer: any = null;
@@ -505,7 +506,7 @@
   function formatTeamTag(name: string): string {
     const clean = name.trim();
     if (!clean) return "";
-    return /^(tim|team)\b/i.test(clean) ? clean : `TIM ${clean}`;
+    return /^(tim|team)\b/i.test(clean) ? clean : t("TIM {clean}", { clean });
   }
 
   function runScoreboardTimerLoop() {
@@ -976,7 +977,7 @@
           <div class="sp-logo">
             <img
               src={formatLogoUrl(c.logo)}
-              alt="Logo {c.label}"
+              alt={t("Logo {label}", { label: c.label })}
               onerror={(e) => { (e.currentTarget as HTMLImageElement).src = "/img/idn-flag.png"; }}
             />
           </div>
@@ -1025,7 +1026,7 @@
     <div class="sb-logo-frame">
       <img
         src={formatLogoUrl(c.logo)}
-        alt="Logo {c.label}"
+        alt={t("Logo {label}", { label: c.label })}
         class="sb-logo-media"
         onerror={(e) => { (e.currentTarget as HTMLImageElement).src = "/img/idn-flag.png"; }}
       />
@@ -1046,7 +1047,7 @@
     </div>
 
     {#if !isKata}
-      <div class="sb-penalties" aria-label="Penalti {c.label}">
+      <div class="sb-penalties" aria-label={t("Penalti {label}", { label: c.label })}>
         {#each ["c1", "c2", "c3", "hc", "h"] as penalty}
           <div class="sb-penalty-item" class:is-active={c.penalties[penalty]}>
             {penalty.toUpperCase()}
@@ -1098,18 +1099,18 @@
   <!-- ==================== CLEAN NEUTRAL STANDBY SCREEN (before any live match opens) ==================== -->
   {#if !hasActiveMatch}
     <div class="sb-standby" role="status" aria-live="polite">
-      <div class="sb-standby-tatami">TATAMI {tatamiNumber}</div>
+      <div class="sb-standby-tatami">{t("TATAMI {number}", { number: tatamiNumber })}</div>
       <div class="sb-standby-center">
         <img src="/img/ambrilindo-logo-dark.png" alt="Ambrilindo" class="sb-standby-logo" />
-        <div class="sb-standby-title">SIAP BERTANDING</div>
-        <div class="sb-standby-sub">MENUNGGU PARTAI BERIKUTNYA</div>
+        <div class="sb-standby-title">{t("SIAP BERTANDING")}</div>
+        <div class="sb-standby-sub">{t("MENUNGGU PARTAI BERIKUTNYA")}</div>
         {#if eventName}
           <div class="sb-standby-event">{eventName}</div>
         {/if}
       </div>
       <div class="sb-standby-foot">
         <span class="sb-sync-dot" class:is-active={connected}></span>
-        <span>{connected ? "TERHUBUNG KE LAPTOP UTAMA" : "MENGHUBUNGKAN KE LAPTOP UTAMA…"}</span>
+        <span>{connected ? t("TERHUBUNG KE LAPTOP UTAMA") : t("MENGHUBUNGKAN KE LAPTOP UTAMA…")}</span>
       </div>
     </div>
   {/if}
@@ -1125,16 +1126,16 @@
       aria-live="polite"
       transition:prepPop|global
     >
-      <div class="sb-prep-tatami">TATAMI {tatamiNumber}</div>
+      <div class="sb-prep-tatami">{t("TATAMI {number}", { number: tatamiNumber })}</div>
       <div class="sb-prep-eyebrow">
         <svg class="sb-prep-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-        WAKTU TUNGGU · {prepSecondsLabel}
+        {t("WAKTU TUNGGU · {time}", { time: prepSecondsLabel })}
       </div>
       <div class="sb-prep-digits">{#each prepClock.min.split("") as ch}<span class="sb-tdig">{ch}</span>{/each}<span class="sb-tsep">:</span>{#each prepClock.sec.split("") as ch}<span class="sb-tdig">{ch}</span>{/each}</div>
       <div class="sb-prep-track">
         <div class="sb-prep-bar" style="width: {Math.max(0, Math.min(100, (prepRemainingMs / prepView.durationMs) * 100))}%"></div>
       </div>
-      <div class="sb-prep-status">{timeUp ? "WAKTU HABIS" : "MENUNGGU PERTANDINGAN"}</div>
+      <div class="sb-prep-status">{timeUp ? t("WAKTU HABIS") : t("MENUNGGU PERTANDINGAN")}</div>
     </div>
   {/if}
 
@@ -1145,27 +1146,27 @@
     {#if tr.winner === "3"}
       <!-- Kumite Beregu Draw (both wins & small scores tied, or 0 bouts) -->
       <div class="sb-winner sb-winner-draw sb-winner-team" role="status" transition:wipe|global={{ from: "center", duration: 750 }}>
-        <div class="sb-winner-ribbon" in:fly|global={riseIn(0)} out:fade|global={{ duration: 180 }}>KUMITE BEREGU</div>
-        <div class="sb-draw-title" in:fly|global={riseIn(1)} out:fade|global={{ duration: 180 }}>SERI</div>
+        <div class="sb-winner-ribbon" in:fly|global={riseIn(0)} out:fade|global={{ duration: 180 }}>{t("KUMITE BEREGU")}</div>
+        <div class="sb-draw-title" in:fly|global={riseIn(1)} out:fade|global={{ duration: 180 }}>{t("SERI")}</div>
         <div class="sb-team-reason-pill is-draw" in:fly|global={riseIn(1)} out:fade|global={{ duration: 180 }}>
-          {tr.reason === "no_bouts" ? "TIDAK ADA PARTAI" : "SKOR & SKOR KECIL IMBANG"}
+          {tr.reason === "no_bouts" ? t("TIDAK ADA PARTAI") : t("SKOR DAN SKOR KECIL SAMA")}
         </div>
         <div class="sb-draw-names" in:fly|global={riseIn(2)} out:fade|global={{ duration: 180 }}>
           {#each drawSides as side, i (side)}
             {#if i === 1}
               <span class="sb-draw-score">{drawSides.map((d) => (d === "aka" ? tr.akaWins : tr.aoWins)).join(" – ")}</span>
             {/if}
-            {@const teamName = side === "aka" ? tr.akaName || "TIM AKA" : tr.aoName || "TIM AO"}
+            {@const teamName = side === "aka" ? tr.akaName || t("TIM AKA") : tr.aoName || t("TIM AO")}
             <div class="sb-draw-chip {side}"><span class="sb-draw-name" use:fitTwoLines={teamName}>{teamName}</span></div>
           {/each}
         </div>
         {#if tr.totalBouts > 0}
           <div class="sb-team-small-summary" in:fly|global={riseIn(2)} out:fade|global={{ duration: 180 }}>
-            SKOR KECIL · {drawSides[0].toUpperCase()} {drawSides.map((d) => (d === "aka" ? tr.akaPoints : tr.aoPoints)).join(" – ")} {drawSides[1].toUpperCase()}
+            {t("SKOR KECIL · {left} {score} {right}", { left: drawSides[0].toUpperCase(), score: drawSides.map((d) => (d === "aka" ? tr.akaPoints : tr.aoPoints)).join(" – "), right: drawSides[1].toUpperCase() })}
           </div>
         {/if}
         <div class="sb-winner-foot" in:fly|global={riseIn(3)} out:fade|global={{ duration: 180 }}>
-          {categoryName} · {matchRound} · {tr.totalBouts === 0 ? "0 PARTAI" : `${tr.finishedBouts}/${tr.totalBouts} PARTAI SELESAI`}
+          {categoryName} · {matchRound} · {tr.totalBouts === 0 ? t("0 PARTAI") : t("{finishedBouts}/{totalBouts} PARTAI SELESAI", { finishedBouts: tr.finishedBouts, totalBouts: tr.totalBouts })}
         </div>
       </div>
     {:else}
@@ -1189,14 +1190,14 @@
             <svg class="sb-winner-trophy" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
               <path d="M10 2a1 1 0 011 1v1h3a1 1 0 011 1v2a3 3 0 01-3 3h-1.1a4.99 4.99 0 01-1.9 3.1V15h2a1 1 0 110 2H8a1 1 0 110-2h2v-1.9A4.99 4.99 0 018.1 10H7a3 3 0 01-3-3V5a1 1 0 011-1h3V3a1 1 0 011-1z" />
             </svg>
-            PEMENANG KUMITE BEREGU
+            {t("PEMENANG KUMITE BEREGU")}
           </span>
           <span class="sb-winner-corner">{akaWon ? "AKA" : "AO"}</span>
         </div>
 
         {#if tr.reason === "small_score"}
           <div class="sb-team-reason-pill" in:fly|global={riseIn(1)} out:fade|global={{ duration: 180 }}>
-            MENANG AKUMULASI SKOR KECIL
+            {t("MENANG SKOR KECIL")}
           </div>
         {/if}
 
@@ -1204,14 +1205,14 @@
           <div class="sb-winner-logo" in:fly|global={riseIn(1)} out:fade|global={{ duration: 180 }}>
             <img
               src={formatLogoUrl(winLogo)}
-              alt="Logo Tim {akaWon ? 'AKA' : 'AO'}"
+              alt={t("Logo tim {corner}", { corner: akaWon ? 'AKA' : 'AO' })}
               onerror={(e) => { (e.currentTarget as HTMLImageElement).src = "/img/idn-flag.png"; }}
             />
           </div>
 
           <div class="sb-winner-info" in:fly|global={riseIn(2)} out:fade|global={{ duration: 180 }}>
-            <div class="sb-winner-team">TIM PEMENANG</div>
-            <div class="sb-winner-name" use:fitTwoLines={winTeamName || (akaWon ? "TIM AKA" : "TIM AO")}>{winTeamName || (akaWon ? "TIM AKA" : "TIM AO")}</div>
+            <div class="sb-winner-team">{t("TIM PEMENANG")}</div>
+            <div class="sb-winner-name" use:fitTwoLines={winTeamName || (akaWon ? t("TIM AKA") : t("TIM AO"))}>{winTeamName || (akaWon ? t("TIM AKA") : t("TIM AO"))}</div>
             {#if winUtusan && winUtusan.trim().toUpperCase() !== (winTeamName || "").trim().toUpperCase()}
               <div class="sb-winner-club" use:fitText={winUtusan}>{winUtusan}</div>
             {/if}
@@ -1225,14 +1226,14 @@
                 <span class="sb-winner-score-other">{loseWins}</span>
               </div>
               <div class="sb-winner-small-score" class:is-decider={tr.reason === "small_score"}>
-                SKOR KECIL {winPts} – {losePts}
+                {t("SKOR KECIL {winPts} – {losePts}", { winPts, losePts })}
               </div>
             </div>
           </div>
         </div>
 
         <div class="sb-winner-foot" in:fly|global={riseIn(3)} out:fade|global={{ duration: 180 }}>
-          {categoryName} · {matchRound} · {tr.finishedBouts}/{tr.totalBouts} PARTAI SELESAI{tr.draws > 0 ? ` · ${tr.draws} HIKIWAKE` : ""}
+          {t("{categoryName} · {matchRound} · {finishedBouts}/{totalBouts} PARTAI SELESAI{draws}", { categoryName, matchRound, finishedBouts: tr.finishedBouts, totalBouts: tr.totalBouts, draws: tr.draws > 0 ? ` · ${tr.draws} HIKIWAKE` : "" })}
         </div>
       </div>
     {/if}
@@ -1241,7 +1242,7 @@
       <!-- Draw (hikiwake) -->
       <div class="sb-winner sb-winner-draw" role="status" transition:wipe|global={{ from: "center", duration: winnerInstant ? 0 : 750 }}>
         <div class="sb-winner-ribbon" in:fly|global={riseIn(0)} out:fade|global={{ duration: winnerInstant ? 0 : 180 }}>HIKIWAKE</div>
-        <div class="sb-draw-title" in:fly|global={riseIn(1)} out:fade|global={{ duration: winnerInstant ? 0 : 180 }}>SERI</div>
+        <div class="sb-draw-title" in:fly|global={riseIn(1)} out:fade|global={{ duration: winnerInstant ? 0 : 180 }}>{t("SERI")}</div>
         <div class="sb-draw-names" in:fly|global={riseIn(2)} out:fade|global={{ duration: winnerInstant ? 0 : 180 }}>
           {#each drawSides as side, i (side)}
             {#if i === 1}
@@ -1256,7 +1257,7 @@
           {/each}
         </div>
         <div class="sb-winner-foot" in:fly|global={riseIn(3)} out:fade|global={{ duration: winnerInstant ? 0 : 180 }}>
-          {categoryName} · {matchRound} · PARTAI {matchNumber}
+          {t("{categoryName} · {matchRound} · PARTAI {matchNumber}", { categoryName, matchRound, matchNumber })}
         </div>
       </div>
     {:else}
@@ -1272,7 +1273,7 @@
             <svg class="sb-winner-trophy" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
               <path d="M10 2a1 1 0 011 1v1h3a1 1 0 011 1v2a3 3 0 01-3 3h-1.1a4.99 4.99 0 01-1.9 3.1V15h2a1 1 0 110 2H8a1 1 0 110-2h2v-1.9A4.99 4.99 0 018.1 10H7a3 3 0 01-3-3V5a1 1 0 011-1h3V3a1 1 0 011-1z" />
             </svg>
-            PEMENANG
+            {t("PEMENANG")}
           </span>
           <span class="sb-winner-corner">{winnerInfo.label}</span>
         </div>
@@ -1281,14 +1282,14 @@
           <div class="sb-winner-logo" in:fly|global={riseIn(1)} out:fade|global={{ duration: winnerInstant ? 0 : 180 }}>
             <img
               src={formatLogoUrl(winnerInfo.logo)}
-              alt="Logo {winnerInfo.label}"
+              alt={t("Logo {label}", { label: winnerInfo.label })}
               onerror={(e) => { (e.currentTarget as HTMLImageElement).src = "/img/idn-flag.png"; }}
             />
           </div>
 
           <div class="sb-winner-info" in:fly|global={riseIn(2)} out:fade|global={{ duration: winnerInstant ? 0 : 180 }}>
             {#if isTeamMatch && winnerInfo.teamName}
-              <div class="sb-winner-team">TIM {winnerInfo.teamName}</div>
+              <div class="sb-winner-team">{t("TIM {teamName}", { teamName: winnerInfo.teamName })}</div>
             {/if}
             <div class="sb-winner-name" use:fitTwoLines={winnerInfo.name}>{winnerInfo.name}</div>
             <div class="sb-winner-club" use:fitText={winnerInfo.club}>{winnerInfo.club}</div>
@@ -1310,7 +1311,7 @@
         </div>
 
         <div class="sb-winner-foot" in:fly|global={riseIn(3)} out:fade|global={{ duration: winnerInstant ? 0 : 180 }}>
-          {categoryName} · {matchRound} · PARTAI {matchNumber}
+          {t("{categoryName} · {matchRound} · PARTAI {matchNumber}", { categoryName, matchRound, matchNumber })}
         </div>
       </div>
     {/if}
@@ -1320,7 +1321,7 @@
   {#if stickCheck}
     <div class="sb-check" role="status" transition:prepPop|global>
       <div class="sb-check-head">
-        <div class="sb-check-title">CHECK STICK JURI <span class="sb-check-tatami">· TATAMI {tatamiNumber}</span></div>
+        <div class="sb-check-title">{t("CEK STICK JURI")} <span class="sb-check-tatami">{t("· TATAMI {number}", { number: tatamiNumber })}</span></div>
         <div class="sb-check-count" class:is-done={stickCheckView.tested.length === 24}>{stickCheckView.tested.length} / 24</div>
       </div>
       <div class="sb-check-grid">
@@ -1328,7 +1329,7 @@
           {@const done = keys.filter((k) => stickCheckView.tested.includes(k)).length}
           <div class="sb-check-judge" class:is-done={done === 6}>
             <div class="sb-check-judge-head">
-              <span>JURI {j + 1}</span>
+              <span>{t("JURI {n}", { n: j + 1 })}</span>
               <span class="sb-check-judge-count">{done}/6</span>
             </div>
             {#each [keys.slice(0, 3), keys.slice(3)] as row, r}
@@ -1364,10 +1365,10 @@
       <div class="sb-prep-eyebrow">
         {#if prepView.kind === "medis"}
           <svg class="sb-prep-icon sb-prep-cross" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6z"/></svg>
-          WAKTU MEDIS (CIDERA) · {prepSecondsLabel}
+          {t("WAKTU MEDIS (CEDERA) · {time}", { time: prepSecondsLabel })}
         {:else}
           <svg class="sb-prep-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-          WAKTU PERSIAPAN KATA · {prepSecondsLabel}
+          {t("PERSIAPAN KATA · {time}", { time: prepSecondsLabel })}
         {/if}
       </div>
       <div class="sb-prep-athlete">
@@ -1383,28 +1384,28 @@
         <div class="sb-prep-bar" style="width: {Math.max(0, Math.min(100, (prepRemainingMs / prepView.durationMs) * 100))}%"></div>
       </div>
       <div class="sb-prep-status">
-        {timeUp ? "WAKTU HABIS" : prepView.kind === "medis" ? "PEMERIKSAAN MEDIS" : "MOHON SEGERA MEMASUKI MATRAS"}
+        {timeUp ? t("WAKTU HABIS") : prepView.kind === "medis" ? t("PEMERIKSAAN MEDIS") : t("SEGERA MASUK KE MATRAS")}
       </div>
     </div>
   {/if}
 
   <!-- ==================== HEADER (for people near the screen) ==================== -->
   <header class="sb-header">
-    <div class="sb-tatami-badge">TATAMI {tatamiNumber}</div>
+    <div class="sb-tatami-badge">{t("TATAMI {number}", { number: tatamiNumber })}</div>
 
     <div class="sb-header-center">
       <span class="sb-header-cat">{categoryName}</span>
       <span class="sb-header-sep">·</span>
       <span class="sb-header-round">{matchRound}</span>
       <span class="sb-header-sep">·</span>
-      <span class="sb-header-partai">PARTAI {matchNumber}</span>
+      <span class="sb-header-partai">{t("PARTAI {matchNumber}", { matchNumber })}</span>
     </div>
 
     <div class="sb-header-right">
       {#if eventName && eventName !== "AMBRILINDO KARATE CHAMPIONSHIP"}
         <span class="sb-event-name">{eventName}</span>
       {/if}
-      <div class="sb-sync-dot" class:is-active={connected} title={connected ? "Tersambung ke laptop utama" : "Menyambung ke laptop utama"}></div>
+      <div class="sb-sync-dot" class:is-active={connected} title={connected ? t("Tersambung ke laptop utama") : t("Menyambung ke laptop utama")}></div>
     </div>
   </header>
 
@@ -1413,7 +1414,7 @@
     {#if hanteiMode && bannerColumns.length === 0}
       <div class="sb-hantei" role="status" transition:bannerPop|global={{ duration: 280 }}>
         <div class="sb-hantei-title">HANTEI</div>
-        <div class="sb-hantei-sub">KEPUTUSAN JURI</div>
+        <div class="sb-hantei-sub">{t("KEPUTUSAN JURI")}</div>
       </div>
     {/if}
     {#if bannerColumns.length > 0}
@@ -1446,14 +1447,14 @@
                   {#each Array.from({ length: Math.min(4, entry.judges ?? 0) }) as _, i (i)}
                     <img
                       src="/img/{entry.side}_flag.png"
-                      alt="Bendera {entry.side === 'aka' ? 'AKA' : 'AO'}"
+                      alt={t("Bendera {n}", { n: entry.side === 'aka' ? 'AKA' : 'AO' })}
                       class="sb-banner-flag"
                       style="--i: {i}"
                     />
                   {/each}
                 </div>
                 {#if entry.title !== "HANTEI"}
-                  <div class="sb-banner-judges">{entry.judges} JURI</div>
+                  <div class="sb-banner-judges">{t("{n} JURI", { n: entry.judges })}</div>
                 {/if}
               {/if}
             </div>
@@ -1468,7 +1469,7 @@
               </div>
               <div class="sb-banner-title">{vrTitle(vr)}</div>
               {#if vr.status === "in_progress"}
-                <img class="sb-vr-card-big" src="/img/vr-{vr.side}.png" alt="Kartu VR {vr.side === 'aka' ? 'AKA' : 'AO'}" />
+                <img class="sb-vr-card-big" src="/img/vr-{vr.side}.png" alt={t("Kartu VR {corner}", { corner: vr.side === 'aka' ? 'AKA' : 'AO' })} />
                 <div class="sb-vr-request" use:fitText={vrRequestLabel(vr)}>{vrRequestLabel(vr)}</div>
               {:else}
                 {#if vr.status === "accepted"}
@@ -1506,7 +1507,7 @@
          judge's higher score is lit in its corner colour, the other stays readable. -->
     <div class="sb-judges-slot">
     {#if showJudgePanel}
-      <div class="sb-judges" aria-label="Skor juri" style="--jcount: {judgeCount}">
+      <div class="sb-judges" aria-label={t("Skor juri")} style="--jcount: {judgeCount}">
         {#each judgeDecisions as decision, idx}
           <div class="sb-judge-pod" style="--i: {idx}">
             <!-- Solo: no comparison with the corner that is not on the board -->
@@ -1515,7 +1516,7 @@
                 {akaJudgeScores[idx]?.trim() || "–"}
               </div>
             {/if}
-            <div class="sb-jlabel">JURI {idx + 1}</div>
+            <div class="sb-jlabel">{t("JURI {n}", { n: idx + 1 })}</div>
             {#if showsSide(boardView, "ao")}
               <div class="sb-jscore ao {placeOf('ao')}" class:leading={solo !== null || decision === "ao"}>
                 {aoJudgeScores[idx]?.trim() || "–"}
@@ -1547,13 +1548,13 @@
       <!-- On the seam: the team score (beregu), otherwise the Ambrilindo mark -->
       <div class="sp-core" class:is-hidden={bannerColumns.length > 0} class:is-team={isTeamMatch}>
         {#if isTeamMatch}
-          <div class="sp-core-label">{totalBouts === 0 ? "0 PARTAI" : `PARTAI ${activeBoutRound}/${totalBouts}`}</div>
+          <div class="sp-core-label">{totalBouts === 0 ? t("0 PARTAI") : t("PARTAI {activeBoutRound}/{totalBouts}", { activeBoutRound, totalBouts })}</div>
           <div class="sp-core-score">
             {#each sides as side (side)}
               <span class="sp-core-num is-{side}">{side === "aka" ? teamAkaScore : teamAoScore}</span>
             {/each}
           </div>
-          <div class="sp-core-label">POIN {sides.map((d) => (d === "aka" ? teamAkaPoints : teamAoPoints)).join(" – ")}</div>
+          <div class="sp-core-label">{t("POIN {score}", { score: sides.map((d) => (d === "aka" ? teamAkaPoints : teamAoPoints)).join(" – ") })}</div>
         {:else}
           <img src="/img/ambrilindo-mark.png" alt="Ambrilindo" />
         {/if}
@@ -1570,7 +1571,7 @@
       {@const kataName = side === "aka" ? akaKataName : aoKataName}
       <div class="sp-deck-side is-{side} {placeOf(side)}">
         {#if !isKata}
-          <div class="sp-lamps" aria-label="Penalti {side.toUpperCase()}">
+          <div class="sp-lamps" aria-label={t("Penalti {corner}", { corner: side.toUpperCase() })}>
             {#each ["c1", "c2", "c3", "hc", "h"] as penalty}
               <div class="sp-lamp" class:is-active={penalties[penalty]}><span>{penalty.toUpperCase()}</span></div>
             {/each}
@@ -1607,7 +1608,7 @@
           <div class="sb-team-standings">
             <!-- AO left, AKA right: the operator's view of the tatami -->
             <div class="sb-team-meta" use:fitText={`${activeBoutRound}/${totalBouts}·${teamAoPoints}-${teamAkaPoints}`}>
-              {totalBouts === 0 ? "BEREGU · 0 PARTAI" : `BEREGU P${activeBoutRound}/${totalBouts} · POIN ${teamAoPoints}–${teamAkaPoints}`}
+              {totalBouts === 0 ? t("BEREGU · 0 PARTAI") : t("BEREGU P{activeBoutRound}/{totalBouts} · POIN {teamAoPoints}–{teamAkaPoints}", { activeBoutRound, totalBouts, teamAoPoints, teamAkaPoints })}
             </div>
             <div class="sb-team-score-display">
               <span class="sb-team-num ao">{teamAoScore}</span>

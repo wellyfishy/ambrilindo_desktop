@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { forfeitLabel } from "$lib/kumiteRules";
   import type { DetailBaganItem } from "$lib/types";
   import { FORKI_LOGO_DATA_URL, AMBRILINDO_LOGO_DATA_URL } from "$lib/assets_base64";
@@ -30,7 +31,7 @@
     poolCount = 1,
     athletesCount = 4,
     tatamiNumber,
-    venue = "Gedung Olahraga SMPN & SMAN 1 Samarinda",
+    venue = "",
     matches = [],
     layoutTemplate = "quadrant",
     showHeader = false,
@@ -94,13 +95,13 @@
       <div class="banner-logos-left absolute left-1 top-1.5 flex items-center space-x-2 shrink-0 z-10">
         <img
           src={FORKI_LOGO_DATA_URL}
-          alt="Logo FORKI"
+          alt={t("Logo FORKI")}
           class="banner-logo-forki h-8 w-auto max-w-[34px] max-h-8 object-contain shrink-0"
         />
         <div class="banner-logo-divider h-6 w-[1.2px] bg-slate-300 shrink-0"></div>
         <img
           src={AMBRILINDO_LOGO_DATA_URL}
-          alt="Logo Ambrilindo"
+          alt={t("Logo Ambrilindo")}
           class="banner-logo-ambrilindo h-5 w-auto max-w-[100px] max-h-5 object-contain shrink-0"
         />
       </div>
@@ -132,15 +133,15 @@
                   {grp.groupNum}
                 </span>
                 <span class="group-header-title text-[10px] font-black uppercase tracking-tight {isDarkMode ? 'text-white' : 'text-slate-950'}">
-                  GRUP {grp.groupNum} (POOL {grp.poolLabel})
+                  {t("GRUP {groupNum} (POOL {poolLabel})", { groupNum: grp.groupNum, poolLabel: grp.poolLabel })}
                 </span>
               </div>
               <div class="flex items-center space-x-2">
-                <span class="text-[9px] font-mono font-bold text-slate-500">{athletesIn(grp.matches)} ATLET</span>
+                <span class="text-[9px] font-mono font-bold text-slate-500">{t("{matches} ATLET", { matches: athletesIn(grp.matches) })}</span>
                 {#if grp.isCompleted}
                   <span class="no-print px-1.5 py-px rounded font-mono font-bold text-[8px] uppercase bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1">
                     <svg class="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
-                    <span>SELESAI</span>
+                    <span>{t("SELESAI")}</span>
                   </span>
                 {/if}
               </div>
@@ -152,12 +153,12 @@
               <div class="col-wrap band-col-semi shrink-0 flex flex-col justify-between min-h-0">
                 <div class="stage-header-line h-4 shrink-0 flex items-center justify-center pb-0.5 border-b-2 {isDarkMode ? 'border-white/[0.25]' : 'border-slate-900'} mb-1">
                   <span class="stage-header-title text-[8.5px] font-black uppercase tracking-tight {isDarkMode ? 'text-white' : 'text-slate-950'}">
-                    SEMIFINAL
+                    {t("SEMIFINAL")}
                   </span>
                 </div>
                 <div class="semi-cards-flex flex flex-col justify-between flex-1 min-h-0 gap-1">
-                  {@render matchCard(grp.matches.semi1, `SEMIFINAL 1`)}
-                  {@render matchCard(grp.matches.semi2, `SEMIFINAL 2`)}
+                  {@render matchCard(grp.matches.semi1, t("SEMIFINAL 1"))}
+                  {@render matchCard(grp.matches.semi2, t("SEMIFINAL 2"))}
                 </div>
               </div>
 
@@ -182,11 +183,11 @@
               <div class="col-wrap band-col-final shrink-0 flex flex-col justify-between min-h-0">
                 <div class="stage-header-line h-4 shrink-0 flex items-center justify-center pb-0.5 border-b-2 {isDarkMode ? 'border-amber-400' : 'border-slate-900'} mb-1">
                   <span class="stage-header-title text-[8.5px] font-black uppercase tracking-tight text-amber-700 dark:text-amber-400">
-                    PARTAI FINAL
+                    {t("FINAL")}
                   </span>
                 </div>
                 <div class="final-card-centered flex flex-col justify-center flex-1 min-h-0">
-                  {@render matchCard(grp.matches.final, `FINAL GRUP ${grp.groupNum}`, true)}
+                  {@render matchCard(grp.matches.final, t("FINAL GRUP {groupNum}", { groupNum: grp.groupNum }), true)}
                 </div>
               </div>
             </div>
@@ -209,16 +210,16 @@
                       {grp.groupNum}
                     </span>
                     <span class="group-header-title text-[10px] md:text-[10.5px] font-black uppercase tracking-tight {isDarkMode ? 'text-white' : 'text-slate-950'}">
-                      GRUP {grp.groupNum} (POOL {grp.poolLabel})
+                      {t("GRUP {groupNum} (POOL {poolLabel})", { groupNum: grp.groupNum, poolLabel: grp.poolLabel })}
                     </span>
                   </div>
 
                   <div class="flex items-center space-x-2">
-                    <span class="text-[9px] font-mono font-bold text-slate-500">{athletesIn(grp.matches)} ATLET</span>
+                    <span class="text-[9px] font-mono font-bold text-slate-500">{t("{matches} ATLET", { matches: athletesIn(grp.matches) })}</span>
                     {#if grp.isCompleted}
                       <span class="no-print px-1.5 py-px rounded font-mono font-bold text-[8px] uppercase bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1">
                         <svg class="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
-                        <span>SELESAI</span>
+                        <span>{t("SELESAI")}</span>
                       </span>
                     {/if}
                   </div>
@@ -234,14 +235,14 @@
                           1
                         </span>
                         <span class="stage-header-title text-[8.5px] font-black uppercase tracking-tight text-center {isDarkMode ? 'text-white' : 'text-slate-950'}">
-                          SEMIFINAL
+                          {t("SEMIFINAL")}
                         </span>
                       </div>
                     </div>
 
                     <div class="semi-cards-flex flex flex-col justify-between flex-1 min-h-0 gap-1">
-                      {@render matchCard(grp.matches.semi1, `SEMIFINAL 1`)}
-                      {@render matchCard(grp.matches.semi2, `SEMIFINAL 2`)}
+                      {@render matchCard(grp.matches.semi1, t("SEMIFINAL 1"))}
+                      {@render matchCard(grp.matches.semi2, t("SEMIFINAL 2"))}
                     </div>
                   </div>
 
@@ -270,13 +271,13 @@
                           2
                         </span>
                         <span class="stage-header-title text-[8.5px] font-black uppercase tracking-tight text-center {isDarkMode ? 'text-amber-400' : 'text-slate-950'}">
-                          FINAL JUARA
+                          {t("FINAL JUARA")}
                         </span>
                       </div>
                     </div>
 
                     <div class="final-card-centered flex flex-col justify-center flex-1 min-h-0">
-                      {@render matchCard(grp.matches.final, `FINAL GRUP ${gNum}`, true)}
+                      {@render matchCard(grp.matches.final, t("FINAL GRUP {gNum}", { gNum }), true)}
                     </div>
                   </div>
                 </div>
@@ -284,7 +285,7 @@
             {:else}
               <!-- Clean Empty Quadrant Slot with official text -->
               {#if interactive}
-              <div class="flex items-center justify-center p-4 {isDarkMode ? 'bg-[#12141a]' : 'bg-slate-50/80'} flex-1 h-full w-full"><span class="text-xs font-semibold {isDarkMode ? 'text-zinc-400' : 'text-slate-400'}">Grup {gNum} tidak dipakai</span></div>
+              <div class="flex items-center justify-center p-4 {isDarkMode ? 'bg-[#12141a]' : 'bg-slate-50/80'} flex-1 h-full w-full"><span class="text-xs font-semibold {isDarkMode ? 'text-zinc-400' : 'text-slate-400'}">{t("Grup {gNum} tidak dipakai", { gNum })}</span></div>
               {:else}
               <div class="group-quadrant group-quadrant-empty flex flex-col items-center justify-center p-4 {isDarkMode ? 'bg-[#12141a]' : 'bg-slate-50/80'} flex-1 h-full w-full overflow-hidden border border-slate-300">
                 <div class="flex flex-col items-center justify-center text-center w-full">
@@ -292,10 +293,10 @@
                     {gNum}
                   </span>
                   <span class="empty-group-title text-[10.5px] font-mono font-black {isDarkMode ? 'text-white' : 'text-slate-950'} uppercase tracking-wide">
-                    [GRUP {gNum} TIDAK DIGUNAKAN]
+                    {t("[GRUP {gNum} TIDAK DIGUNAKAN]", { gNum })}
                   </span>
                   <p class="empty-group-desc text-[9px] font-bold {isDarkMode ? 'text-zinc-300' : 'text-slate-700'} mt-1">
-                    Peserta terakomodasi pada grup sebelumnya
+                    {t("Pesertanya sudah masuk grup sebelumnya")}
                   </p>
                 </div>
               </div>
@@ -327,14 +328,14 @@
         }
       }}
       class="match-card festival-match-card w-full {interactive ? (isWaitingFinalists ? 'cursor-not-allowed opacity-85' : isByeMatch ? 'cursor-default' : 'cursor-pointer hover:ring-2 hover:ring-amber-500/80') : 'cursor-default'} transition-all {isDarkMode ? 'bg-[#181a20] border-zinc-700 hover:border-zinc-500' : 'bg-white border-slate-400/90 hover:border-slate-800'} border rounded-md overflow-hidden shadow-xs relative z-10 {isFinal ? (isDarkMode ? 'border-amber-500/80 shadow-[0_0_10px_rgba(245,158,11,0.15)]' : 'border-amber-500 shadow-xs') : ''}"
-      title={interactive ? (isWaitingFinalists ? 'Menunggu pemenang semifinal' : isByeMatch ? 'Tanpa lawan, langsung ke final' : 'Klik untuk mulai partai ini') : ''}
+      title={interactive ? (isWaitingFinalists ? t("Menunggu pemenang semifinal") : isByeMatch ? t("Tanpa lawan, langsung ke final") : t("Klik untuk mulai partai ini")) : ''}
     >
       <!-- Header bar -->
       <div class="card-header-bar px-1.5 py-[1px] {isDarkMode ? 'bg-white/[0.04] border-zinc-700' : 'bg-slate-100 border-slate-300'} border-b flex items-center justify-between text-[7.5px] font-mono font-bold {isDarkMode ? 'text-zinc-400' : 'text-slate-700'}">
         <span class="truncate">{stageLabel} {m.kode ? `(${m.kode})` : ''}</span>
         <div class="flex items-center space-x-1 tabular-nums">
           {#if m.selesai}
-            <span class="text-emerald-500 dark:text-emerald-400 font-black">✓ SELESAI</span>
+            <span class="text-emerald-500 dark:text-emerald-400 font-black">{t("✓ SELESAI")}</span>
           {/if}
           <span>#{m.id}</span>
         </div>
@@ -346,7 +347,7 @@
           <span class="side-pill-aka w-[22px] inline-flex items-center justify-center text-[7px] font-mono font-black text-white bg-[#dc2626] py-[0.5px] rounded shrink-0">AKA</span>
           <div class="min-w-0 flex-1 leading-tight">
             <span class="player-name-text truncate block text-[8.5px] font-black {isDarkMode ? 'text-white' : 'text-black'}">
-              {m.atlet1_nama || (m.atlet1_id ? `Atlet #${m.atlet1_id}` : (isFinal ? '...' : 'BYE'))}
+              {m.atlet1_nama || (m.atlet1_id ? t("Atlet #{id}", { id: m.atlet1_id }) : (isFinal ? '...' : t("BYE")))}
             </span>
             <div title={interactive ? m.atlet1_kontingen : undefined} class="player-sub-text truncate min-w-0 text-[7px] font-bold {isDarkMode ? 'text-zinc-400' : 'text-slate-800'}">
               {m.atlet1_kontingen || '-'}
@@ -369,7 +370,7 @@
           <span class="side-pill-ao w-[22px] inline-flex items-center justify-center text-[7px] font-mono font-black text-white bg-[#2563eb] py-[0.5px] rounded shrink-0">AO</span>
           <div class="min-w-0 flex-1 leading-tight">
             <span class="player-name-text truncate block text-[8.5px] font-black {isDarkMode ? 'text-white' : 'text-black'}">
-              {m.atlet2_nama || (m.atlet2_id ? `Atlet #${m.atlet2_id}` : (isFinal ? '...' : 'BYE'))}
+              {m.atlet2_nama || (m.atlet2_id ? t("Atlet #{id}", { id: m.atlet2_id }) : (isFinal ? '...' : t("BYE")))}
             </span>
             <div title={interactive ? m.atlet2_kontingen : undefined} class="player-sub-text truncate min-w-0 text-[7px] font-bold {isDarkMode ? 'text-zinc-400' : 'text-slate-800'}">
               {m.atlet2_kontingen || '-'}
@@ -388,7 +389,7 @@
     </div>
   {:else}
     <div class="empty-slot festival-empty-slot w-full border border-dashed {isDarkMode ? 'border-zinc-700 text-zinc-400 bg-white/[0.02]' : 'border-slate-400 text-slate-600 bg-white/40'} rounded-md h-[40px] flex items-center justify-center text-[8.5px] font-mono font-bold">
-      Kosong
+      {t("Kosong")}
     </div>
   {/if}
 {/snippet}

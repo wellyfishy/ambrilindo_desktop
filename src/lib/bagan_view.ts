@@ -1,3 +1,4 @@
+import { t } from "$lib/i18n.svelte";
 import type { BaganItem, DetailBaganItem } from "./types";
 import { elimRoundsOf, TREE_COL_GAP, TREE_COL_WIDTH, TREE_HEIGHT, treeWidthFor, type BracketMeta } from "./bracket_layout";
 
@@ -22,15 +23,15 @@ export function emptyRounds(matches: DetailBaganItem[], meta: BracketMeta, total
 
 /** What stands in a slot without an athlete: somebody still comes in, or the opponent has a bye. */
 export function emptySlotName(matches: DetailBaganItem[], meta: BracketMeta, skipped: number, m: DetailBaganItem, side: 1 | 2): string {
-  if (m.selesai) return "BYE";
+  if (m.selesai) return t("BYE");
   const comes = (round: number, urutan: number): boolean => {
     const from = matches.find((x) => x.round === round && x.urutan === urutan);
     return !!from && (hasAthlete(from) || comes(round - 1, urutan * 2 - 1) || comes(round - 1, urutan * 2));
   };
   const round = m.round ?? 1;
-  if (comes(round - 1, (m.urutan ?? 1) * 2 - (side === 1 ? 1 : 0))) return "Menunggu pemenang";
-  if (meta.isFinalBagan) return round > skipped + 1 ? "Menunggu pemenang" : "Menunggu juara pool";
-  return "BYE";
+  if (comes(round - 1, (m.urutan ?? 1) * 2 - (side === 1 ? 1 : 0))) return t("Menunggu pemenang");
+  if (meta.isFinalBagan) return round > skipped + 1 ? t("Menunggu pemenang") : t("Menunggu juara pool");
+  return t("BYE");
 }
 
 export interface CategoryTab {
@@ -43,10 +44,10 @@ export function categoryTabs(bagans: BaganItem[], current: BaganItem | null | un
   if (!current?.nomor_tanding_id) return [];
   const place = (b: BaganItem): [number, string] => {
     const name = b.nama_bagan ?? "";
-    if (isRepechageName(name)) return [9, "Repechage"];
-    if (b.pool === 0) return [8, "Final"];
+    if (isRepechageName(name)) return [9, t("Repechage")];
+    if (b.pool === 0) return [8, t("Final")];
     const pool = /- POOL ([A-D])\s*$/i.exec(name);
-    return pool ? ["ABCD".indexOf(pool[1].toUpperCase()), `Pool ${pool[1].toUpperCase()}`] : [7, "Bagan utama"];
+    return pool ? ["ABCD".indexOf(pool[1].toUpperCase()), t("Pool {letter}", { letter: pool[1].toUpperCase() })] : [7, t("Bagan utama")];
   };
   const tabs = bagans
     .filter((b) => b.nomor_tanding_id === current.nomor_tanding_id && !/FESTIVAL/i.test(b.nama_bagan ?? ""))

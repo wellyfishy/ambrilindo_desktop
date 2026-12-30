@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { bonesOut } from "$lib/motion";
 
   /** Shape of the bracket that is being read. */
@@ -6,7 +7,7 @@
 </script>
 
 <div out:bonesOut class="no-print bones absolute inset-0 z-10 p-4 bg-[#101216]" role="status">
-  <span class="sr-only">Memuat bagan</span>
+  <span class="sr-only">{t("Memuat bagan")}</span>
   <div class="h-full" aria-hidden="true">
     {#if kind === "tree"}
       <div class="h-full flex gap-10">

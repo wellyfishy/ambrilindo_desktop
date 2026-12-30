@@ -12,13 +12,14 @@
   /** "Perempat final": the round of a bout, named as in the tree of its bracket. */
   export function roundName(m: DetailBaganItem | null, bagan: Bagan | null, matches: DetailBaganItem[]): string {
     const round = Number(m?.round) || 1;
-    if (!bagan || bagan.round_robin || round > 4) return `Babak ${round}`;
+    if (!bagan || bagan.round_robin || round > 4) return t("Babak {r}", { r: round });
     const title = getRoundTitle(deriveBracketMeta(bagan.nama_bagan || "", bagan.pool), round, elimRoundsOf(matches).length);
-    return title === "SEMI FINAL" ? "Semifinal" : title.charAt(0) + title.slice(1).toLowerCase();
+    return title.charAt(0) + title.slice(1).toLowerCase();
   }
 </script>
 
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import BracketTree from "./BracketTree.svelte";
   import { forfeitLabel } from "$lib/kumiteRules";
   import { computePodium, TREE_COL_GAP, TREE_COL_WIDTH, TREE_HEIGHT, treeWidthFor } from "$lib/bracket_layout";
@@ -81,7 +82,7 @@
     if (!isElimination) return "-";
     const feeder = 2 * (Number(m.urutan) || 1) - (corner === 1 ? 1 : 0);
     const before = matches.find((x) => Number(x.round) === Number(m.round) - 1 && Number(x.urutan) === feeder);
-    return before && (before.atlet1_id || before.atlet2_id) ? "Menunggu pemenang" : "BYE";
+    return before && (before.atlet1_id || before.atlet2_id) ? t("Menunggu pemenang") : t("BYE");
   }
 
   const corners = (m: DetailBaganItem) =>
@@ -94,8 +95,8 @@
 <div class="flex-1 min-h-0 flex flex-col" bind:clientWidth={width}>
   {#if isElimination && narrow}
     <div class="shrink-0 px-3 pt-3">
-      <div class="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#111317] border border-white/10" role="group" aria-label="Tampilan">
-        {#each [[false, "Daftar partai"], [true, "Bagan"]] as const as [tree, label] (label)}
+      <div class="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#111317] border border-white/10" role="group" aria-label={t("Tampilan")}>
+        {#each [[false, t("Daftar partai")], [true, t("Bagan")]] as const as [tree, label] (label)}
           <button
             type="button"
             aria-pressed={treeOnPhone === tree}
@@ -126,11 +127,11 @@
                   class="text-left rounded-xl border-2 p-3 bg-[#16181f] transition active:scale-[0.98] hover:border-white/30 {live ? 'border-emerald-400' : 'border-white/10'}"
                 >
                   <div class="flex items-center flex-wrap gap-x-2 gap-y-1 mb-2 text-[13px] leading-5 font-bold">
-                    <span class="text-zinc-300">Partai {m.urutan || 1}</span>
-                    {#if live}<span class="px-1.5 rounded bg-emerald-500/20 text-emerald-300">Di panel skor</span>{/if}
+                    <span class="text-zinc-300">{t("Partai {no}", { no: m.urutan || 1 })}</span>
+                    {#if live}<span class="px-1.5 rounded bg-emerald-500/20 text-emerald-300">{t("Di panel skor")}</span>{/if}
                     <span class="flex-1"></span>
                     {#if m.selesai}
-                      <span class="px-1.5 rounded bg-white/10 text-zinc-300">Selesai</span>
+                      <span class="px-1.5 rounded bg-white/10 text-zinc-300">{t("Selesai")}</span>
                     {:else if b}
                       <span class="px-1.5 rounded border {b.cls}">{b.long ?? b.text}</span>
                     {/if}
@@ -153,7 +154,7 @@
             </div>
           </section>
         {:else}
-          <div class="py-16 text-base font-semibold text-zinc-400 text-center">Bagan ini belum ada atletnya</div>
+          <div class="py-16 text-base font-semibold text-zinc-400 text-center">{t("Bagan ini belum ada atletnya")}</div>
         {/each}
       </div>
     {:else}
